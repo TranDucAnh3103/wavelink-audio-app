@@ -29,9 +29,20 @@ const CHROME_MOBILE_USER_AGENT =
  */
 const INJECTED_MEDIA_BRIDGE_SCRIPT = `
 (function() {
-  // 0. Khóa zoom trên Mobile WebView (chặn pinch-zoom & double-tap zoom)
+  // 0a. Xóa session MiniPlayer cũ khi app mở mới hoàn toàn (giữ nguyên wavelink_progress_* và wavelink_guest_progress)
+  if (!window.__WAVELINK_SESSION_CLEARED__) {
+    window.__WAVELINK_SESSION_CLEARED__ = true;
+    try {
+      if (window.localStorage) {
+        window.localStorage.removeItem('wavelink_last_playback_session');
+      }
+    } catch (e) {}
+  }
+
+  // 0. Khóa zoom trên Mobile WebView (meta viewport MutationObserver + CSS touch-action + chặn pinch-zoom đa điểm)
   if (!window.__WAVELINK_ZOOM_LOCKED__) {
     window.__WAVELINK_ZOOM_LOCKED__ = true;
+    var VIEWPORT_LOCK = 'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
     function applyViewportLock() {
       try {
         if (document.documentElement) {
@@ -45,21 +56,40 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
           vp.setAttribute('name', 'viewport');
           head.appendChild(vp);
         }
-        vp.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
+        if (vp.getAttribute('content') !== VIEWPORT_LOCK) {
+          vp.setAttribute('content', VIEWPORT_LOCK);
+        }
+        if (!document.getElementById('wavelink-webview-touch-lock')) {
+          var st = document.createElement('style');
+          st.id = 'wavelink-webview-touch-lock';
+          st.textContent = 'html,body{touch-action:pan-x pan-y!important;overscroll-behavior:none!important;}html.wavelink-mobile-webview *:not(input[type="range"]):not(.touch-none):not(.touch-pan-y){touch-action:pan-x pan-y;}';
+          head.appendChild(st);
+        }
       } catch (e) {}
     }
     applyViewportLock();
     document.addEventListener('DOMContentLoaded', applyViewportLock);
+    if (typeof MutationObserver !== 'undefined') {
+      try {
+        var obs = new MutationObserver(function() { applyViewportLock(); });
+        var startObs = function() {
+          var target = document.head || document.documentElement;
+          if (target) obs.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name'] });
+        };
+        if (document.head || document.documentElement) startObs();
+        else document.addEventListener('DOMContentLoaded', startObs);
+      } catch (e) {}
+    }
     var preventMultiTouch = function(e) {
       if (e.touches && e.touches.length > 1) {
         e.preventDefault();
       }
     };
-    document.addEventListener('touchstart', preventMultiTouch, { passive: false });
-    document.addEventListener('touchmove', preventMultiTouch, { passive: false });
-    document.addEventListener('gesturestart', function(e) { e.preventDefault(); }, { passive: false });
-    document.addEventListener('gesturechange', function(e) { e.preventDefault(); }, { passive: false });
-    document.addEventListener('gestureend', function(e) { e.preventDefault(); }, { passive: false });
+    document.addEventListener('touchstart', preventMultiTouch, { passive: false, capture: true });
+    document.addEventListener('touchmove', preventMultiTouch, { passive: false, capture: true });
+    document.addEventListener('gesturestart', function(e) { e.preventDefault(); }, { passive: false, capture: true });
+    document.addEventListener('gesturechange', function(e) { e.preventDefault(); }, { passive: false, capture: true });
+    document.addEventListener('gestureend', function(e) { e.preventDefault(); }, { passive: false, capture: true });
   }
 
   if (window.__WAVELINK_MEDIA_BRIDGE__) return;
@@ -104,11 +134,17 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     });
   } catch(e) {}
 
-  // 2. Chặn các sự kiện ngắt tín hiệu khi màn hình tắt (CHỈ cho chế độ YouTube IFrame)
-  window.addEventListener('visibilitychange', function(e) { if (!isStreamMode()) e.stopImmediatePropagation(); }, true);
-  document.addEventListener('visibilitychange', function(e) { if (!isStreamMode()) e.stopImmediatePropagation(); }, true);
+  // 2. Chặn các sự kiện ngắt tín hiệu khi màn hình tắt (CHỈ cho chế độ YouTube IFrame, luôn cho phép lưu tiến trình trước khi chặn)
+  function onYouTubeVisibilityHide(e) {
+    if (isStreamMode()) return;
+    if (document.hidden && window.__wavelinkMobileDispatch) {
+      try { window.__wavelinkMobileDispatch('backgroundTransition'); } catch(err) {}
+    }
+    e.stopImmediatePropagation();
+  }
+  window.addEventListener('visibilitychange', onYouTubeVisibilityHide, true);
+  document.addEventListener('visibilitychange', onYouTubeVisibilityHide, true);
   window.addEventListener('blur', function(e) { if (!isStreamMode()) e.stopImmediatePropagation(); }, true);
-  window.addEventListener('pagehide', function(e) { if (!isStreamMode()) e.stopImmediatePropagation(); }, true);
 
   // 3. Vô hiệu hóa lệnh pause tự động của thẻ Media HTML5 CHỈ ở chế độ YouTube IFrame
   var _origMediaPause = HTMLMediaElement.prototype.pause;
@@ -301,9 +337,9 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     postPlaybackUpdate(true, meta ? meta.title : 'WaveLink Audio', meta ? meta.artist : 'Đang phát âm thanh', art, 0, 0);
   }, true);
 
-  // 10. Heartbeat tracking định kỳ 1 giây: Cập nhật vị trí thanh Seekbar cho Media Notification (YouTube fallback)
+  // 10. Heartbeat tracking định kỳ 1 giây: Cập nhật vị trí thanh Seekbar cho Media Notification (chỉ khi mobileBridge chưa khởi tạo)
   setInterval(function() {
-    if (isStreamMode()) return;
+    if (isStreamMode() || window.__wavelinkMobileDispatch) return;
     try {
       var curTime = 0;
       var dur = 0;
@@ -339,6 +375,7 @@ true;
 
 export default function App() {
   const webViewRef = useRef<WebView>(null);
+  const [webViewKey, setWebViewKey] = useState(0);
   const [canGoBack, setCanGoBack] = useState(false);
 
   // Hiệu ứng Fade mượt mà cho Splash Screen khởi động
@@ -357,11 +394,13 @@ export default function App() {
   const currentTrackRef = useRef(currentTrack);
   currentTrackRef.current = currentTrack;
   const hasStartedServiceRef = useRef(false);
+  const lastMetadataKeyRef = useRef('');
   const [showBatteryBanner, setShowBatteryBanner] = useState(false);
   const batteryBannerDismissedRef = useRef(false);
 
   // Kiểm tra tối ưu hóa pin & đồng bộ tiến trình ngay khi chuyển app ra nền
   useEffect(() => {
+    MediaPlayback.lockWebViewZoom();
     MediaPlayback.isBatteryOptimizationIgnored().then((ignored) => {
       if (!ignored && !batteryBannerDismissedRef.current) {
         setShowBatteryBanner(true);
@@ -375,6 +414,7 @@ export default function App() {
             'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("backgroundTransition"); window.__wavelinkMobileDispatch("flushProgress"); } true;'
           );
         }
+        MediaPlayback.flushWebViewStorage();
         const track = currentTrackRef.current;
         if (track.isPlaying) {
           if (!hasStartedServiceRef.current) {
@@ -384,11 +424,13 @@ export default function App() {
             MediaPlayback.updateState(
               true,
               track.currentTime || 0,
-              track.duration || 0
+              track.duration || 0,
+              track.playbackSpeed || 1.0
             );
           }
         }
       } else if (nextState === 'active') {
+        MediaPlayback.lockWebViewZoom();
         if (webViewRef.current) {
           webViewRef.current.injectJavaScript(
             'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("foregroundResume"); } true;'
@@ -493,7 +535,7 @@ export default function App() {
       if (!data || !data.type) return;
 
       if (data.type === 'WAVELINK_PLAYBACK_STATE') {
-        const { isPlaying, title, artist, artwork, duration, currentTime } = data.payload || {};
+        const { isPlaying, title, artist, artwork, duration, currentTime, playbackSpeed } = data.payload || {};
         const updatedTrack: MediaMetadata = {
           title: title || 'WaveLink Audio',
           artist: artist || 'Đang phát âm thanh',
@@ -501,33 +543,42 @@ export default function App() {
           isPlaying: Boolean(isPlaying),
           duration: Number(duration || 0),
           currentTime: Number(currentTime || 0),
+          playbackSpeed: Number(playbackSpeed || 1.0),
         };
         setCurrentTrack(updatedTrack);
+
+        const metadataKey = `${updatedTrack.title}|${updatedTrack.artist}|${updatedTrack.artwork}|${updatedTrack.duration}`;
 
         // Khởi động hoặc Cập nhật Media Notification hệ thống
         if (updatedTrack.isPlaying) {
           if (!hasStartedServiceRef.current) {
             MediaPlayback.startService(updatedTrack);
             hasStartedServiceRef.current = true;
+            lastMetadataKeyRef.current = metadataKey;
           } else {
             MediaPlayback.updateState(
               updatedTrack.isPlaying,
               updatedTrack.currentTime || 0,
-              updatedTrack.duration || 0
+              updatedTrack.duration || 0,
+              updatedTrack.playbackSpeed || 1.0
             );
-            MediaPlayback.updateMetadata({
-              title: updatedTrack.title,
-              artist: updatedTrack.artist,
-              artwork: updatedTrack.artwork,
-              duration: updatedTrack.duration,
-            });
+            if (lastMetadataKeyRef.current !== metadataKey) {
+              lastMetadataKeyRef.current = metadataKey;
+              MediaPlayback.updateMetadata({
+                title: updatedTrack.title,
+                artist: updatedTrack.artist,
+                artwork: updatedTrack.artwork,
+                duration: updatedTrack.duration,
+              });
+            }
           }
         } else {
           if (hasStartedServiceRef.current) {
             MediaPlayback.updateState(
               false,
               updatedTrack.currentTime || 0,
-              updatedTrack.duration || 0
+              updatedTrack.duration || 0,
+              updatedTrack.playbackSpeed || 1.0
             );
           }
         }
@@ -537,8 +588,9 @@ export default function App() {
     }
   };
 
-  // 4. Kết thúc tải trang -> Fade out Splash mượt mà
+  // 4. Kết thúc tải trang -> Khóa zoom native + Fade out Splash mượt mà
   const handleLoadEnd = () => {
+    MediaPlayback.lockWebViewZoom();
     Animated.timing(splashFadeAnim, {
       toValue: 0,
       duration: 350,
@@ -580,6 +632,7 @@ export default function App() {
       )}
 
       <WebView
+        key={webViewKey}
         ref={webViewRef}
         source={{ uri: getActiveWebUrl() }}
         style={styles.webView}
@@ -594,7 +647,11 @@ export default function App() {
           return true;
         }}
         onNavigationStateChange={(navState: WebViewNavigation) => setCanGoBack(navState.canGoBack)}
+        onLoadStart={() => MediaPlayback.lockWebViewZoom()}
         onLoadEnd={handleLoadEnd}
+        onRenderProcessGone={() => {
+          setWebViewKey((k) => k + 1);
+        }}
         // Tối ưu hóa hiệu năng & bộ nhớ đệm
         cacheEnabled={true}
         cacheMode="LOAD_DEFAULT"
@@ -610,11 +667,10 @@ export default function App() {
         setSupportMultipleWindows={false}
         setBuiltInZoomControls={false}
         setDisplayZoomControls={false}
-        scalesPageToFit={false}
+        scalesPageToFit={true}
         bounces={false}
         androidLayerType="hardware"
         androidHardwareAccelerationDisabled={false}
-        renderToHardwareTextureAndroid={true}
         overScrollMode="never"
         userAgent={CHROME_MOBILE_USER_AGENT}
       />

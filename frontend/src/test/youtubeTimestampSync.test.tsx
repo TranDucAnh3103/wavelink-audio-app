@@ -8,6 +8,7 @@ import {
   extractYouTubeTimestamp,
   getAbsoluteYouTubeSeconds,
   mapAbsoluteSecondsToEpisode,
+  parseCopiedTimeString,
   parseYouTubeTimeInput,
 } from '@/lib/youtubeSync';
 import { PlayerPage } from '@/views/PlayerPage';
@@ -122,6 +123,16 @@ describe('youtubeSync utility functions', () => {
     });
   });
 
+  it('parses copied H/M/S strings accurately via parseCopiedTimeString while rejecting URLs', () => {
+    expect(parseCopiedTimeString('09:23:45')).toBe(33825);
+    expect(parseCopiedTimeString('09:23:45 / 12:00:00')).toBe(33825);
+    expect(parseCopiedTimeString('23:45')).toBe(1425);
+    expect(parseCopiedTimeString('1h 23m 45s')).toBe(5025);
+    expect(parseCopiedTimeString('1 giờ 23 phút 45 giây')).toBe(5025);
+    expect(parseCopiedTimeString('9 23 45')).toBe(33825);
+    expect(parseCopiedTimeString('https://youtu.be/ytSync18901?t=45s')).toBeNull();
+  });
+
   it('builds synced YouTube URLs and maps absolute seconds to the right episode & offset', () => {
     expect(buildYouTubeUrlAtTimestamp('ytSync18901', 0)).toBe(
       'https://www.youtube.com/watch?v=ytSync18901'
@@ -225,8 +236,13 @@ describe('Bidirectional YouTube <-> App Sync UI', () => {
     expect(screen.getByText(/01:23:45/)).toBeInTheDocument();
   });
 
-  it('PlayerPage Đồng bộ YT modal previews target episode and saves pasted timestamp', async () => {
+  it('PlayerPage Đồng bộ YT modal hides URL input and pastes H/M/S clipboard timestamp cleanly', async () => {
     const updateProgressSpy = vi.spyOn(api.progress, 'updateProgress').mockResolvedValue();
+    const readTextMock = vi.fn().mockResolvedValue('01:23:45');
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText: readTextMock, writeText: vi.fn() },
+    });
     const qc = createTestClient();
 
     render(
@@ -240,9 +256,16 @@ describe('Bidirectional YouTube <-> App Sync UI', () => {
     );
 
     fireEvent.click(screen.getByTestId('open-yt-sync-btn'));
-    const input = screen.getByTestId('yt-sync-input');
-    fireEvent.change(input, {
-      target: { value: 'https://www.youtube.com/watch?v=ytSync18901&t=1h23m45s' },
+    expect(screen.queryByTestId('yt-sync-input')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('yt-sync-missing-time-hint')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('paste-yt-time-btn'));
+
+    await waitFor(() => {
+      expect(readTextMock).toHaveBeenCalledTimes(1);
+      expect((screen.getByTestId('yt-sync-hours') as HTMLInputElement).value).toBe('1');
+      expect((screen.getByTestId('yt-sync-minutes') as HTMLInputElement).value).toBe('23');
+      expect((screen.getByTestId('yt-sync-seconds') as HTMLInputElement).value).toBe('45');
     });
 
     const preview = screen.getByTestId('yt-sync-preview');
@@ -355,7 +378,7 @@ describe('Bidirectional YouTube <-> App Sync UI', () => {
     });
   });
 
-  it('PlayerPage shows missing-timestamp hint for share URLs without ?t=, accepts quick H/M/S inputs, and shows live sleep timer countdown', async () => {
+  it('PlayerPage supports pasting HH:MM:SS into H/M/S inputs and shows live sleep timer countdown', async () => {
     const updateProgressSpy = vi.spyOn(api.progress, 'updateProgress').mockResolvedValue();
     usePlayerStore.setState({
       sleepTimerMinutes: null,
@@ -373,16 +396,15 @@ describe('Bidirectional YouTube <-> App Sync UI', () => {
       </QueryClientProvider>
     );
 
-    // 1. Pasting a standard mobile/share URL without ?t= displays hint and allows quick H/M/S
+    // 1. Pasting formatted time string directly into hours input fills H/M/S automatically
     fireEvent.click(screen.getByTestId('open-yt-sync-btn'));
-    fireEvent.change(screen.getByTestId('yt-sync-input'), {
-      target: { value: 'https://youtu.be/UMgx3NLnTU4?si=cwiiTestToken' },
+    fireEvent.paste(screen.getByTestId('yt-sync-hours'), {
+      clipboardData: { getData: () => '09:23:45' },
     });
-    expect(screen.getByTestId('yt-sync-missing-time-hint')).toBeInTheDocument();
 
-    fireEvent.change(screen.getByTestId('yt-sync-hours'), { target: { value: '9' } });
-    fireEvent.change(screen.getByTestId('yt-sync-minutes'), { target: { value: '23' } });
-    fireEvent.change(screen.getByTestId('yt-sync-seconds'), { target: { value: '45' } });
+    expect((screen.getByTestId('yt-sync-hours') as HTMLInputElement).value).toBe('9');
+    expect((screen.getByTestId('yt-sync-minutes') as HTMLInputElement).value).toBe('23');
+    expect((screen.getByTestId('yt-sync-seconds') as HTMLInputElement).value).toBe('45');
 
     const preview = screen.getByTestId('yt-sync-preview');
     expect(preview).toHaveTextContent('Tập 3');

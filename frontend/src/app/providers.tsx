@@ -9,6 +9,7 @@ import { ErrorBoundary } from '@/components/common/ErrorBoundary';
 import { externalNotificationService } from '@/services/externalNotificationService';
 import { primeAudioContextOnFirstGesture } from '@/lib/backgroundAudioKeeper';
 import { initMobileBridge } from '@/lib/mobileBridge';
+import { registerPwaServiceWorker } from '@/lib/pwa';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
@@ -26,6 +27,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     initAuth();
+    registerPwaServiceWorker();
     primeAudioContextOnFirstGesture();
     const cleanupBridge = initMobileBridge();
 

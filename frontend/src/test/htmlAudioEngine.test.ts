@@ -145,4 +145,61 @@ describe('HtmlAudioEngine', () => {
     expect(errors[0].fatal).toBe(true);
     expect(errors[0].shouldFallbackToYouTube).toBe(true);
   });
+
+  it('retries pendingStartSeconds when loadedmetadata ignores initial currentTime assignment and suppresses 0 timeupdate', async () => {
+    vi.spyOn(audioService, 'getStreamToken').mockResolvedValue({
+      streamToken: 'tok_seek_retry',
+      videoId: 'vid_retry_seek',
+      streamPath: '/stream/vid_retry_seek?st=tok_seek_retry',
+      streamUrl: 'https://stream.example.com/stream/vid_retry_seek?st=tok_seek_retry',
+      expiresAt: '2026-12-01T00:00:00Z',
+    });
+
+    // Simulate Chromium/Android WebView ignoring currentTime setter until canplay
+    let backingTime = 0;
+    let allowSeek = false;
+    Object.defineProperty(audioEl, 'currentTime', {
+      configurable: true,
+      get: () => backingTime,
+      set: (val: number) => {
+        if (allowSeek) {
+          backingTime = val;
+        }
+      },
+    });
+    Object.defineProperty(audioEl, 'duration', {
+      configurable: true,
+      get: () => 3600,
+    });
+
+    const emittedTimes: number[] = [];
+    engine.on('time', (t) => emittedTimes.push(t));
+
+    await engine.load({
+      audioId: 40,
+      videoId: 'vid_retry_seek',
+      episodeId: 1,
+      startSeconds: 650,
+      autoplay: true,
+      playbackRate: 1.0,
+    });
+
+    // loadedmetadata arrives before range seek is ready -> currentTime stays 0
+    audioEl.dispatchEvent(new Event('loadedmetadata'));
+    expect(audioEl.currentTime).toBe(0);
+    // getTime() must still report pending target instead of clobbering progress with 0
+    expect(engine.getTime()).toBe(650);
+
+    // Premature timeupdate at 0 must NOT emit 0 to playerStore
+    audioEl.dispatchEvent(new Event('timeupdate'));
+    expect(emittedTimes).toEqual([]);
+
+    // canplay unlocks seek -> enforceInitialSeek lands on 650s
+    allowSeek = true;
+    audioEl.dispatchEvent(new Event('canplay'));
+    expect(audioEl.currentTime).toBe(650);
+
+    audioEl.dispatchEvent(new Event('timeupdate'));
+    expect(emittedTimes).toEqual([650]);
+  });
 });

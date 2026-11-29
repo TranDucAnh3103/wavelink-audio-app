@@ -12,6 +12,8 @@ export interface AudioEngineLoadOptions {
   playbackRate: number;
   silentPreload?: boolean;
   forceReload?: boolean;
+  preloadAuto?: boolean;
+  suppressAutoplayBlockedToast?: boolean;
 }
 
 export interface AudioEngineError {

@@ -8,12 +8,14 @@ import { AppRoutes } from '@/router';
 import { externalNotificationService } from '@/services/externalNotificationService';
 import { primeAudioContextOnFirstGesture } from '@/lib/backgroundAudioKeeper';
 import { initMobileBridge } from '@/lib/mobileBridge';
+import { registerPwaServiceWorker } from '@/lib/pwa';
 
 export const App: React.FC = () => {
   const { initAuth } = useAuthStore();
 
   useEffect(() => {
     initAuth();
+    registerPwaServiceWorker();
     primeAudioContextOnFirstGesture();
     const cleanup = initMobileBridge();
 

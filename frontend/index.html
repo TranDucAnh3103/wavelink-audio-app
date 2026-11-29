@@ -72,9 +72,15 @@
           var m = document.querySelector('meta[name="theme-color"]');
           if (m) m.setAttribute('content', '#141418');
         }
-        var isWv = Boolean(window.ReactNativeWebView) || /\bwv\b|; wv\)|FBAN|FBAV|Zalo|Line\/|Instagram/i.test(navigator.userAgent || '');
-        if (isWv) {
-          document.documentElement.classList.add('wavelink-mobile-webview');
+        var ua = navigator.userAgent || '';
+        var isStandalone = (window.matchMedia && (window.matchMedia('(display-mode: standalone)').matches || window.matchMedia('(display-mode: minimal-ui)').matches || window.matchMedia('(display-mode: fullscreen)').matches)) || Boolean(navigator.standalone);
+        var isWv = Boolean(window.ReactNativeWebView) || /\bwv\b|; wv\)|FBAN|FBAV|Zalo|Line\/|Instagram/i.test(ua);
+        var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+        if (isWv || isStandalone || isMobile) {
+          document.documentElement.classList.add('wavelink-mobile-webview', 'wavelink-no-zoom');
+          if (isStandalone) {
+            document.documentElement.classList.add('wavelink-pwa-standalone');
+          }
           var vp = document.querySelector('meta[name="viewport"]');
           if (vp) vp.setAttribute('content', 'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover');
         }

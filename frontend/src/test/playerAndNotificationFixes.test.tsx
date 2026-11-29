@@ -149,7 +149,7 @@ describe('5 Issues Fixes Verification Suite', () => {
       expect(screen.getByText('Võ Luyện Đỉnh Phong')).toBeDefined();
     });
 
-    it('displays the SYNC: 60s countdown badge on Mốc nghe gần nhất card', async () => {
+    it('does not show the legacy SYNC: 60s countdown badge and renders Mốc nghe gần nhất realtime info', async () => {
       const { useAudio } = await import('@/hooks/useAudio');
       (useAudio as any).mockReturnValue({
         data: mockAudioData,
@@ -166,8 +166,8 @@ describe('5 Issues Fixes Verification Suite', () => {
         </QueryClientProvider>
       );
 
-      // Verify the SYNC: 60s badge exists in the recent listen section
-      expect(screen.getAllByText(/SYNC:\s*60s/i).length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByText(/SYNC:\s*60s/i)).not.toBeInTheDocument();
+      expect(screen.getByText(/Mốc nghe gần nhất/i)).toBeInTheDocument();
     });
 
     it('toggles the heart button optimistically between red filled and unfilled outline', async () => {

@@ -1,8 +1,11 @@
+import { useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { AudioFilter, AudioItem, Episode, ImportYouTubePayload } from '@/types';
 import { useAuthStore } from '@/stores/authStore';
-import { attachAudioListMeta, getAudioListMeta } from '@/services/audioService';
+import { attachAudioListMeta, audioService, getAudioListMeta } from '@/services/audioService';
+import { reconcileAudioWithLocalSnapshot } from '@/lib/progressSnapshot';
+import { guestSessionService } from '@/services/guestSessionService';
 
 export function useAudios(
   filter: AudioFilter = {},
@@ -27,17 +30,32 @@ export function useAudios(
 }
 
 export function useAudio(id: number | string | undefined, initialAudio?: AudioItem | null) {
+  const hydratedInitialData = useMemo(() => {
+    if (!initialAudio) return undefined;
+    if (typeof window === 'undefined') return initialAudio;
+    let item = initialAudio;
+    try {
+      const token = localStorage.getItem('auth_token');
+      if (!token) {
+        item = guestSessionService.applyGuestProgressToAudio(item);
+      }
+      item = reconcileAudioWithLocalSnapshot(item).audio;
+    } catch {}
+    return item;
+  }, [initialAudio]);
 
   return useQuery({
     queryKey: ['audio', id],
     queryFn: async () => {
       if (!id) return null;
       const { isLive } = useAuthStore.getState();
-      const data = await api.audio.getAudioById(id, isLive);
+      const data = await audioService.getAudioById(id, isLive);
       return data;
     },
     enabled: Boolean(id),
-    initialData: initialAudio ?? undefined,
+    initialData: hydratedInitialData,
+    initialDataUpdatedAt: hydratedInitialData ? 0 : undefined,
+    refetchOnMount: true,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
     retry: (failureCount, error) => {

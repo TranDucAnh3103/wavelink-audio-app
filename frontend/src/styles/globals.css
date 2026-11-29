@@ -79,18 +79,57 @@ body {
 }
 
 html.wavelink-mobile-webview,
-html.wavelink-mobile-webview body {
+html.wavelink-mobile-webview body,
+html.wavelink-no-zoom,
+html.wavelink-no-zoom body,
+html.wavelink-pwa-standalone,
+html.wavelink-pwa-standalone body {
   touch-action: pan-x pan-y;
   overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
 
+html.wavelink-mobile-webview *:not(input[type="range"]):not(.touch-none):not(.touch-pan-y),
+html.wavelink-no-zoom *:not(input[type="range"]):not(.touch-none):not(.touch-pan-y),
+html.wavelink-pwa-standalone *:not(input[type="range"]):not(.touch-none):not(.touch-pan-y) {
+  touch-action: pan-x pan-y;
+}
+
+html.wavelink-mobile-webview .touch-pan-y,
+html.wavelink-no-zoom .touch-pan-y,
+html.wavelink-pwa-standalone .touch-pan-y {
+  touch-action: pan-y;
+}
+
+html.wavelink-mobile-webview .touch-none,
+html.wavelink-no-zoom .touch-none,
+html.wavelink-pwa-standalone .touch-none {
+  touch-action: none;
+}
+
 @media (max-width: 767px) {
   html.wavelink-mobile-webview input,
   html.wavelink-mobile-webview select,
-  html.wavelink-mobile-webview textarea {
+  html.wavelink-mobile-webview textarea,
+  html.wavelink-no-zoom input,
+  html.wavelink-no-zoom select,
+  html.wavelink-no-zoom textarea,
+  html.wavelink-pwa-standalone input,
+  html.wavelink-pwa-standalone select,
+  html.wavelink-pwa-standalone textarea {
     font-size: 16px;
+  }
+}
+
+@media (display-mode: standalone), (display-mode: minimal-ui), (display-mode: fullscreen) {
+  html,
+  body {
+    touch-action: pan-x pan-y;
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    -webkit-tap-highlight-color: transparent;
   }
 }
 
@@ -607,247 +646,6 @@ iframe[src*="accounts.google.com/gsi"],
   pointer-events: none !important;
   width: 0 !important;
   height: 0 !important;
-}
-
-/* ─── Screen Lock Overlay (Chế độ Giữ Màn Hình / Tránh Chạm Nhầm) ─────────── */
-
-.screen-lock-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 99999;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.screen-lock-backdrop {
-  position: absolute;
-  inset: 0;
-  background: rgba(10, 10, 15, 0.94);
-  backdrop-filter: blur(28px) saturate(0.7);
-  -webkit-backdrop-filter: blur(28px) saturate(0.7);
-}
-
-.screen-lock-indicator {
-  position: absolute;
-  top: 1.25rem;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  color: rgba(255, 255, 255, 0.7);
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  background: rgba(255, 255, 255, 0.08);
-  padding: 0.35rem 0.85rem;
-  border-radius: 9999px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-}
-
-.screen-lock-content {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1.15rem;
-  width: 100%;
-  max-width: 340px;
-  padding: 1.5rem;
-}
-
-.screen-lock-artwork {
-  position: relative;
-  width: 170px;
-  height: 170px;
-  border-radius: 20px;
-  overflow: hidden;
-  border: 3px solid rgba(255, 255, 255, 0.2);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7);
-  flex-shrink: 0;
-}
-
-.screen-lock-artwork-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.screen-lock-artwork-eq {
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-}
-
-.screen-lock-meta {
-  text-align: center;
-  color: #fff;
-  width: 100%;
-}
-
-.screen-lock-episode {
-  font-size: 0.72rem;
-  font-weight: 700;
-  color: #FFE600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  margin-bottom: 0.25rem;
-}
-
-.screen-lock-title {
-  font-size: 1.05rem;
-  font-weight: 800;
-  color: #fff;
-  line-height: 1.35;
-  margin-bottom: 0.2rem;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.screen-lock-author {
-  font-size: 0.78rem;
-  color: rgba(255, 255, 255, 0.55);
-  font-weight: 500;
-}
-
-.screen-lock-progress-wrap {
-  width: 100%;
-}
-
-.screen-lock-progress-bar {
-  width: 100%;
-  height: 5px;
-  background: rgba(255, 255, 255, 0.18);
-  border-radius: 9999px;
-  overflow: hidden;
-  margin-bottom: 0.4rem;
-}
-
-.screen-lock-progress-fill {
-  height: 100%;
-  background: #3A86FF;
-  border-radius: 9999px;
-  transition: width 0.3s ease-out;
-}
-
-.screen-lock-time-row {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.7rem;
-  color: rgba(255, 255, 255, 0.55);
-  font-weight: 600;
-  font-family: var(--font-mono, 'JetBrains Mono'), monospace;
-}
-
-.screen-lock-controls {
-  display: flex;
-  align-items: center;
-  gap: 1.25rem;
-  margin-top: 0.25rem;
-}
-
-.screen-lock-btn-primary {
-  width: 60px;
-  height: 60px;
-  border-radius: 50%;
-  border: 3px solid #FFE600;
-  background: #FFE600;
-  color: #000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: transform 0.1s, background 0.1s;
-  box-shadow: 0 4px 16px rgba(255, 230, 0, 0.3);
-  -webkit-tap-highlight-color: transparent;
-}
-
-.screen-lock-btn-primary:active {
-  transform: scale(0.92);
-}
-
-.screen-lock-btn-secondary {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.3);
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.85);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: transform 0.1s, background 0.1s;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.screen-lock-btn-secondary:active {
-  transform: scale(0.92);
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.screen-lock-speed-badge {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  font-size: 0.75rem;
-  font-weight: 700;
-  color: rgba(255, 255, 255, 0.7);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  border-radius: 9999px;
-  padding: 0.2rem 0.65rem;
-}
-
-.screen-lock-hint {
-  font-size: 0.72rem;
-  color: rgba(255, 255, 255, 0.5);
-  text-align: center;
-  line-height: 1.4;
-  margin-top: 0.25rem;
-}
-
-.screen-lock-close-btn {
-  position: absolute;
-  bottom: 2rem;
-  right: 1.5rem;
-  z-index: 2;
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.35);
-  background: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(10px);
-  color: #fff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background 0.15s, transform 0.1s, border-color 0.15s;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-  -webkit-tap-highlight-color: transparent;
-}
-
-.screen-lock-close-btn:active {
-  background: rgba(200, 30, 43, 0.85);
-  border-color: #C81E2B;
-  transform: scale(0.92);
 }
 
 .content-visibility-auto {

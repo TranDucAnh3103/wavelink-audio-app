@@ -22,6 +22,7 @@ export interface PlaybackMessagePayload {
   artwork?: string;
   duration?: number;
   currentTime?: number;
+  playbackSpeed?: number;
 }
 
 /**
@@ -29,6 +30,35 @@ export interface PlaybackMessagePayload {
  */
 export function isMobileApp(): boolean {
   return typeof window !== 'undefined' && Boolean(window.ReactNativeWebView);
+}
+
+/**
+ * Kiểm tra xem đang chạy dưới dạng PWA Standalone / WebAPK ("Cài đặt ứng dụng" / "Thêm vào màn hình chính")
+ */
+export function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (typeof window.matchMedia === 'function') {
+      if (
+        window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: minimal-ui)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches
+      ) {
+        return true;
+      }
+    }
+    const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { standalone?: boolean }) : null;
+    if (nav?.standalone === true) return true;
+  } catch {}
+  return false;
+}
+
+/**
+ * Kiểm tra thiết bị di động (Android / iOS) chạy trình duyệt mobile hoặc shortcut Chrome
+ */
+export function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
 }
 
 /**
@@ -41,29 +71,56 @@ export function isMobileWebView(): boolean {
   return /\bwv\b|; wv\)|FBAN|FBAV|Zalo|Line\/|Instagram/i.test(ua);
 }
 
+/**
+ * Có nên khóa zoom hai ngón tay (Mobile WebView, PWA Standalone, hoặc trình duyệt di động)
+ */
+export function shouldLockMobileZoom(): boolean {
+  return isMobileWebView() || isStandalonePwa() || isMobileDevice();
+}
+
 const VIEWPORT_LOCK_CONTENT =
   'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
 
 /**
- * Khóa zoom trên Mobile WebView (meta viewport + chặn pinch-zoom đa điểm & gesture).
+ * Khóa zoom trên Mobile WebView & Android Chrome PWA (meta viewport + chặn pinch-zoom đa điểm & gesture).
  */
 export function lockMobileWebViewZoom(): () => void {
   if (typeof document === 'undefined') return () => {};
 
   const applyMeta = () => {
     try {
-      document.documentElement?.classList.add('wavelink-mobile-webview');
+      document.documentElement?.classList.add('wavelink-mobile-webview', 'wavelink-no-zoom');
+      if (isStandalonePwa()) {
+        document.documentElement?.classList.add('wavelink-pwa-standalone');
+      }
       let vp = document.querySelector('meta[name="viewport"]');
       if (!vp && document.head) {
         vp = document.createElement('meta');
         vp.setAttribute('name', 'viewport');
         document.head.appendChild(vp);
       }
-      vp?.setAttribute('content', VIEWPORT_LOCK_CONTENT);
+      if (vp && vp.getAttribute('content') !== VIEWPORT_LOCK_CONTENT) {
+        vp.setAttribute('content', VIEWPORT_LOCK_CONTENT);
+      }
     } catch {}
   };
 
   applyMeta();
+
+  let observer: MutationObserver | null = null;
+  if (typeof MutationObserver !== 'undefined' && document.head) {
+    try {
+      observer = new MutationObserver(() => {
+        applyMeta();
+      });
+      observer.observe(document.head, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['content', 'name'],
+      });
+    } catch {}
+  }
 
   const onTouch = (e: TouchEvent) => {
     if (e.touches && e.touches.length > 1) {
@@ -74,18 +131,22 @@ export function lockMobileWebViewZoom(): () => void {
     e.preventDefault();
   };
 
-  document.addEventListener('touchstart', onTouch, { passive: false });
-  document.addEventListener('touchmove', onTouch, { passive: false });
-  document.addEventListener('gesturestart', onGesture, { passive: false } as AddEventListenerOptions);
-  document.addEventListener('gesturechange', onGesture, { passive: false } as AddEventListenerOptions);
-  document.addEventListener('gestureend', onGesture, { passive: false } as AddEventListenerOptions);
+  document.addEventListener('touchstart', onTouch, { passive: false, capture: true });
+  document.addEventListener('touchmove', onTouch, { passive: false, capture: true });
+  document.addEventListener('gesturestart', onGesture, { passive: false, capture: true } as AddEventListenerOptions);
+  document.addEventListener('gesturechange', onGesture, { passive: false, capture: true } as AddEventListenerOptions);
+  document.addEventListener('gestureend', onGesture, { passive: false, capture: true } as AddEventListenerOptions);
 
   return () => {
-    document.removeEventListener('touchstart', onTouch);
-    document.removeEventListener('touchmove', onTouch);
-    document.removeEventListener('gesturestart', onGesture);
-    document.removeEventListener('gesturechange', onGesture);
-    document.removeEventListener('gestureend', onGesture);
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    document.removeEventListener('touchstart', onTouch, { capture: true });
+    document.removeEventListener('touchmove', onTouch, { capture: true });
+    document.removeEventListener('gesturestart', onGesture, { capture: true } as EventListenerOptions);
+    document.removeEventListener('gesturechange', onGesture, { capture: true } as EventListenerOptions);
+    document.removeEventListener('gestureend', onGesture, { capture: true } as EventListenerOptions);
   };
 }
 
@@ -114,7 +175,7 @@ export function notifyMobilePlaybackState(payload: PlaybackMessagePayload): void
 export function initMobileBridge(): () => void {
   if (typeof window === 'undefined') return () => {};
 
-  const cleanupZoomLock = isMobileWebView() ? lockMobileWebViewZoom() : () => {};
+  const cleanupZoomLock = shouldLockMobileZoom() ? lockMobileWebViewZoom() : () => {};
 
   // 1. Đăng ký hàm nhận lệnh từ Native
   window.__wavelinkMobileDispatch = (action: string, payload?: unknown) => {
@@ -155,9 +216,7 @@ export function initMobileBridge(): () => void {
         store.handleForegroundResume();
         break;
       case 'flushProgress':
-        if (store.currentAudio && store.currentEpisode) {
-          window.dispatchEvent(new Event('pagehide'));
-        }
+        store.flushProgress();
         break;
       default:
         console.debug('[mobileBridge] Unknown native action:', action);
@@ -197,6 +256,7 @@ export function initMobileBridge(): () => void {
         artwork: currentAudio?.thumbnailUrl || '',
         duration: state.duration,
         currentTime: state.currentTime,
+        playbackSpeed: state.playbackRate,
       });
     }
   });

@@ -10,30 +10,18 @@ import { MaintenanceOverlay } from '@/components/common/MaintenanceOverlay';
 const MiniPlayer = lazy(() =>
   import('./MiniPlayer').then((m) => ({ default: m.MiniPlayer }))
 );
-const ScreenLockOverlay = lazy(() =>
-  import('./ScreenLockOverlay').then((m) => ({ default: m.ScreenLockOverlay }))
-);
 import { ToastContainer } from '@/components/ui/Toast';
 import { usePlayerStore } from '@/stores/playerStore';
-import { useShallow } from 'zustand/react/shallow';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
 
 export const MainLayout: React.FC = () => {
   const location = useLocation();
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
-  const { isScreenLocked, setScreenLocked, hasCurrentAudio, hydrateLastPlaybackSession } =
-    usePlayerStore(
-      useShallow((s) => ({
-        isScreenLocked: s.isScreenLocked,
-        setScreenLocked: s.setScreenLocked,
-        hasCurrentAudio: Boolean(s.currentAudio),
-        hydrateLastPlaybackSession: s.hydrateLastPlaybackSession,
-      }))
-    );
+  const hasCurrentAudio = usePlayerStore((s) => Boolean(s.currentAudio));
 
   useEffect(() => {
-    hydrateLastPlaybackSession();
-  }, [hydrateLastPlaybackSession]);
+    usePlayerStore.getState().hydrateLastPlaybackSession();
+  }, []);
 
   useEffect(() => {
     if (location.pathname === '/library' && peekLibraryReturnState()) {
@@ -70,12 +58,6 @@ export const MainLayout: React.FC = () => {
         </Suspense>
       )}
       {!isAuthPage && <Footer />}
-
-      {isScreenLocked && hasCurrentAudio && (
-        <Suspense fallback={null}>
-          <ScreenLockOverlay onClose={() => setScreenLocked(false)} />
-        </Suspense>
-      )}
 
       <AudioEngineHost />
       <MaintenanceOverlay />

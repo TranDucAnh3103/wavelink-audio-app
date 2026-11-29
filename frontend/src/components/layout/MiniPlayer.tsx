@@ -6,6 +6,7 @@ import {
   Play,
   Pause,
   Lock,
+  Unlock,
   XCircle,
   RefreshCw,
 } from 'lucide-react';
@@ -13,6 +14,7 @@ import { usePlayerStore } from '@/stores/playerStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore } from '@/stores/authStore';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
+import { toast } from '@/components/ui/Toast';
 import { formatTime } from '@/lib/utils';
 import { buildPlayerPath } from '@/lib/slug';
 
@@ -30,11 +32,12 @@ export const MiniPlayer: React.FC = React.memo(() => {
     currentTime,
     duration,
     playbackRate,
+    isSeekLocked,
     togglePlay,
     retryPlayback,
     seekTo,
     cycleSpeed,
-    setScreenLocked,
+    toggleSeekLock,
     close,
   } = usePlayerStore(
     useShallow((s) => ({
@@ -46,11 +49,12 @@ export const MiniPlayer: React.FC = React.memo(() => {
       currentTime: s.currentTime,
       duration: s.duration,
       playbackRate: s.playbackRate,
+      isSeekLocked: s.isSeekLocked,
       togglePlay: s.togglePlay,
       retryPlayback: s.retryPlayback,
       seekTo: s.seekTo,
       cycleSpeed: s.cycleSpeed,
-      setScreenLocked: s.setScreenLocked,
+      toggleSeekLock: s.toggleSeekLock,
       close: s.close,
     }))
   );
@@ -322,17 +326,21 @@ export const MiniPlayer: React.FC = React.memo(() => {
             <input
               type="range"
               aria-label="Thanh tiến trình phát"
+              disabled={isSeekLocked}
               min={0}
               max={safeDuration}
               value={Math.min(currentTime, safeDuration)}
-              onChange={(e) => seekTo(Number(e.target.value))}
-              className="comic-slider !h-2 flex-1"
+              onChange={(e) => {
+                if (isSeekLocked) return;
+                seekTo(Number(e.target.value));
+              }}
+              className={`comic-slider !h-2 flex-1 ${isSeekLocked ? 'cursor-not-allowed opacity-50' : ''}`}
             />
             <span className="w-11">{formatTime(safeDuration)}</span>
           </div>
         </div>
 
-        {/* Right Zone: Chỉ hiển thị 3 nút: Tua tốc độ (x2), Play/Pause, Khóa màn hình */}
+        {/* Right Zone: Chỉ hiển thị 3 nút: Tua tốc độ (x2), Play/Pause, Khóa thanh tua */}
         <div
           data-testid="mini-player-controls"
           className="flex items-center gap-2 shrink-0"
@@ -384,15 +392,36 @@ export const MiniPlayer: React.FC = React.memo(() => {
 
           <button
             type="button"
+            data-testid="mini-player-seek-lock-btn"
             onClick={(e) => {
               e.stopPropagation();
-              setScreenLocked(true);
+              const nextVal = toggleSeekLock();
+              if (nextVal) {
+                toast.info('Đã khóa thanh tua thời lượng! Chống chạm nhầm khi nghe.');
+              } else {
+                toast.success('Đã mở khóa thanh tua thời lượng.');
+              }
             }}
-            className="w-9 h-9 rounded-lg border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] flex items-center justify-center text-[var(--ink-primary)] shadow-comic-sm hover:bg-[#FFE600] hover:text-[#111113] active:translate-y-0.5 cursor-pointer"
-            title="Giữ màn hình / Khóa màn hình (Tránh chạm nhầm)"
-            aria-label="Khóa màn hình"
+            aria-pressed={isSeekLocked}
+            className={`w-9 h-9 rounded-lg border-2 flex items-center justify-center shadow-comic-sm active:translate-y-0.5 cursor-pointer transition-colors ${
+              isSeekLocked
+                ? 'border-[#111113] bg-[#E63946] text-white'
+                : 'border-[var(--border-ink)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:bg-[#FFE600] hover:text-[#111113]'
+            }`}
+            title={
+              isSeekLocked
+                ? 'Mở khóa thanh tiến trình phát'
+                : 'Khóa thanh tiến trình phát chống chạm nhầm'
+            }
+            aria-label={
+              isSeekLocked ? 'Mở khóa thanh tiến trình phát' : 'Khóa thanh tiến trình phát'
+            }
           >
-            <Lock className="w-4 h-4" strokeWidth={2.25} />
+            {isSeekLocked ? (
+              <Lock className="w-4 h-4" strokeWidth={2.25} />
+            ) : (
+              <Unlock className="w-4 h-4" strokeWidth={2.25} />
+            )}
           </button>
         </div>
       </div>
