@@ -77,6 +77,15 @@ const nextConfig = {
       process.env.VITE_API_BASE_URL ||
       (process.env.VERCEL ? `${defaultPreviewBackend}/api/v1` : ''),
   },
+  async redirects() {
+    return [
+      {
+        source: '/',
+        destination: '/home',
+        permanent: true,
+      },
+    ];
+  },
   async rewrites() {
     const backendUrl =
       process.env.BACKEND_INTERNAL_URL ||

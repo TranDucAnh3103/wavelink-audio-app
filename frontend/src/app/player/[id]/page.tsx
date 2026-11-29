@@ -25,6 +25,13 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     return {
       title: 'Đang phát Audio | WaveLink',
       description: 'Trình phát audio từ video YouTube trên WaveLink.',
+      alternates: {
+        canonical: `${siteUrl}/player/${params.id}`,
+      },
+      robots: {
+        index: false,
+        follow: false,
+      },
     };
   }
 
@@ -191,7 +198,7 @@ export default async function PlayerRoutePage({ params, searchParams }: PageProp
                 '@type': 'ListItem',
                 position: 1,
                 name: 'Trang Chủ',
-                item: siteUrl,
+                item: `${siteUrl}/home`,
               },
               {
                 '@type': 'ListItem',

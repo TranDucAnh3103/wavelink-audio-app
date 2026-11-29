@@ -66,6 +66,7 @@ import {
 import { resumeAudioContextOnGesture } from '@/lib/backgroundAudioKeeper';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
 import { buildAudioSlug, buildPlayerPath, extractAudioIdFromSlug } from '@/lib/slug';
+import { syncDocumentCanonicalUrl } from '@/lib/siteConfig';
 import { AudioItem } from '@/types';
 
 export interface PlayerPageProps {
@@ -143,14 +144,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     }
     if (typeof document !== 'undefined' && audio.title) {
       document.title = `${audio.title}${audio.author ? ` - ${audio.author}` : ''} | WaveLink Audio`;
-      const canonicalHref = `${window.location.origin}${buildPlayerPath(audio)}`;
-      let canonicalLink = document.querySelector('link[rel="canonical"]') as HTMLLinkElement | null;
-      if (!canonicalLink) {
-        canonicalLink = document.createElement('link');
-        canonicalLink.rel = 'canonical';
-        document.head.appendChild(canonicalLink);
-      }
-      canonicalLink.href = canonicalHref;
+      syncDocumentCanonicalUrl(buildPlayerPath(audio));
     }
   }, [audio?.id, audio?.title, audio?.author, rawRouteId, navigate, searchParams]);
 

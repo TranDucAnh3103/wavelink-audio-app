@@ -176,7 +176,9 @@ describe('7 UX & Functional Enhancements', () => {
       expect(shouldShowSkeleton).toBe(true);
     });
 
-    it('exports all dedicated page skeletons with backdrop-blur-md and animate-pulse styling', async () => {
+    it('exports all dedicated page skeletons with static UI chrome and shimmer data slots', async () => {
+      const React = await import('react');
+      const { renderToStaticMarkup } = await import('react-dom/server');
       const skeletons = await import('@/components/common/Skeletons');
       expect(typeof skeletons.HomeSkeleton).toBe('function');
       expect(typeof skeletons.LibraryListSkeleton).toBe('function');
@@ -184,11 +186,56 @@ describe('7 UX & Functional Enhancements', () => {
       expect(typeof skeletons.NotificationsSkeleton).toBe('function');
       expect(typeof skeletons.MembershipSkeleton).toBe('function');
       expect(typeof skeletons.CommunityListSkeleton).toBe('function');
+      expect(typeof skeletons.ProfileSkeleton).toBe('function');
       expect(typeof skeletons.SettingsSkeleton).toBe('function');
       expect(typeof skeletons.UploadSkeleton).toBe('function');
       expect(typeof skeletons.AdminOverviewSkeleton).toBe('function');
       expect(typeof skeletons.AdminVipSkeleton).toBe('function');
       expect(typeof skeletons.AdminTableSkeleton).toBe('function');
+
+      const homeHtml = renderToStaticMarkup(React.createElement(skeletons.HomeSkeleton));
+      expect(homeHtml).toContain('Top Phổ Biến Nhất');
+      expect(homeHtml).toContain('Khám Phá Thể Loại');
+      expect(homeHtml).toContain('Nghe Ngay');
+      expect(homeHtml).toContain('skeleton-shimmer');
+      expect(homeHtml).toContain('animate-pulse');
+
+      const playerHtml = renderToStaticMarkup(React.createElement(skeletons.PlayerSkeleton));
+      expect(playerHtml).toContain('Trình Phát');
+      expect(playerHtml).toContain('Danh sách tập');
+      expect(playerHtml).toContain('Đồng bộ YT');
+      expect(playerHtml).toContain('skeleton-shimmer');
+
+      const notifHtml = renderToStaticMarkup(React.createElement(skeletons.NotificationsSkeleton));
+      expect(notifHtml).toContain('Hộp Thư Thông Báo');
+      expect(notifHtml).toContain('Đọc tất cả');
+
+      const memberHtml = renderToStaticMarkup(React.createElement(skeletons.MembershipSkeleton));
+      expect(memberHtml).toContain('Gói Hội Viên VIP');
+      expect(memberHtml).toContain('VIETQR • PAYOS 24/7');
+
+      const profileHtml = renderToStaticMarkup(React.createElement(skeletons.ProfileSkeleton));
+      expect(profileHtml).toContain('Nhật Ký Cày Truyện Của Bạn');
+      expect(profileHtml).toContain('Truyện Do Bạn Nhập');
+
+      const settingsHtml = renderToStaticMarkup(React.createElement(skeletons.SettingsSkeleton));
+      expect(settingsHtml).toContain('Cài Đặt Hệ Thống &amp; Tài Khoản');
+      expect(settingsHtml).toContain('Chế Độ Hiển Thị Giao Diện');
+
+      const uploadHtml = renderToStaticMarkup(React.createElement(skeletons.UploadSkeleton));
+      expect(uploadHtml).toContain('Nhập Nguồn YouTube');
+      expect(uploadHtml).toContain('Xác Nhận &amp; Phân Tập Tự Động');
+
+      const adminOverviewHtml = renderToStaticMarkup(React.createElement(skeletons.AdminOverviewSkeleton));
+      expect(adminOverviewHtml).toContain('Tổng quan');
+      expect(adminOverviewHtml).toContain('Doanh thu 14 ngày');
+      expect(adminOverviewHtml).not.toContain('Cộng đồng');
+
+      const adminVipHtml = renderToStaticMarkup(React.createElement(skeletons.AdminVipSkeleton));
+      expect(adminVipHtml).toContain('Gói VIP');
+      expect(adminVipHtml).toContain('Bảng giá');
+      expect(adminVipHtml).toContain('VietQR');
+      expect(adminVipHtml).not.toContain('Tài khoản');
     });
   });
 

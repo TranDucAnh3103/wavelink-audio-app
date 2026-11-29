@@ -21,5 +21,37 @@ export const getSiteUrl = (): string => {
     return window.location.origin;
   }
 
-  return 'https://wavelink.app';
+  return 'https://wavelink-audio-app.zhost.education';
 };
+
+/**
+ * Ensures there is exactly one <link rel="canonical"> element in <head>
+ * pointing to the current canonical route (resolving "/" to "/home").
+ */
+export function syncDocumentCanonicalUrl(pathOrHref: string): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  const trimmed = /^https?:\/\//i.test(pathOrHref)
+    ? pathOrHref.replace(/\/+$/, '')
+    : (pathOrHref.replace(/\/+$/, '') || '/');
+  const cleanPath = trimmed === '/' ? '/home' : trimmed;
+  const normalizedHref = /^https?:\/\//i.test(cleanPath)
+    ? cleanPath
+    : `${window.location.origin}${cleanPath.startsWith('/') ? cleanPath : `/${cleanPath}`}`;
+
+  const links = Array.from(document.querySelectorAll('link[rel="canonical"]')) as HTMLLinkElement[];
+  let primary = links[0];
+  if (!primary) {
+    primary = document.createElement('link');
+    primary.rel = 'canonical';
+    document.head.appendChild(primary);
+  }
+  primary.href = normalizedHref;
+  for (let i = 1; i < links.length; i += 1) {
+    links[i].remove();
+  }
+
+  const ogUrl = document.querySelector('meta[property="og:url"]');
+  if (ogUrl) {
+    ogUrl.setAttribute('content', normalizedHref);
+  }
+}

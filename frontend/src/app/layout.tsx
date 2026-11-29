@@ -59,7 +59,6 @@ export const metadata: Metadata = {
   openGraph: {
     type: 'website',
     locale: 'vi_VN',
-    url: siteUrl,
     siteName: 'WaveLink Audio',
     title: 'WaveLink - Nghe Audio Video YouTube Tắt Màn Hình',
     description:
