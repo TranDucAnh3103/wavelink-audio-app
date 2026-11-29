@@ -15,6 +15,7 @@ import { ToastContainer } from '@/components/ui/Toast';
 import { usePlayerStore } from '@/stores/playerStore';
 import { useScrollDirection } from '@/hooks/useScrollDirection';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
+import { syncDocumentCanonicalUrl } from '@/lib/siteConfig';
 
 export const MainLayout: React.FC = () => {
   const location = useLocation();
@@ -25,6 +26,10 @@ export const MainLayout: React.FC = () => {
   useEffect(() => {
     usePlayerStore.getState().hydrateLastPlaybackSession();
   }, []);
+
+  useEffect(() => {
+    syncDocumentCanonicalUrl(location.pathname);
+  }, [location.pathname]);
 
   useEffect(() => {
     if (location.pathname === '/library' && peekLibraryReturnState()) {

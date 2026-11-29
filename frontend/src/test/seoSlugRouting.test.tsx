@@ -180,4 +180,65 @@ describe('Option A SEO Slug Routing (/player/ten-truyen-id)', () => {
     expect(container.textContent).not.toContain('WaveLink — Nghe Audio, Sách Nói');
     vi.unstubAllEnvs();
   });
+
+  it('sets self-referencing rel=canonical on /home and public routes, redirects / to /home permanently, and prevents duplicate canonical tags', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { syncDocumentCanonicalUrl, getSiteUrl } = await import('@/lib/siteConfig');
+    const resolvedSiteUrl = getSiteUrl();
+
+    // Server-side fallback when window is undefined defaults to official zHost domain
+    vi.stubGlobal('window', undefined);
+    expect(getSiteUrl()).toBe('https://wavelink-audio-app.zhost.education');
+    vi.unstubAllGlobals();
+
+    const homePageMod = await import('@/app/home/page');
+    expect(homePageMod.metadata.alternates?.canonical).toBe(`${resolvedSiteUrl}/home`);
+    expect(homePageMod.metadata.openGraph?.url).toBe(`${resolvedSiteUrl}/home`);
+
+    const libMod = await import('@/app/library/page');
+    expect(libMod.metadata.alternates?.canonical).toBe(`${resolvedSiteUrl}/library`);
+
+    const communityMod = await import('@/app/community/page');
+    expect(communityMod.metadata.alternates?.canonical).toBe(`${resolvedSiteUrl}/community`);
+
+    const membershipMod = await import('@/app/membership/page');
+    expect(membershipMod.metadata.alternates?.canonical).toBe(`${resolvedSiteUrl}/membership`);
+
+    const profileMod = await import('@/app/profile/[id]/page');
+    const profileMeta = await profileMod.generateMetadata({ params: { id: '42' } });
+    expect(profileMeta.alternates?.canonical).toBe(`${resolvedSiteUrl}/profile/42`);
+
+    const rootPageMod = await import('@/app/page');
+    expect(() => rootPageMod.default()).toThrow('NEXT_REDIRECT:/home');
+    expect(permanentRedirectMock).toHaveBeenCalledWith('/home');
+
+    const nextConfigMod = await import('../../next.config.mjs');
+    const redirects = await nextConfigMod.default.redirects();
+    expect(redirects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ source: '/', destination: '/home', permanent: true }),
+      ])
+    );
+
+    // SPA canonical helper deduplicates tags and resolves /home properly
+    const dup1 = document.createElement('link');
+    dup1.rel = 'canonical';
+    dup1.href = 'https://wavelink-audio-app.zhost.education/';
+    const dup2 = document.createElement('link');
+    dup2.rel = 'canonical';
+    dup2.href = 'https://wavelink-audio-app.zhost.education/stale';
+    document.head.appendChild(dup1);
+    document.head.appendChild(dup2);
+
+    syncDocumentCanonicalUrl('/home');
+    const canonicalTags = document.querySelectorAll('link[rel="canonical"]');
+    expect(canonicalTags.length).toBe(1);
+    expect((canonicalTags[0] as HTMLLinkElement).href).toBe(`${window.location.origin}/home`);
+
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+    const htmlCanonicalMatches = indexHtml.match(/<link[^>]*rel=["']canonical["'][^>]*>/gi) || [];
+    expect(htmlCanonicalMatches.length).toBe(1);
+    expect(htmlCanonicalMatches[0]).toContain('https://wavelink-audio-app.zhost.education/home');
+  });
 });

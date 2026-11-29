@@ -7,7 +7,6 @@ const SITE_ORIGIN = 'https://wavelink-audio-app.zhost.education';
 const OUTPUT_PATH = resolve(__dirname, '../public/sitemap.xml');
 
 const STATIC_ROUTES = [
-  { path: '/', changefreq: 'daily', priority: '1.0' },
   { path: '/home', changefreq: 'hourly', priority: '1.0' },
   { path: '/library', changefreq: 'daily', priority: '0.9' },
   { path: '/community', changefreq: 'daily', priority: '0.7' },
