@@ -3,7 +3,16 @@ import { formatTime } from '@/lib/utils';
 
 export const LOCAL_PROGRESS_PREFIX = 'wavelink_progress_';
 export const LAST_PLAYBACK_SESSION_KEY = 'wavelink_last_playback_session';
+export const SESSION_RETENTION_MS = 5 * 60 * 1000;
+export const STREAM_URL_CACHE_PREFIX = 'wavelink_stream_url_';
 const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface CachedStreamUrlEntry {
+  videoId: string;
+  streamUrl: string;
+  savedAt: number;
+  expiresAt?: number;
+}
 
 export interface LocalProgressSnapshot {
   audioId: number | string;
@@ -22,17 +31,33 @@ export interface LastPlaybackSession {
   positionSeconds: number;
   duration: number;
   updatedAt: number;
+  wasPlaying?: boolean;
+  playbackRate?: number;
 }
 
-export function saveLocalProgressSnapshot(snapshot: LocalProgressSnapshot): void {
+export function saveLocalProgressSnapshot(
+  snapshot: LocalProgressSnapshot,
+  options?: { allowResetToZero?: boolean }
+): void {
   if (typeof localStorage === 'undefined' || !snapshot.audioId || !snapshot.episodeId) return;
   try {
+    const roundedPos = Math.max(0, Math.round(snapshot.positionSeconds));
     const existing = readLocalProgressSnapshot(snapshot.audioId);
+    if (
+      roundedPos <= 0 &&
+      !options?.allowResetToZero &&
+      existing &&
+      String(existing.episodeId) === String(snapshot.episodeId) &&
+      existing.positionSeconds > 5
+    ) {
+      return;
+    }
+
     const preservedSync =
       snapshot.serverSyncedAt ??
       (existing &&
       existing.episodeId === snapshot.episodeId &&
-      existing.positionSeconds === snapshot.positionSeconds
+      existing.positionSeconds === roundedPos
         ? existing.serverSyncedAt
         : undefined);
 
@@ -40,7 +65,7 @@ export function saveLocalProgressSnapshot(snapshot: LocalProgressSnapshot): void
       `${LOCAL_PROGRESS_PREFIX}${snapshot.audioId}`,
       JSON.stringify({
         ...snapshot,
-        positionSeconds: Math.max(0, Math.round(snapshot.positionSeconds)),
+        positionSeconds: roundedPos,
         serverSyncedAt: preservedSync,
       })
     );
@@ -172,15 +197,39 @@ export function saveLastPlaybackSession(
   audio: AudioItem,
   episode: Episode,
   positionSeconds: number,
-  duration: number
+  duration: number,
+  options?: { allowResetToZero?: boolean; wasPlaying?: boolean; playbackRate?: number }
 ): void {
   if (typeof localStorage === 'undefined' || !audio || !episode) return;
   try {
+    let safePos = Math.max(0, Math.round(positionSeconds));
+    const existing = readLastPlaybackSession();
+    const sameTrack =
+      existing &&
+      String(existing.audio.id) === String(audio.id) &&
+      String(existing.episode.id) === String(episode.id);
+    if (safePos <= 0 && !options?.allowResetToZero && sameTrack && existing.positionSeconds > 5) {
+      safePos = existing.positionSeconds;
+    }
+
+    const resolvedWasPlaying =
+      options?.wasPlaying !== undefined
+        ? Boolean(options.wasPlaying)
+        : sameTrack
+          ? Boolean(existing?.wasPlaying)
+          : false;
+    const resolvedPlaybackRate =
+      options?.playbackRate !== undefined
+        ? options.playbackRate
+        : sameTrack
+          ? existing?.playbackRate
+          : undefined;
+
     // Store compact audio metadata + episodes without oversized description blobs
     const compactAudio: AudioItem = {
       ...audio,
       description: undefined,
-      lastPositionSeconds: Math.max(0, Math.round(positionSeconds)),
+      lastPositionSeconds: safePos,
       currentEpisodeId: episode.id,
       currentEpisodeNumber: episode.episodeNumber,
       currentEpisodeTitle: episode.title,
@@ -189,24 +238,29 @@ export function saveLastPlaybackSession(
       audio: compactAudio,
       episode: {
         ...episode,
-        positionSeconds: Math.max(0, Math.round(positionSeconds)),
+        positionSeconds: safePos,
       },
-      positionSeconds: Math.max(0, Math.round(positionSeconds)),
+      positionSeconds: safePos,
       duration: Math.max(1, Math.round(duration || episode.duration || 14400)),
       updatedAt: Date.now(),
+      wasPlaying: resolvedWasPlaying,
+      ...(resolvedPlaybackRate ? { playbackRate: resolvedPlaybackRate } : {}),
     };
     localStorage.setItem(LAST_PLAYBACK_SESSION_KEY, JSON.stringify(session));
   } catch {}
 }
 
-export function readLastPlaybackSession(): LastPlaybackSession | null {
+export function readLastPlaybackSession(options?: {
+  maxAgeMs?: number;
+}): LastPlaybackSession | null {
   if (typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(LAST_PLAYBACK_SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LastPlaybackSession;
     if (!parsed || !parsed.audio?.id || !parsed.episode?.id) return null;
-    if (parsed.updatedAt && Date.now() - parsed.updatedAt > MAX_SNAPSHOT_AGE_MS) {
+    const maxAgeMs = options?.maxAgeMs ?? SESSION_RETENTION_MS;
+    if (!parsed.updatedAt || Date.now() - parsed.updatedAt >= maxAgeMs) {
       localStorage.removeItem(LAST_PLAYBACK_SESSION_KEY);
       return null;
     }
@@ -220,5 +274,60 @@ export function clearLastPlaybackSession(): void {
   if (typeof localStorage === 'undefined') return;
   try {
     localStorage.removeItem(LAST_PLAYBACK_SESSION_KEY);
+  } catch {}
+}
+
+export function saveCachedStreamUrl(
+  videoId: string,
+  streamUrl: string,
+  expiresAtMs?: number
+): void {
+  if (typeof localStorage === 'undefined' || !videoId || !streamUrl) return;
+  try {
+    const entry: CachedStreamUrlEntry = {
+      videoId,
+      streamUrl,
+      savedAt: Date.now(),
+      ...(typeof expiresAtMs === 'number' && Number.isFinite(expiresAtMs)
+        ? { expiresAt: expiresAtMs }
+        : {}),
+    };
+    localStorage.setItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`, JSON.stringify(entry));
+  } catch {}
+}
+
+export function readCachedStreamUrl(
+  videoId: string,
+  maxAgeMs = SESSION_RETENTION_MS
+): CachedStreamUrlEntry | null {
+  if (typeof localStorage === 'undefined' || !videoId) return null;
+  try {
+    const raw = localStorage.getItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedStreamUrlEntry;
+    if (!parsed || !parsed.streamUrl || !parsed.savedAt) {
+      localStorage.removeItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`);
+      return null;
+    }
+    const now = Date.now();
+    const expiredByAge = now - parsed.savedAt >= maxAgeMs;
+    const expiredByToken =
+      typeof parsed.expiresAt === 'number' &&
+      Number.isFinite(parsed.expiresAt) &&
+      now >= parsed.expiresAt - 60_000;
+    if (expiredByAge || expiredByToken) {
+      localStorage.removeItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function clearCachedStreamUrl(videoId: string): void {
+  if (typeof localStorage === 'undefined' || !videoId) return;
+  try {
+    localStorage.removeItem(`${STREAM_URL_CACHE_PREFIX}${videoId}`);
   } catch {}
 }

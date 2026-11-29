@@ -324,4 +324,28 @@ describe('MiniPlayer Swipe-to-Dismiss with Red Translucent Overlay', () => {
     fireEvent.click(speedBtn);
     expect(usePlayerStore.getState().playbackRate).toBe(1.25);
   });
+
+  it('toggles seek lock from MiniPlayer lock button and disables desktop seek slider', () => {
+    usePlayerStore.getState().setSeekLocked(false);
+    const { container } = render(
+      <MemoryRouter>
+        <MiniPlayer />
+      </MemoryRouter>
+    );
+
+    const lockBtn = screen.getByTestId('mini-player-seek-lock-btn');
+    const slider = container.querySelector('input[type="range"]') as HTMLInputElement | null;
+    expect(slider).not.toBeNull();
+    expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(slider?.disabled).toBe(false);
+
+    fireEvent.click(lockBtn);
+    expect(usePlayerStore.getState().isSeekLocked).toBe(true);
+    expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(slider?.disabled).toBe(true);
+
+    fireEvent.click(lockBtn);
+    expect(usePlayerStore.getState().isSeekLocked).toBe(false);
+    expect(slider?.disabled).toBe(false);
+  });
 });

@@ -59,7 +59,7 @@ import {
   buildYouTubeUrlAtTimestamp,
   getAbsoluteYouTubeSeconds,
   mapAbsoluteSecondsToEpisode,
-  parseYouTubeTimeInput,
+  parseCopiedTimeString,
   parseYouTubeTimestampValue,
   syncAudioToYouTubeTimestamp,
 } from '@/lib/youtubeSync';
@@ -101,6 +101,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     sleepTimerMode,
     sleepTimerMinutes,
     sleepTimerEndTimestamp,
+    isSeekLocked,
     play,
     pause,
     togglePlay,
@@ -112,12 +113,19 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     setPlaybackRate,
     setSleepTimer,
     setSleepTimerEndOfEpisode,
-    setScreenLocked,
+    toggleSeekLock,
   } = usePlayerStore();
 
   const playingFallbackAudio =
     currentAudio && id && String(currentAudio.id) === String(id) ? currentAudio : null;
   const audio = fetchedAudio || playingFallbackAudio;
+
+  // Đồng bộ dữ liệu vừa fetch (sau F5 / đăng nhập / phục hồi từ server) vào session đang tạm dừng nếu mới hơn
+  React.useEffect(() => {
+    if (fetchedAudio) {
+      usePlayerStore.getState().syncHydratedAudio(fetchedAudio);
+    }
+  }, [fetchedAudio]);
 
   // Chuẩn hóa URL sang SEO slug (/player/ten-truyen-189) và đồng bộ title/canonical trên client
   React.useEffect(() => {
@@ -172,21 +180,14 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [scrubPercent, setScrubPercent] = useState<number | null>(null);
   const [episodePage, setEpisodePage] = useState(1);
-  const [syncedRecentInfo, setSyncedRecentInfo] = useState<{ position: string; epNumber: number } | null>(null);
-  const [syncCountdown, setSyncCountdown] = useState<number>(60);
+  const [ytSyncedInfo, setYtSyncedInfo] = useState<{ position: string; epNumber: number } | null>(null);
   const [optimisticFavorite, setOptimisticFavorite] = useState<boolean | null>(null);
-  const [isSeekLocked, setIsSeekLocked] = useState<boolean>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('wavelink_seek_locked') === 'true';
-    }
-    return false;
-  });
+  const episodeListRef = React.useRef<HTMLDivElement | null>(null);
 
   const [activeTab, setActiveTab] = useState<'player' | 'episodes'>('player');
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
   const [episodeSearch, setEpisodeSearch] = useState('');
   const [isYtSyncModalOpen, setIsYtSyncModalOpen] = useState(false);
-  const [ytSyncInput, setYtSyncInput] = useState('');
   const [ytSyncHours, setYtSyncHours] = useState('');
   const [ytSyncMinutes, setYtSyncMinutes] = useState('');
   const [ytSyncSeconds, setYtSyncSeconds] = useState('');
@@ -228,16 +229,33 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     touchCurrentXRef.current = null;
   };
 
-  const toggleSeekLock = () => {
-    const nextVal = !isSeekLocked;
-    setIsSeekLocked(nextVal);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('wavelink_seek_locked', String(nextVal));
-    }
+  const handleToggleSeekLock = () => {
+    const nextVal = toggleSeekLock();
     if (nextVal) {
       toast.info('Đã khóa thanh tua thời lượng! Chống chạm nhầm khi nghe.');
     } else {
       toast.success('Đã mở khóa thanh tua thời lượng.');
+    }
+  };
+
+  const handleEpisodePageChange = (nextPage: number) => {
+    setEpisodePage(nextPage);
+    if (episodeListRef.current) {
+      episodeListRef.current.scrollTop = 0;
+      if (typeof episodeListRef.current.scrollTo === 'function') {
+        try {
+          episodeListRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch {}
+      }
+    }
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      try {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch {
+        try {
+          window.scrollTo(0, 0);
+        } catch {}
+      }
     }
   };
 
@@ -318,6 +336,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
 
   React.useEffect(() => {
     setIsDescriptionExpanded(false);
+    setYtSyncedInfo(null);
   }, [audio?.id]);
 
   React.useEffect(() => {
@@ -351,7 +370,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
         queryClient.setQueryData(['audio', id], (old: AudioItem | null | undefined) =>
           old ? applyMappedPositionToAudioCache(old, mapped) : updatedAudio
         );
-        setSyncedRecentInfo({
+        setYtSyncedInfo({
           position: mapped.formattedEpisodePos,
           epNumber: mapped.episode.episodeNumber,
         });
@@ -404,66 +423,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     user?.role,
   ]);
 
-  React.useEffect(() => {
-    if (!isTargetAudioPlaying || !isPlaying) {
-      setSyncCountdown(60);
-      return;
-    }
-
-    const timer = setInterval(() => {
-      setSyncCountdown((prev) => {
-        if (prev <= 1) {
-          const cTime = currentTimeRef.current;
-          const cEp = currentEpisodeRef.current;
-          if (cTime > 0) {
-            setSyncedRecentInfo({
-              position: formatTime(cTime),
-              epNumber: cEp?.episodeNumber || 1,
-            });
-            if (audio?.id) {
-              queryClient.invalidateQueries({ queryKey: ['audio'] });
-            }
-          }
-          return 60;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [isTargetAudioPlaying, isPlaying, audio?.id, queryClient]);
-
   const showSkeletonFallback = useDelayedFallback(isLoading && !audio, 180);
-
-  const handleManualSyncRecent = () => {
-    const cTime =
-      currentTimeRef.current > 0 ? currentTimeRef.current : (audio?.lastPositionSeconds || 0);
-    const ep = currentEpisodeRef.current || audio?.episodes?.[0];
-    const epNum = ep?.episodeNumber || audio?.currentEpisodeNumber || 1;
-    const epDur = ep?.duration || (ep ? ep.endSeconds - ep.startSeconds : 0) || 14400;
-    const pct = Math.min(100, Math.round((cTime / epDur) * 100));
-
-    setSyncedRecentInfo({
-      position: formatTime(cTime),
-      epNumber: epNum,
-    });
-    if (audio?.id) {
-      if (ep?.id) {
-        api.progress
-          .updateProgress({
-            audioId: audio.id,
-            episodeId: ep.id,
-            positionSeconds: cTime,
-            progressPercent: pct,
-            completed: pct >= 95,
-          })
-          .catch(() => {});
-      }
-      queryClient.invalidateQueries({ queryKey: ['audio'] });
-    }
-    setSyncCountdown(60);
-    toast.success('Đã đồng bộ mốc nghe gần nhất!');
-  };
 
   if (showSkeletonFallback) {
     return <PlayerSkeleton />;
@@ -613,7 +573,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       }
       togglePlay();
     } else {
-      play(audio, activeEp, currentPosition);
+      play(audio, activeEp, currentPosition > 0 ? currentPosition : undefined);
     }
   };
 
@@ -637,7 +597,13 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       return;
     }
     if (targetEp) {
-      play(audio, targetEp, audio.lastPositionSeconds || 0);
+      play(
+        audio,
+        targetEp,
+        audio.lastPositionSeconds && audio.lastPositionSeconds > 0
+          ? audio.lastPositionSeconds
+          : undefined
+      );
     }
   };
 
@@ -672,10 +638,9 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     ? buildYouTubeUrlAtTimestamp(audio.youtubeVideoId, absoluteYouTubeSeconds)
     : '';
 
-  const parsedYtInput = parseYouTubeTimeInput(ytSyncInput);
   const hasManualHms =
     ytSyncHours.trim() !== '' || ytSyncMinutes.trim() !== '' || ytSyncSeconds.trim() !== '';
-  const manualHmsTotalSeconds = hasManualHms
+  const effectiveSyncSeconds = hasManualHms
     ? Math.max(
         0,
         (Math.max(0, parseInt(ytSyncHours, 10) || 0)) * 3600 +
@@ -683,9 +648,6 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
           (Math.max(0, parseInt(ytSyncSeconds, 10) || 0))
       )
     : null;
-  const effectiveSyncSeconds =
-    parsedYtInput.seconds !== null ? parsedYtInput.seconds : manualHmsTotalSeconds;
-  const isMissingTimestampInUrl = Boolean(parsedYtInput.videoId && parsedYtInput.seconds === null);
 
   const previewYtMapped =
     effectiveSyncSeconds !== null
@@ -693,33 +655,32 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       : null;
 
   const clearYtSyncFields = () => {
-    setYtSyncInput('');
     setYtSyncHours('');
     setYtSyncMinutes('');
     setYtSyncSeconds('');
   };
 
-  const handleYtSyncTextChange = (val: string) => {
-    setYtSyncInput(val);
-    const parsed = parseYouTubeTimeInput(val);
-    if (parsed.seconds !== null) {
-      setYtSyncHours(String(Math.floor(parsed.seconds / 3600)));
-      setYtSyncMinutes(String(Math.floor((parsed.seconds % 3600) / 60)));
-      setYtSyncSeconds(String(parsed.seconds % 60));
-    } else if (!val.trim()) {
-      setYtSyncHours('');
-      setYtSyncMinutes('');
-      setYtSyncSeconds('');
-    }
+  const applyCopiedTimeToHms = (rawText: string): number | null => {
+    const parsedSec = parseCopiedTimeString(rawText);
+    if (parsedSec === null) return null;
+    setYtSyncHours(String(Math.floor(parsedSec / 3600)));
+    setYtSyncMinutes(String(Math.floor((parsedSec % 3600) / 60)));
+    setYtSyncSeconds(String(parsedSec % 60));
+    return parsedSec;
   };
 
   const handleHmsFieldChange = (field: 'h' | 'm' | 's', value: string) => {
-    if (parsedYtInput.seconds !== null) {
-      setYtSyncInput('');
-    }
     if (field === 'h') setYtSyncHours(value);
     else if (field === 'm') setYtSyncMinutes(value);
     else setYtSyncSeconds(value);
+  };
+
+  const handleHmsPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const pasted = e.clipboardData?.getData('text') || '';
+    if (!pasted) return;
+    if (/[:/\s]|h|m|s|g|p/i.test(pasted) && applyCopiedTimeToHms(pasted) !== null) {
+      e.preventDefault();
+    }
   };
 
   const handleOpenYouTubeSynced = () => {
@@ -736,10 +697,6 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
           isLive
         )
       ).catch(() => {});
-      setSyncedRecentInfo({
-        position: formatTime(currentPosition),
-        epNumber: activeEp.episodeNumber || 1,
-      });
       queryClient.invalidateQueries({ queryKey: ['audio'] });
     }
     if (isTargetAudioPlaying && isPlaying) {
@@ -757,18 +714,23 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     }
   };
 
-  const handlePasteYtSyncInput = async () => {
+  const handlePasteYtSyncTime = async () => {
     try {
       const text = await navigator.clipboard.readText();
-      if (text) handleYtSyncTextChange(text.trim());
+      const parsedSec = text ? applyCopiedTimeToHms(text) : null;
+      if (parsedSec !== null) {
+        toast.success(`Đã dán mốc thời gian ${formatTime(parsedSec, parsedSec >= 3600)}`);
+      } else {
+        toast.error('Không nhận diện được thời gian hợp lệ (VD: 01:23:45, 23:45, 1h23m45s)');
+      }
     } catch {
-      toast.error('Không đọc được clipboard, vui lòng dán thủ công');
+      toast.error('Không đọc được clipboard, vui lòng dán trực tiếp vào ô Giờ / Phút / Giây');
     }
   };
 
   const handleApplyYouTubeSync = async () => {
     if (effectiveSyncSeconds === null) {
-      toast.error('Vui lòng nhập mốc thời gian hoặc dán link YouTube có kèm thời gian');
+      toast.error('Vui lòng nhập hoặc dán mốc thời gian Giờ / Phút / Giây');
       return;
     }
     setIsApplyingYtSync(true);
@@ -784,7 +746,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
         old ? applyMappedPositionToAudioCache(old, mapped) : updatedAudio
       );
       queryClient.invalidateQueries({ queryKey: ['audio'] });
-      setSyncedRecentInfo({
+      setYtSyncedInfo({
         position: mapped.formattedEpisodePos,
         epNumber: mapped.episode.episodeNumber,
       });
@@ -949,7 +911,10 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <h1 className="font-extrabold text-base sm:text-xl text-[var(--ink-primary)] leading-snug line-clamp-2">
+              <h1
+                data-testid="player-audio-title"
+                className="font-extrabold text-base sm:text-xl text-[var(--ink-primary)] leading-snug whitespace-normal break-words"
+              >
                 {audio.title}
               </h1>
 
@@ -1014,83 +979,42 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
 
           {/* 2. Main Playback Console (Centered Hero Play Control right above the fold) */}
           <div className="card-comic p-4 md:p-5 flex flex-col gap-3.5">
-            <div className="flex items-center justify-between gap-2 text-xs pb-2 border-b border-black/10 dark:border-white/10">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <Equalizer isPlaying={isTargetAudioPlaying && isPlaying} />
-                <span className="font-extrabold text-[var(--ink-primary)] truncate">
-                  {activeEp.title}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={handleManualSyncRecent}
-                className="text-[11px] font-mono font-bold text-[#2A9D8F] hover:underline active:scale-95 transition-all flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer"
-                title="Chạm để đồng bộ mốc nghe ngay"
-              >
-                <RefreshCw
-                  className={`w-3 h-3 shrink-0 ${isTargetAudioPlaying && isPlaying ? 'animate-spin' : ''}`}
-                  strokeWidth={2.5}
-                />
-                <span>SYNC: {syncCountdown}s</span>
-              </button>
+            <div className="flex items-center gap-2 text-xs pb-2 border-b border-black/10 dark:border-white/10 min-w-0">
+              <Equalizer isPlaying={isTargetAudioPlaying && isPlaying} />
+              <span className="font-extrabold text-[var(--ink-primary)] truncate">
+                {activeEp.title}
+              </span>
             </div>
 
             {/* Scrub Bar */}
             <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-2.5">
-                <div
-                  className="flex-1 min-w-0"
-                  onTouchStart={(e) => e.stopPropagation()}
-                  onTouchMove={(e) => e.stopPropagation()}
-                  onTouchEnd={(e) => e.stopPropagation()}
-                >
-                  <Slider
-                    disabled={isSeekLocked}
-                    value={currentPercent}
-                    min={0}
-                    max={100}
-                    onChange={(e) => {
-                      if (isSeekLocked) return;
-                      const val = parseFloat(e.target.value);
-                      setScrubPercent(val);
-                      const targetSec = Math.round((val / 100) * episodeDuration);
-                      if (isTargetAudioPlaying) {
-                        seekTo(targetSec);
-                      } else {
-                        play(audio, activeEp, targetSec);
-                      }
-                    }}
-                    onPointerUp={() => setScrubPercent(null)}
-                    onTouchEnd={() => setScrubPercent(null)}
-                    onMouseUp={() => setScrubPercent(null)}
-                    className={isSeekLocked ? 'cursor-not-allowed opacity-50' : ''}
-                  />
-                </div>
-                <button
-                  type="button"
-                  data-testid="toggle-seek-lock-btn"
-                  onClick={toggleSeekLock}
-                  aria-pressed={isSeekLocked}
-                  aria-label={
-                    isSeekLocked ? 'Mở khóa thanh tiến trình phát' : 'Khóa thanh tiến trình phát'
-                  }
-                  title={
-                    isSeekLocked
-                      ? 'Mở khóa thanh tiến trình phát'
-                      : 'Khóa thanh tiến trình phát chống chạm nhầm'
-                  }
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-all cursor-pointer ${
-                    isSeekLocked
-                      ? 'bg-[#E63946]/90 text-white border border-[#E63946]'
-                      : MUTED_CONTROL_BTN_CLASS
-                  }`}
-                >
-                  {isSeekLocked ? (
-                    <Lock className="w-4 h-4" strokeWidth={2.5} />
-                  ) : (
-                    <Unlock className="w-4 h-4" strokeWidth={2.5} />
-                  )}
-                </button>
+              <div
+                className="w-full"
+                onTouchStart={(e) => e.stopPropagation()}
+                onTouchMove={(e) => e.stopPropagation()}
+                onTouchEnd={(e) => e.stopPropagation()}
+              >
+                <Slider
+                  disabled={isSeekLocked}
+                  value={currentPercent}
+                  min={0}
+                  max={100}
+                  onChange={(e) => {
+                    if (isSeekLocked) return;
+                    const val = parseFloat(e.target.value);
+                    setScrubPercent(val);
+                    const targetSec = Math.round((val / 100) * episodeDuration);
+                    if (isTargetAudioPlaying) {
+                      seekTo(targetSec);
+                    } else {
+                      play(audio, activeEp, targetSec);
+                    }
+                  }}
+                  onPointerUp={() => setScrubPercent(null)}
+                  onTouchEnd={() => setScrubPercent(null)}
+                  onMouseUp={() => setScrubPercent(null)}
+                  className={isSeekLocked ? 'cursor-not-allowed opacity-50' : ''}
+                />
               </div>
               <div className="flex items-center justify-between font-mono text-xs font-bold text-[var(--ink-secondary)]">
                 <span>{formatTime(currentPosition)}</span>
@@ -1185,12 +1109,28 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
 
               <button
                 type="button"
-                onClick={() => setScreenLocked(true)}
-                className={`w-11 h-11 rounded-full flex items-center justify-center ${MUTED_CONTROL_BTN_CLASS}`}
-                title="Giữ màn hình / Khóa màn hình (Tránh chạm nhầm)"
-                aria-label="Khóa màn hình"
+                data-testid="toggle-seek-lock-btn"
+                onClick={handleToggleSeekLock}
+                aria-pressed={isSeekLocked}
+                aria-label={
+                  isSeekLocked ? 'Mở khóa thanh tiến trình phát' : 'Khóa thanh tiến trình phát'
+                }
+                title={
+                  isSeekLocked
+                    ? 'Mở khóa thanh tiến trình phát'
+                    : 'Khóa thanh tiến trình phát chống chạm nhầm'
+                }
+                className={`w-11 h-11 rounded-full flex items-center justify-center cursor-pointer transition-colors ${
+                  isSeekLocked
+                    ? 'bg-[#E63946]/90 text-white border border-[#E63946]'
+                    : MUTED_CONTROL_BTN_CLASS
+                }`}
               >
-                <Lock className="w-5 h-5" strokeWidth={2.25} />
+                {isSeekLocked ? (
+                  <Lock className="w-5 h-5" strokeWidth={2.25} />
+                ) : (
+                  <Unlock className="w-5 h-5" strokeWidth={2.25} />
+                )}
               </button>
             </div>
 
@@ -1303,15 +1243,13 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                     Mốc nghe gần nhất
                   </span>
                   <span className="text-xs font-bold text-[var(--ink-primary)] truncate">
-                    {syncedRecentInfo?.position ||
-                      (isTargetAudioPlaying && currentTime > 0
-                        ? formatTime(currentTime)
-                        : audio.formattedPosition || '00:00:00')}{' '}
+                    {isTargetAudioPlaying && currentTime > 0
+                      ? formatTime(currentTime)
+                      : ytSyncedInfo?.position || audio.formattedPosition || '00:00:00'}{' '}
                     · Tập{' '}
-                    {syncedRecentInfo?.epNumber ||
-                      (isTargetAudioPlaying && currentEpisode
-                        ? currentEpisode.episodeNumber
-                        : audio.currentEpisodeNumber || 1)}{' '}
+                    {isTargetAudioPlaying && currentEpisode
+                      ? currentEpisode.episodeNumber
+                      : ytSyncedInfo?.epNumber || audio.currentEpisodeNumber || 1}{' '}
                     <span className="text-[10px] font-mono text-[var(--ink-secondary)]">
                       ({currentPercent}%{absoluteYouTubeSeconds > 0 ? ` · YT ${formattedAbsoluteYouTube}` : ''})
                     </span>
@@ -1451,6 +1389,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             </div>
           ) : (
             <div
+              ref={episodeListRef}
               data-testid="episode-list-container"
               className="flex flex-col gap-2.5 lg:max-h-[62vh] lg:overflow-y-auto pr-1.5 pb-1"
             >
@@ -1592,7 +1531,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             totalPages={totalEpisodePages}
             totalItems={filteredEpisodes.length}
             pageSize={DEFAULT_PAGE_SIZE}
-            onPageChange={(p) => setEpisodePage(p)}
+            onPageChange={handleEpisodePageChange}
           />
         </div>
       </div>
@@ -1847,49 +1786,22 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             )}
           </div>
 
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="yt-sync-input"
-              className="text-[11px] font-extrabold uppercase text-[var(--ink-primary)]"
-            >
-              Cách 1: Dán link YouTube có kèm ?t=...
-            </label>
-            <div className="flex items-center gap-2">
-              <input
-                id="yt-sync-input"
-                data-testid="yt-sync-input"
-                type="text"
-                value={ytSyncInput}
-                onChange={(e) => handleYtSyncTextChange(e.target.value)}
-                placeholder="https://youtube.com/watch?v=...&t=02:31:12"
-                className="input-comic text-xs font-mono flex-1 py-2 px-3"
-              />
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold uppercase text-[var(--ink-primary)]">
+                Nhập mốc thời gian (Giờ / Phút / Giây)
+              </span>
               <button
                 type="button"
-                onClick={handlePasteYtSyncInput}
-                className="btn-comic text-xs py-2 px-2.5 shrink-0"
-                title="Dán từ clipboard"
+                data-testid="paste-yt-time-btn"
+                onClick={handlePasteYtSyncTime}
+                className={`inline-flex items-center gap-1.5 rounded-lg text-[11px] py-1 px-2.5 shrink-0 font-extrabold ${MUTED_CONTROL_BTN_CLASS}`}
+                title="Dán chuỗi thời gian từ clipboard (01:23:45, 23:45, 1h23m45s...)"
               >
-                <ClipboardPaste className="w-3.5 h-3.5" strokeWidth={2.25} />
+                <ClipboardPaste className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+                <span>Dán thời gian</span>
               </button>
             </div>
-          </div>
-
-          {isMissingTimestampInUrl && (
-            <div
-              data-testid="yt-sync-missing-time-hint"
-              className="card-comic-sm p-2.5 bg-[#FFFBEB] dark:bg-[#2F2614] border-2 border-[#F59E0B] text-[11px] font-bold text-[#92400E] dark:text-[#FCD34D] leading-snug"
-            >
-              Link chia sẻ mặc định của YouTube (<code>?si=...</code>) không kèm mốc thời gian.
-              Hãy gõ thẳng <strong>Giờ / Phút / Giây</strong> đang xem bên dưới (hoặc trên máy tính:
-              chuột phải video → <em>Sao chép URL tại thời điểm hiện tại</em>).
-            </div>
-          )}
-
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] font-extrabold uppercase text-[var(--ink-primary)]">
-              Cách 2: Nhập nhanh Giờ / Phút / Giây từ YouTube
-            </span>
             <div className="grid grid-cols-3 gap-2">
               <label className="flex flex-col gap-0.5 text-[10px] font-bold text-[var(--ink-secondary)]">
                 <span>Giờ</span>
@@ -1900,6 +1812,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   max={99}
                   value={ytSyncHours}
                   onChange={(e) => handleHmsFieldChange('h', e.target.value)}
+                  onPaste={handleHmsPaste}
                   placeholder="0"
                   className="input-comic text-xs font-mono text-center py-1.5 px-2"
                 />
@@ -1913,6 +1826,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   max={59}
                   value={ytSyncMinutes}
                   onChange={(e) => handleHmsFieldChange('m', e.target.value)}
+                  onPaste={handleHmsPaste}
                   placeholder="00"
                   className="input-comic text-xs font-mono text-center py-1.5 px-2"
                 />
@@ -1926,21 +1840,17 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   max={59}
                   value={ytSyncSeconds}
                   onChange={(e) => handleHmsFieldChange('s', e.target.value)}
+                  onPaste={handleHmsPaste}
                   placeholder="00"
                   className="input-comic text-xs font-mono text-center py-1.5 px-2"
                 />
               </label>
             </div>
+            <p className="text-[11px] font-semibold text-[var(--ink-secondary)] leading-snug">
+              Dán nhanh chuỗi thời gian đã copy (<code>01:23:45</code>, <code>23:45</code>,{' '}
+              <code>1h23m45s</code>, <code>1 giờ 23 phút 45 giây</code>) để tự điền.
+            </p>
           </div>
-
-          {parsedYtInput.videoId &&
-            audio.youtubeVideoId &&
-            parsedYtInput.videoId !== audio.youtubeVideoId && (
-              <div className="card-comic-sm p-2.5 bg-[#FFFBEB] dark:bg-[#2F2614] border-2 border-[#F59E0B] text-[11px] font-bold text-[#92400E] dark:text-[#FCD34D]">
-                Lưu ý: Link vừa dán thuộc video YouTube khác ({parsedYtInput.videoId}), nhưng vẫn
-                có thể áp dụng mốc thời gian nếu đúng phần truyện.
-              </div>
-            )}
 
           {previewYtMapped && (
             <div

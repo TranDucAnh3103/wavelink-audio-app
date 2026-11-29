@@ -5,7 +5,7 @@
  * - Cache API assets để app load nhanh hơn khi mạng chậm
  */
 
-const CACHE_NAME = 'wavelink-v2.4';
+const CACHE_NAME = 'wavelink-v2.5';
 const AUDIO_KEEPALIVE_CHANNEL = 'wavelink-audio-keepalive';
 
 const PRECACHE_ASSETS = [
@@ -45,34 +45,88 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// ─── Fetch: Network-first với cache fallback cho static assets ─────────────
+// ─── Fetch: Cache chiến lược tối ưu cho Next.js / Vite PWA ─────────────────
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  const url = new URL(request.url);
-
-  // Chỉ cache GET requests của cùng origin (không cache YouTube API calls)
   if (request.method !== 'GET') return;
-  if (!url.origin.includes(self.location.origin)) return;
 
-  // Bỏ qua API calls và Direct Audio Stream / Range requests (không cache 206 Partial Content)
-  if (url.pathname.startsWith('/api/')) return;
-  if (url.pathname.startsWith('/stream/') || request.headers.has('range')) return;
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return;
+  }
 
+  // Chỉ xử lý http(s) cùng origin
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+  if (url.origin !== self.location.origin) return;
+
+  // Bỏ qua API, stream media (206 Range), HMR dev websocket/endpoint
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/stream/') ||
+    url.pathname.startsWith('/_next/webpack-hmr') ||
+    request.headers.has('range')
+  ) {
+    return;
+  }
+
+  // Immutable content-hashed bundles: Cache-First để PWA mở lại siêu nhanh
+  if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        const networkResponse = await fetch(request);
+        if (networkResponse.ok && networkResponse.status === 200 && networkResponse.type === 'basic') {
+          cache.put(request, networkResponse.clone());
+        }
+        return networkResponse;
+      })
+    );
+    return;
+  }
+
+  // Navigation requests: Network-First, chỉ cache root shell '/' để tránh chunk manifest cũ
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      caches.open(CACHE_NAME).then(async (cache) => {
+        try {
+          const networkResponse = await fetch(request);
+          if (
+            url.pathname === '/' &&
+            networkResponse.ok &&
+            networkResponse.status === 200 &&
+            networkResponse.type === 'basic'
+          ) {
+            cache.put('/', networkResponse.clone());
+          }
+          return networkResponse;
+        } catch {
+          const exact = await cache.match(request);
+          if (exact) return exact;
+          const rootFallback = await cache.match('/');
+          if (rootFallback) return rootFallback;
+          throw new Error('Offline and no cached shell available');
+        }
+      })
+    );
+    return;
+  }
+
+  // Static public files (icons, manifest, silence.mp3, ...): Network-First với cache fallback
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
       try {
         const networkResponse = await fetch(request);
-        // Chỉ cache full 200 OK responses (Cache.put từ chối 206 Partial Content)
-        if (networkResponse.ok && networkResponse.status === 200) {
+        if (networkResponse.ok && networkResponse.status === 200 && networkResponse.type === 'basic') {
           cache.put(request, networkResponse.clone());
         }
         return networkResponse;
       } catch {
-        // Offline fallback: trả về từ cache
         const cached = await cache.match(request);
         if (cached) return cached;
-        // Nếu không có cache, throw để browser xử lý
         throw new Error('Network error and no cache available');
       }
     })

@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { extractSeriesBaseTitle, groupAudiosIntoSeries } from '@/lib/seriesGrouping';
 import { HomePage } from '@/views/HomePage';
 import { PlayerPage } from '@/views/PlayerPage';
+import { usePlayerStore } from '@/stores/playerStore';
 import { AudioItem } from '@/types';
 
 const mockAudios: AudioItem[] = [
@@ -88,7 +89,7 @@ const mockAudios: AudioItem[] = [
 
 vi.mock('@/hooks/useAudio', () => ({
   useAudios: () => ({ data: mockAudios, isLoading: false }),
-  useAudio: () => ({
+  useAudio: vi.fn(() => ({
     data: {
       ...mockAudios[0],
       description: 'Mô tả siêu phẩm trọng sinh ma pháp cơ giới.',
@@ -105,7 +106,7 @@ vi.mock('@/hooks/useAudio', () => ({
       ],
     },
     isLoading: false,
-  }),
+  })),
   useToggleFavorite: () => ({ mutate: vi.fn() }),
 }));
 
@@ -305,6 +306,7 @@ describe('PlayerPage Always-Visible Details, Controls Split & Unlimited Swipe', 
 
   it('toggles progress-bar seek lock/unlock button and keeps desktop episode list rows non-shrinking', () => {
     localStorage.removeItem('wavelink_seek_locked');
+    usePlayerStore.getState().setSeekLocked(false);
     const qc = createTestClient();
     const { container } = render(
       <QueryClientProvider client={qc}>
@@ -336,5 +338,66 @@ describe('PlayerPage Always-Visible Details, Controls Split & Unlimited Swipe', 
     expect(screen.getByTestId('episode-list-container')).toBeInTheDocument();
     const epCard = screen.getByTestId('episode-card-1');
     expect(epCard.className).toContain('shrink-0');
+  });
+
+  it('renders full story title with line wrapping and scrolls to top when changing episode page', async () => {
+    const { useAudio } = await import('@/hooks/useAudio');
+    const manyEpisodes = Array.from({ length: 60 }, (_, idx) => ({
+      id: 500 + idx,
+      episodeNumber: idx + 1,
+      title: `Tập ${idx + 1}`,
+      startSeconds: idx * 3600,
+      endSeconds: (idx + 1) * 3600,
+      duration: 3600,
+    }));
+    const fullTitle =
+      '[Full Bộ] Trọng Sinh Thế Giới Ma Pháp Cơ Giới Cực Dài Không Bao Giờ Bị Cắt Dòng Khi Hiển Thị Trên Mobile Hay Desktop - Chương Cuối';
+    const defaultUseAudioMock = vi.mocked(useAudio).getMockImplementation();
+    vi.mocked(useAudio).mockReturnValue({
+      data: {
+        ...mockAudios[0],
+        title: fullTitle,
+        totalEpisodes: 60,
+        episodes: manyEpisodes,
+      },
+      isLoading: false,
+    } as never);
+
+    try {
+      const scrollToSpy = vi.fn();
+      window.scrollTo = scrollToSpy;
+
+      const qc = createTestClient();
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/player/1']}>
+            <Routes>
+              <Route path="/player/:id" element={<PlayerPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      const heading = screen.getByTestId('player-audio-title');
+      expect(heading).toHaveTextContent(fullTitle);
+      expect(heading.className).not.toContain('line-clamp-');
+      expect(heading.className).not.toContain('truncate');
+      expect(heading.className).toContain('whitespace-normal');
+      expect(heading.className).toContain('break-words');
+
+      const epContainer = screen.getByTestId('episode-list-container');
+      epContainer.scrollTop = 420;
+      scrollToSpy.mockClear();
+
+      const page2Btn = screen.getByRole('button', { name: '2' });
+      fireEvent.click(page2Btn);
+
+      expect(epContainer.scrollTop).toBe(0);
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+    } finally {
+      if (defaultUseAudioMock) {
+        vi.mocked(useAudio).mockImplementation(defaultUseAudioMock);
+      }
+    }
   });
 });

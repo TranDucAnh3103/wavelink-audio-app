@@ -77,6 +77,22 @@ export const MediaPlayback = {
   },
 
   /**
+   * Flush cookie / storage của Android WebView xuống đĩa trước khi app xuống nền
+   */
+  flushWebViewStorage(): void {
+    if (Platform.OS !== 'android') return;
+    MediaPlaybackModule?.flushWebViewStorage?.();
+  },
+
+  /**
+   * Ép cấu hình tắt zoom (setSupportZoom(false)) trực tiếp trên WebView Android
+   */
+  lockWebViewZoom(): void {
+    if (Platform.OS !== 'android') return;
+    MediaPlaybackModule?.lockWebViewZoom?.();
+  },
+
+  /**
    * Lắng nghe các action từ Media Notification (bấm nút Play, Pause, Next, Prev, Tua Seekbar)
    */
   addMediaActionListener(callback: (event: MediaActionEvent) => void) {

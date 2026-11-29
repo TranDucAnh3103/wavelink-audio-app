@@ -10,9 +10,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -53,43 +50,20 @@ class MediaPlaybackService : Service() {
         const val EXTRA_POSITION = "extra_position"
         const val EXTRA_DURATION = "extra_duration"
         const val EXTRA_SPEED = "extra_speed"
+        const val EXTRA_STARTED_AS_FOREGROUND = "extra_started_as_foreground"
 
         private const val NOTIFICATION_ID = 9983
         private const val CHANNEL_ID = "wavelink_media_playback_channel"
+
+        @Volatile
+        var activeInstance: MediaPlaybackService? = null
     }
 
     private var mediaSession: MediaSessionCompat? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
-    private var audioManager: AudioManager? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var hasAudioFocus: Boolean = false
-    private var pausedByTransientFocusLoss: Boolean = false
+    private var isInForeground: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
-
-    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                hasAudioFocus = false
-                pausedByTransientFocusLoss = false
-                MediaPlaybackModule.emitAction("pause")
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (isPlaying) {
-                    pausedByTransientFocusLoss = true
-                    MediaPlaybackModule.emitAction("pause")
-                }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                hasAudioFocus = true
-                if (pausedByTransientFocusLoss) {
-                    pausedByTransientFocusLoss = false
-                    MediaPlaybackModule.emitAction("play")
-                }
-            }
-        }
-    }
 
     private var currentTitle: String = "WaveLink Audio"
     private var currentArtist: String = "Sẵn sàng phát"
@@ -104,6 +78,7 @@ class MediaPlaybackService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         createNotificationChannel()
 
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -121,8 +96,6 @@ class MediaPlaybackService : Service() {
             setReferenceCounted(false)
         }
 
-        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-
         initMediaSession()
     }
 
@@ -135,10 +108,9 @@ class MediaPlaybackService : Service() {
                 wifiLock?.acquire()
             } catch (_: Exception) {}
         }
-        requestAudioFocus()
     }
 
-    private fun releasePlaybackLocks(releaseFocus: Boolean) {
+    private fun releasePlaybackLocks() {
         if (wakeLock?.isHeld == true) {
             try {
                 wakeLock?.release()
@@ -149,46 +121,69 @@ class MediaPlaybackService : Service() {
                 wifiLock?.release()
             } catch (_: Exception) {}
         }
-        if (releaseFocus) {
-            abandonAudioFocus()
+    }
+
+    private fun promoteToForeground(notification: Notification) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            isInForeground = true
+        } catch (_: Exception) {
+            updateNotification()
         }
     }
 
-    private fun requestAudioFocus() {
-        val manager = audioManager ?: return
-        if (hasAudioFocus) return
-        val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attrs)
-                .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                .build()
-            audioFocusRequest = req
-            manager.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            manager.requestAudioFocus(
-                audioFocusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
+    fun updateStateInProcess(playing: Boolean, positionMs: Long, durationMs: Long, speed: Float) {
+        mainHandler.post {
+            isPlaying = playing
+            currentPositionMs = positionMs
+            if (durationMs > 0L) {
+                currentDurationMs = durationMs
+            }
+            currentPlaybackSpeed = if (speed > 0f) speed else 1.0f
+
+            if (isPlaying) {
+                acquirePlaybackLocks()
+            } else {
+                releasePlaybackLocks()
+            }
+
+            if (isPlaying && !isInForeground) {
+                promoteToForeground(buildMediaNotification())
+            } else {
+                updateMediaSessionState()
+                updateNotification()
+            }
         }
-        hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
     }
 
-    private fun abandonAudioFocus() {
-        val manager = audioManager ?: return
-        if (!hasAudioFocus) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { manager.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            manager.abandonAudioFocus(audioFocusChangeListener)
+    fun updateMetadataInProcess(title: String, artist: String, artwork: String, durationMs: Long) {
+        mainHandler.post {
+            val newTitle = title.ifBlank { currentTitle }
+            val newArtist = artist.ifBlank { currentArtist }
+            val changedText = newTitle != currentTitle || newArtist != currentArtist || (durationMs > 0L && durationMs != currentDurationMs)
+
+            currentTitle = newTitle
+            currentArtist = newArtist
+            if (durationMs > 0L) {
+                currentDurationMs = durationMs
+            }
+
+            if (artwork != currentArtworkUrl) {
+                currentArtworkUrl = artwork
+                loadArtworkAndRefresh(currentArtworkUrl)
+            } else if (changedText) {
+                updateMediaSessionMetadata()
+                updateNotification()
+            }
         }
-        hasAudioFocus = false
     }
 
     private fun initMediaSession() {
@@ -234,14 +229,11 @@ class MediaPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        val startedAsForeground = intent?.getBooleanExtra(EXTRA_STARTED_AS_FOREGROUND, false) ?: false
+
         if (action == null) {
             // Re-attach foreground notification if OS recreated sticky service after memory pressure
-            val notification = buildMediaNotification()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
-            }
+            promoteToForeground(buildMediaNotification())
             return START_STICKY
         }
 
@@ -249,7 +241,7 @@ class MediaPlaybackService : Service() {
             ACTION_START -> {
                 currentTitle = intent.getStringExtra(EXTRA_TITLE) ?: currentTitle
                 currentArtist = intent.getStringExtra(EXTRA_ARTIST) ?: currentArtist
-                currentArtworkUrl = intent.getStringExtra(EXTRA_ARTWORK) ?: currentArtworkUrl
+                val newArtwork = intent.getStringExtra(EXTRA_ARTWORK) ?: currentArtworkUrl
                 isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, true)
                 currentPositionMs = intent.getLongExtra(EXTRA_POSITION, 0L)
                 currentDurationMs = intent.getLongExtra(EXTRA_DURATION, 0L)
@@ -257,18 +249,13 @@ class MediaPlaybackService : Service() {
 
                 if (isPlaying) {
                     acquirePlaybackLocks()
-                }
-                loadArtworkAndRefresh(currentArtworkUrl)
-
-                val notification = buildMediaNotification()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
                 } else {
-                    startForeground(NOTIFICATION_ID, notification)
+                    releasePlaybackLocks()
+                }
+                promoteToForeground(buildMediaNotification())
+                if (newArtwork != currentArtworkUrl || currentArtworkBitmap == null) {
+                    currentArtworkUrl = newArtwork
+                    loadArtworkAndRefresh(currentArtworkUrl)
                 }
             }
 
@@ -281,11 +268,15 @@ class MediaPlaybackService : Service() {
                 if (isPlaying) {
                     acquirePlaybackLocks()
                 } else {
-                    releasePlaybackLocks(releaseFocus = false)
+                    releasePlaybackLocks()
                 }
 
-                updateMediaSessionState()
-                updateNotification()
+                if (startedAsForeground || isPlaying || !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                } else {
+                    updateMediaSessionState()
+                    updateNotification()
+                }
             }
 
             ACTION_UPDATE_METADATA -> {
@@ -298,6 +289,10 @@ class MediaPlaybackService : Service() {
                 currentArtist = newArtist
                 currentDurationMs = newDuration
 
+                if (startedAsForeground || !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                }
+
                 if (newArtwork != currentArtworkUrl) {
                     currentArtworkUrl = newArtwork
                     loadArtworkAndRefresh(currentArtworkUrl)
@@ -307,14 +302,49 @@ class MediaPlaybackService : Service() {
                 }
             }
 
-            ACTION_CONTROL_PLAY -> MediaPlaybackModule.emitAction("play")
-            ACTION_CONTROL_PAUSE -> MediaPlaybackModule.emitAction("pause")
-            ACTION_CONTROL_NEXT -> MediaPlaybackModule.emitAction("next")
-            ACTION_CONTROL_PREV -> MediaPlaybackModule.emitAction("previous")
-            ACTION_CONTROL_REWIND -> MediaPlaybackModule.emitAction("rewind", 15.0)
-            ACTION_CONTROL_FORWARD -> MediaPlaybackModule.emitAction("forward", 30.0)
+            ACTION_CONTROL_PLAY -> {
+                if (startedAsForeground || !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                }
+                MediaPlaybackModule.emitAction("play")
+            }
+            ACTION_CONTROL_PAUSE -> {
+                if (startedAsForeground || !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                }
+                MediaPlaybackModule.emitAction("pause")
+            }
+            ACTION_CONTROL_NEXT -> {
+                if (startedAsForeground || !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                }
+                MediaPlaybackModule.emitAction("next")
+            }
+            ACTION_CONTROL_PREV -> {
+                if (startedAsForeground || !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                }
+                MediaPlaybackModule.emitAction("previous")
+            }
+            ACTION_CONTROL_REWIND -> {
+                if (startedAsForeground || !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                }
+                MediaPlaybackModule.emitAction("rewind", 15.0)
+            }
+            ACTION_CONTROL_FORWARD -> {
+                if (startedAsForeground || !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                }
+                MediaPlaybackModule.emitAction("forward", 30.0)
+            }
 
-            ACTION_STOP -> stopSelfService()
+            ACTION_STOP -> {
+                if (startedAsForeground && !isInForeground) {
+                    promoteToForeground(buildMediaNotification())
+                }
+                stopSelfService()
+            }
         }
 
         return START_STICKY
@@ -475,11 +505,17 @@ class MediaPlaybackService : Service() {
     }
 
     private fun stopSelfService() {
-        releasePlaybackLocks(releaseFocus = true)
+        isInForeground = false
+        releasePlaybackLocks()
         mediaSession?.isActive = false
         mediaSession?.release()
         mediaSession = null
-        stopForeground(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
         stopSelf()
     }
 
@@ -498,7 +534,15 @@ class MediaPlaybackService : Service() {
         }
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        stopSelfService()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         stopSelfService()
         super.onDestroy()
     }

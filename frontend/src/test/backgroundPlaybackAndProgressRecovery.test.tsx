@@ -1,11 +1,23 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import React from 'react';
+import { renderHook, act } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { axiosClient } from '@/lib/axiosClient';
 import { audioService } from '@/services/audioService';
 import { guestSessionService } from '@/services/guestSessionService';
 import { progressService } from '@/services/progressService';
-import { saveLocalProgressSnapshot } from '@/lib/progressSnapshot';
+import { historyService } from '@/services/historyService';
+import {
+  saveLocalProgressSnapshot,
+  saveLastPlaybackSession,
+  readLocalProgressSnapshot,
+  readLastPlaybackSession,
+  SESSION_RETENTION_MS,
+} from '@/lib/progressSnapshot';
 import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
 import { HtmlAudioEngine } from '@/lib/audio/HtmlAudioEngine';
+import { useAudio } from '@/hooks/useAudio';
+import { lockMobileWebViewZoom } from '@/lib/mobileBridge';
 import { AudioItem } from '@/types';
 
 const sampleAudio: AudioItem = {
@@ -64,9 +76,11 @@ describe('Background Audio Persistence & Progress Durability', () => {
 
   afterEach(() => {
     usePlayerStore.getState().reset();
+    delete (document as unknown as { hidden?: boolean }).hidden;
     if (origHidden) {
       Object.defineProperty(Document.prototype, 'hidden', origHidden);
     }
+    delete (navigator as unknown as { onLine?: boolean }).onLine;
     if (origOnLine) {
       Object.defineProperty(Navigator.prototype, 'onLine', origOnLine);
     }
@@ -108,6 +122,7 @@ describe('Background Audio Persistence & Progress Durability', () => {
   it('captures live HTML5 <audio> playback position even while document.hidden is true', () => {
     localStorage.setItem('auth_token', 'test-jwt-token');
     const updateSpy = vi.spyOn(progressService, 'updateProgress').mockResolvedValue();
+    vi.spyOn(historyService, 'recordHistory').mockResolvedValue();
 
     vi.spyOn(htmlAudioEngine, 'isReady').mockReturnValue(true);
     vi.spyOn(htmlAudioEngine, 'load').mockResolvedValue();
@@ -171,13 +186,25 @@ describe('Background Audio Persistence & Progress Durability', () => {
       isExplicitlyPaused: true,
     });
 
+    const loadSpy = vi.spyOn(htmlAudioEngine, 'load');
     usePlayerStore.getState().hydrateLastPlaybackSession();
 
     const restored = usePlayerStore.getState();
     expect(restored.currentAudio?.id).toBe(77);
     expect(restored.currentEpisode?.id).toBe(701);
     expect(restored.currentTime).toBe(1850);
-    expect(restored.isPlaying).toBe(false);
+    // Active playing session restored within < 5 minutes resumes Direct Stream playback
+    expect(restored.isPlaying).toBe(true);
+    expect(restored.activeEngine).toBe('stream');
+    expect(loadSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        audioId: 77,
+        videoId: 'bgTestVid01',
+        episodeId: 701,
+        startSeconds: 1850,
+        autoplay: true,
+      })
+    );
   });
 
   it('retains guest listening progress in localStorage even when sessionStorage is wiped by OS kill', () => {
@@ -239,5 +266,220 @@ describe('Background Audio Persistence & Progress Durability', () => {
       expect(tokenFetcher).toHaveBeenCalledTimes(2);
     });
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('prevents accidental zero overwrite of saved progress unless allowResetToZero is true', () => {
+    saveLocalProgressSnapshot({
+      audioId: 77,
+      episodeId: 701,
+      episodeNumber: 1,
+      positionSeconds: 950,
+      duration: 14400,
+      progressPercent: 7,
+      updatedAt: Date.now(),
+    });
+    saveLastPlaybackSession(structuredClone(sampleAudio), sampleAudio.episodes![0], 950, 14400);
+
+    // Accidental 0 snapshot & session save should NOT overwrite 950s
+    saveLocalProgressSnapshot({
+      audioId: 77,
+      episodeId: 701,
+      episodeNumber: 1,
+      positionSeconds: 0,
+      duration: 14400,
+      progressPercent: 0,
+      updatedAt: Date.now() + 1000,
+    });
+    saveLastPlaybackSession(structuredClone(sampleAudio), sampleAudio.episodes![0], 0, 14400);
+
+    expect(readLocalProgressSnapshot(77)?.positionSeconds).toBe(950);
+    expect(readLastPlaybackSession()?.positionSeconds).toBe(950);
+
+    // Explicit seek to 0 allows resetting to 0
+    saveLocalProgressSnapshot(
+      {
+        audioId: 77,
+        episodeId: 701,
+        episodeNumber: 1,
+        positionSeconds: 0,
+        duration: 14400,
+        progressPercent: 0,
+        updatedAt: Date.now() + 2000,
+      },
+      { allowResetToZero: true }
+    );
+    expect(readLocalProgressSnapshot(77)?.positionSeconds).toBe(0);
+  });
+
+  it('togglePlay after hydrateLastPlaybackSession loads stream at hydrated position instead of bare play at 0', () => {
+    saveLocalProgressSnapshot({
+      audioId: 77,
+      episodeId: 701,
+      episodeNumber: 1,
+      positionSeconds: 1540,
+      duration: 14400,
+      progressPercent: 11,
+      updatedAt: Date.now(),
+    });
+    saveLastPlaybackSession(structuredClone(sampleAudio), sampleAudio.episodes![0], 1540, 14400);
+
+    usePlayerStore.setState({
+      currentAudio: null,
+      currentEpisode: null,
+      currentTime: 0,
+      isPlaying: false,
+      isExplicitlyPaused: true,
+      activeEngine: 'stream',
+    });
+    usePlayerStore.getState().hydrateLastPlaybackSession();
+
+    vi.spyOn(htmlAudioEngine, 'isReady').mockReturnValue(true);
+    vi.spyOn(htmlAudioEngine, 'getLoadedVideoId').mockReturnValue(null);
+    const loadSpy = vi.spyOn(htmlAudioEngine, 'load').mockResolvedValue();
+    const rawPlaySpy = vi.spyOn(htmlAudioEngine, 'play').mockResolvedValue();
+    vi.spyOn(progressService, 'updateProgress').mockResolvedValue();
+    vi.spyOn(historyService, 'recordHistory').mockResolvedValue();
+
+    act(() => {
+      usePlayerStore.getState().togglePlay();
+    });
+
+    expect(rawPlaySpy).not.toHaveBeenCalled();
+    expect(loadSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        audioId: 77,
+        videoId: 'bgTestVid01',
+        episodeId: 701,
+        startSeconds: 1540,
+        autoplay: true,
+      })
+    );
+  });
+
+  it('reconciles unauthenticated SSR initialAudio with local snapshot and triggers background server refetch on F5', async () => {
+    localStorage.setItem('auth_token', 'test-jwt-token');
+    saveLocalProgressSnapshot({
+      audioId: 77,
+      episodeId: 701,
+      episodeNumber: 1,
+      positionSeconds: 780,
+      duration: 14400,
+      progressPercent: 5,
+      updatedAt: Date.now(),
+    });
+
+    const ssrInitial: AudioItem = {
+      ...structuredClone(sampleAudio),
+      lastPositionSeconds: 0,
+      progressPercent: 0,
+      episodes: sampleAudio.episodes!.map((ep) => ({ ...ep, positionSeconds: 0, progressPercent: 0 })),
+    };
+
+    const serverAudio: AudioItem = {
+      ...structuredClone(sampleAudio),
+      lastPositionSeconds: 1420,
+      progressPercent: 10,
+      episodes: sampleAudio.episodes!.map((ep, idx) =>
+        idx === 0 ? { ...ep, positionSeconds: 1420, progressPercent: 10 } : ep
+      ),
+    };
+
+    let resolveGet: ((value: unknown) => void) | null = null;
+    vi.spyOn(axiosClient, 'get').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveGet = resolve;
+        }) as never
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: {
+        queries: { staleTime: 2 * 60 * 1000 },
+      },
+    });
+    const wrapper = ({ children }: { children: React.ReactNode }) =>
+      React.createElement(QueryClientProvider, { client: qc }, children);
+
+    const { result } = renderHook(
+      () => {
+        const query = useAudio(77, ssrInitial);
+        return { data: query.data, isFetching: query.isFetching };
+      },
+      { wrapper }
+    );
+
+    // Immediate hydrated initialData reflects saved snapshot instead of 0
+    expect(result.current.data?.lastPositionSeconds).toBe(780);
+
+    // Despite global 2m staleTime, initialDataUpdatedAt: 0 forces immediate background refetch
+    await vi.waitFor(() => {
+      expect(resolveGet).not.toBeNull();
+    });
+    await act(async () => {
+      resolveGet!({ data: { success: true, data: serverAudio } });
+    });
+    await vi.waitFor(() => {
+      expect(result.current.data?.lastPositionSeconds).toBe(1420);
+    });
+  });
+
+  it('locks WebView viewport meta via MutationObserver and blocks multi-touch pinch gestures', () => {
+    const meta = document.createElement('meta');
+    meta.setAttribute('name', 'viewport');
+    meta.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=5.0');
+    document.head.appendChild(meta);
+
+    const cleanup = lockMobileWebViewZoom();
+    expect(meta.getAttribute('content')).toContain('user-scalable=no');
+    expect(meta.getAttribute('content')).toContain('maximum-scale=1.0');
+
+    // Simulate Next.js navigation/hydration mutating viewport back to zoomable
+    meta.setAttribute('content', 'width=device-width, initial-scale=1, maximum-scale=5');
+    return Promise.resolve().then(() => {
+      expect(meta.getAttribute('content')).toContain('user-scalable=no');
+      expect(meta.getAttribute('content')).toContain('maximum-scale=1.0');
+
+      const touchEv = new Event('touchstart', { cancelable: true }) as unknown as TouchEvent;
+      Object.defineProperty(touchEv, 'touches', { value: [{ clientX: 0 }, { clientX: 50 }] });
+      document.dispatchEvent(touchEv);
+      expect(touchEv.defaultPrevented).toBe(true);
+
+      cleanup();
+      meta.remove();
+    });
+  });
+
+  it('retains playback session on pagehide within 5 minutes and expires after 5 minutes while keeping progress snapshot', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
+      vi.spyOn(htmlAudioEngine, 'isReady').mockReturnValue(true);
+      vi.spyOn(htmlAudioEngine, 'load').mockResolvedValue();
+      vi.spyOn(htmlAudioEngine, 'getLoadedVideoId').mockReturnValue('bgTestVid01');
+      vi.spyOn(htmlAudioEngine, 'getTime').mockReturnValue(1925);
+      vi.spyOn(progressService, 'updateProgress').mockResolvedValue();
+      vi.spyOn(historyService, 'recordHistory').mockResolvedValue();
+
+      usePlayerStore.setState({ activeEngine: 'stream' });
+      usePlayerStore.getState().play(structuredClone(sampleAudio), sampleAudio.episodes![0], 1925);
+
+      expect(readLastPlaybackSession()).not.toBeNull();
+
+      // Simulate F5 / app reopen 2 minutes later
+      window.dispatchEvent(new Event('pagehide'));
+      vi.advanceTimersByTime(2 * 60 * 1000);
+
+      const retained = readLastPlaybackSession();
+      expect(retained?.positionSeconds).toBe(1925);
+      expect(retained?.wasPlaying).toBe(true);
+      expect(readLocalProgressSnapshot(77)?.positionSeconds).toBe(1925);
+
+      // Simulate reopening >= 5 minutes after exit -> session expires cleanly, snapshot stays
+      vi.advanceTimersByTime(SESSION_RETENTION_MS);
+      expect(readLastPlaybackSession()).toBeNull();
+      expect(readLocalProgressSnapshot(77)?.positionSeconds).toBe(1925);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

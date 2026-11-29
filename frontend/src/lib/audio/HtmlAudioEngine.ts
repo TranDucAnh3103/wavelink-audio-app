@@ -1,6 +1,11 @@
 import type { StreamTokenResponse } from '@/types';
 import { buildStreamUrl, markVideoStreamFailed } from '@/lib/streamConfig';
 import {
+  clearCachedStreamUrl,
+  readCachedStreamUrl,
+  saveCachedStreamUrl,
+} from '@/lib/progressSnapshot';
+import {
   AudioEngine,
   AudioEngineError,
   AudioEngineEvents,
@@ -81,7 +86,47 @@ export class HtmlAudioEngine implements AudioEngine {
   private tokenIssuedAt = 0;
   private loadSeq = 0;
   private stopped = false;
+  private initialSeekTarget: number | null = null;
+  private initialSeekApplied = true;
+  private initialSeekAttempts = 0;
   private boundCleanup: (() => void) | null = null;
+  private gesturePrimed = false;
+  private usedCachedStreamUrl = false;
+  private suppressAutoplayBlockedError = false;
+
+  private enforceInitialSeek(el: HTMLAudioElement): boolean {
+    if (this.initialSeekApplied || this.initialSeekTarget === null) return true;
+
+    const target =
+      Number.isFinite(el.duration) && el.duration > 0
+        ? Math.min(this.initialSeekTarget, Math.max(0, el.duration - 0.5))
+        : this.initialSeekTarget;
+
+    const cur = el.currentTime || 0;
+    if (Math.abs(cur - target) <= 2 || cur >= target - 2) {
+      this.initialSeekApplied = true;
+      this.initialSeekTarget = null;
+      return true;
+    }
+
+    if (this.initialSeekAttempts < 6) {
+      this.initialSeekAttempts++;
+      try {
+        el.currentTime = target;
+      } catch {}
+      const updated = el.currentTime || 0;
+      if (Math.abs(updated - target) <= 2 || updated >= target - 2) {
+        this.initialSeekApplied = true;
+        this.initialSeekTarget = null;
+        return true;
+      }
+      return false;
+    }
+
+    this.initialSeekApplied = true;
+    this.initialSeekTarget = null;
+    return true;
+  }
 
   getLoadedVideoId(): string | null {
     if (this.loadingNewStream || !this.metadataApplied || this.stopped) return null;
@@ -90,6 +135,10 @@ export class HtmlAudioEngine implements AudioEngine {
 
   isLoading(): boolean {
     return this.loadingNewStream && !this.stopped;
+  }
+
+  isLoadingVideo(videoId: string): boolean {
+    return Boolean(!this.stopped && this.loadingNewStream && this.currentVideoId === videoId);
   }
 
   isPreloadedFor(videoId: string): boolean {
@@ -142,6 +191,23 @@ export class HtmlAudioEngine implements AudioEngine {
     return !this.el || this.el.paused;
   }
 
+  /**
+   * Unlocks HTMLAudioElement synchronously inside a user tap gesture so Android Chrome PWA
+   * retains autoplay permission across the async stream-token network request.
+   */
+  primeUserGesture(): void {
+    const el = this.el;
+    if (!el || this.gesturePrimed) return;
+    if (el.currentSrc || el.src) {
+      this.gesturePrimed = true;
+      return;
+    }
+    try {
+      el.load();
+      this.gesturePrimed = true;
+    } catch {}
+  }
+
   attachElement(el: HTMLAudioElement | null): void {
     if (this.el === el) return;
     if (this.boundCleanup) {
@@ -149,11 +215,18 @@ export class HtmlAudioEngine implements AudioEngine {
       this.boundCleanup = null;
     }
     this.el = el;
+    this.gesturePrimed = false;
     if (!el) return;
 
     const onTimeUpdate = () => {
       if (this.loadingNewStream || !this.metadataApplied || this.stopped || el.seeking) return;
       if (this.silentPreload) return;
+      if (!this.initialSeekApplied && this.initialSeekTarget !== null) {
+        const applied = this.enforceInitialSeek(el);
+        if (!applied && (el.currentTime || 0) < this.initialSeekTarget - 2) {
+          return;
+        }
+      }
       this.lastProgressTime = el.currentTime || 0;
       this.lastProgressAt = Date.now();
       const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
@@ -162,9 +235,13 @@ export class HtmlAudioEngine implements AudioEngine {
 
     const onLoadedMetadata = () => {
       if (!this.metadataApplied) {
-        try {
-          el.currentTime = this.pendingStartSeconds;
-        } catch {}
+        if (this.initialSeekTarget !== null) {
+          this.enforceInitialSeek(el);
+        } else {
+          try {
+            el.currentTime = this.pendingStartSeconds;
+          } catch {}
+        }
         applyPreservesPitch(el);
         try {
           el.playbackRate = this.pendingRate || 1.0;
@@ -172,6 +249,8 @@ export class HtmlAudioEngine implements AudioEngine {
         this.metadataApplied = true;
         this.loadingNewStream = false;
         this.loadedVideoId = this.currentVideoId;
+      } else {
+        this.enforceInitialSeek(el);
       }
       this.clearWatchdogTimer();
       const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
@@ -196,6 +275,7 @@ export class HtmlAudioEngine implements AudioEngine {
     const onCanPlay = () => {
       if (this.stopped) return;
       this.clearWatchdogTimer();
+      this.enforceInitialSeek(el);
       if (this.silentPreload) {
         if (this.metadataApplied && !this.readyForSwapEmitted && this.currentVideoId) {
           this.readyForSwapEmitted = true;
@@ -212,6 +292,7 @@ export class HtmlAudioEngine implements AudioEngine {
     };
 
     const onDurationChange = () => {
+      this.enforceInitialSeek(el);
       const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
       if (dur > 0) {
         this.emit('duration', dur);
@@ -220,6 +301,7 @@ export class HtmlAudioEngine implements AudioEngine {
 
     const onPlaying = () => {
       if (this.silentPreload) return;
+      this.enforceInitialSeek(el);
       this.retryCount = 0;
       this.clearWatchdogTimer();
       this.lastProgressTime = el.currentTime || 0;
@@ -259,6 +341,7 @@ export class HtmlAudioEngine implements AudioEngine {
 
     const onSeeked = () => {
       if (this.silentPreload || this.stopped) return;
+      this.enforceInitialSeek(el);
       if (!el.paused && el.readyState >= 3) {
         this.clearWatchdogTimer();
         this.emit('state', 'playing');
@@ -345,7 +428,14 @@ export class HtmlAudioEngine implements AudioEngine {
       this.silentPreload = Boolean(options.silentPreload);
       this.pendingAutoplay = this.silentPreload ? false : options.autoplay;
       this.shouldBePlaying = this.silentPreload ? false : options.autoplay;
+      this.suppressAutoplayBlockedError = Boolean(options.suppressAutoplayBlockedToast);
       el.muted = this.silentPreload;
+      if (!this.silentPreload && options.autoplay) {
+        this.emit('state', 'loading');
+        if (el.readyState < 1) {
+          this.armWatchdogTimer(18000);
+        }
+      }
       return;
     }
 
@@ -371,10 +461,20 @@ export class HtmlAudioEngine implements AudioEngine {
       } catch {}
       const target = Math.max(0, options.startSeconds || 0);
       this.pendingStartSeconds = target;
+      this.initialSeekTarget = target > 1 ? target : null;
+      this.initialSeekApplied = this.initialSeekTarget === null;
+      this.initialSeekAttempts = 0;
       if (Math.abs((el.currentTime || 0) - target) > 1.0) {
         try {
           el.currentTime = target;
         } catch {}
+        if (
+          this.initialSeekTarget !== null &&
+          Math.abs((el.currentTime || 0) - target) <= 2
+        ) {
+          this.initialSeekApplied = true;
+          this.initialSeekTarget = null;
+        }
         if (!this.silentPreload && this.shouldBePlaying && el.readyState < 3) {
           this.emit('state', 'buffering');
         }
@@ -400,10 +500,15 @@ export class HtmlAudioEngine implements AudioEngine {
     this.loadedVideoId = null;
     this.currentVideoId = options.videoId;
     this.pendingStartSeconds = Math.max(0, options.startSeconds || 0);
+    this.initialSeekTarget = this.pendingStartSeconds > 1 ? this.pendingStartSeconds : null;
+    this.initialSeekApplied = this.initialSeekTarget === null;
+    this.initialSeekAttempts = 0;
     this.silentPreload = Boolean(options.silentPreload);
     this.readyForSwapEmitted = false;
     this.pendingAutoplay = this.silentPreload ? false : options.autoplay;
     this.shouldBePlaying = this.silentPreload ? false : options.autoplay;
+    this.suppressAutoplayBlockedError = Boolean(options.suppressAutoplayBlockedToast);
+    this.usedCachedStreamUrl = false;
     this.loadStartedAt = Date.now();
     this.lastProgressAt = Date.now();
     this.lastProgressTime = -1;
@@ -412,28 +517,43 @@ export class HtmlAudioEngine implements AudioEngine {
       el.pause();
     } catch {}
     el.muted = this.silentPreload;
-    if (!this.silentPreload) {
+    if (!this.silentPreload && options.autoplay) {
       this.emit('state', 'loading');
     }
 
     try {
-      if (!this.tokenFetcher) {
-        throw new Error('Stream token fetcher is not configured');
-      }
-      const tokenRes = await this.tokenFetcher(
-        options.audioId,
-        options.episodeId,
-        options.episodeNumber
-      );
-      if (seq !== this.loadSeq || this.stopped) return;
+      let streamUrl: string | null = null;
+      const cachedEntry = !options.forceReload ? readCachedStreamUrl(options.videoId) : null;
+      if (cachedEntry?.streamUrl) {
+        streamUrl = cachedEntry.streamUrl;
+        this.usedCachedStreamUrl = true;
+        this.tokenIssuedAt = cachedEntry.savedAt;
+      } else {
+        if (!this.tokenFetcher) {
+          throw new Error('Stream token fetcher is not configured');
+        }
+        const tokenRes = await this.tokenFetcher(
+          options.audioId,
+          options.episodeId,
+          options.episodeNumber
+        );
+        if (seq !== this.loadSeq || this.stopped) return;
 
-      this.tokenIssuedAt = Date.now();
-      const streamUrl = buildStreamUrl(tokenRes.streamUrl, options.videoId, tokenRes.streamToken);
+        this.tokenIssuedAt = Date.now();
+        this.usedCachedStreamUrl = false;
+        streamUrl = buildStreamUrl(tokenRes.streamUrl, options.videoId, tokenRes.streamToken);
+        const parsedExpiresAt = tokenRes.expiresAt ? Date.parse(tokenRes.expiresAt) : NaN;
+        saveCachedStreamUrl(
+          options.videoId,
+          streamUrl,
+          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined
+        );
+      }
       applyPreservesPitch(el);
       try {
         el.playbackRate = this.pendingRate;
       } catch {}
-      el.preload = this.silentPreload ? 'auto' : 'metadata';
+      el.preload = this.silentPreload || options.preloadAuto ? 'auto' : 'metadata';
       el.src = streamUrl;
       el.load();
 
@@ -648,6 +768,9 @@ export class HtmlAudioEngine implements AudioEngine {
   seek(absoluteSeconds: number): void {
     const target = Math.max(0, absoluteSeconds || 0);
     this.pendingStartSeconds = target;
+    this.initialSeekTarget = null;
+    this.initialSeekApplied = true;
+    this.initialSeekAttempts = 0;
     if (!this.el) return;
     try {
       this.el.currentTime = target;
@@ -678,9 +801,13 @@ export class HtmlAudioEngine implements AudioEngine {
   }
 
   getTime(): number {
+    if (!this.el) return this.pendingStartSeconds || 0;
     if (this.loadingNewStream || !this.metadataApplied) return this.pendingStartSeconds;
-    if (!this.el) return 0;
-    return Number.isFinite(this.el.currentTime) ? this.el.currentTime : 0;
+    const cur = Number.isFinite(this.el.currentTime) ? this.el.currentTime : 0;
+    if (!this.initialSeekApplied && this.initialSeekTarget !== null && cur < 2) {
+      return this.initialSeekTarget ?? this.pendingStartSeconds;
+    }
+    return cur;
   }
 
   getDuration(): number {
@@ -703,12 +830,17 @@ export class HtmlAudioEngine implements AudioEngine {
     this.readyForSwapEmitted = false;
     this.shouldBePlaying = false;
     this.loadedVideoId = null;
+    this.initialSeekTarget = null;
+    this.initialSeekApplied = true;
+    this.initialSeekAttempts = 0;
     this.loadSeq++;
     this.clearRetryTimer();
     this.clearWatchdogTimer();
     this.pendingAutoplay = false;
     this.currentOpts = null;
     this.currentVideoId = null;
+    this.usedCachedStreamUrl = false;
+    this.suppressAutoplayBlockedError = false;
     if (!this.el) return;
     try {
       this.el.pause();
@@ -733,13 +865,17 @@ export class HtmlAudioEngine implements AudioEngine {
     // AbortError happens naturally when play() is interrupted by pause()/seek()
     if (domErr?.name === 'AbortError') return;
     if (domErr?.name === 'NotAllowedError') {
+      this.shouldBePlaying = false;
+      this.pendingAutoplay = false;
       this.emit('state', 'paused');
-      this.emitError({
-        message: 'Trình duyệt yêu cầu thao tác chạm để bắt đầu phát âm thanh.',
-        fatal: false,
-        shouldFallbackToYouTube: false,
-        code: 'AUTOPLAY_BLOCKED',
-      });
+      if (!this.suppressAutoplayBlockedError) {
+        this.emitError({
+          message: 'Trình duyệt yêu cầu thao tác chạm để bắt đầu phát âm thanh.',
+          fatal: false,
+          shouldFallbackToYouTube: false,
+          code: 'AUTOPLAY_BLOCKED',
+        });
+      }
     }
   }
 
@@ -807,7 +943,14 @@ export class HtmlAudioEngine implements AudioEngine {
         if (seq !== this.loadSeq || this.stopped || !this.el) return;
 
         this.tokenIssuedAt = Date.now();
+        this.usedCachedStreamUrl = false;
         const baseStreamUrl = buildStreamUrl(tokenRes.streamUrl, opts.videoId, tokenRes.streamToken);
+        const parsedExpiresAt = tokenRes.expiresAt ? Date.parse(tokenRes.expiresAt) : NaN;
+        saveCachedStreamUrl(
+          opts.videoId,
+          baseStreamUrl,
+          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined
+        );
         const sep = baseStreamUrl.includes('?') ? '&' : '?';
         this.pendingStartSeconds = lastTime;
         this.pendingAutoplay = true;
@@ -822,6 +965,14 @@ export class HtmlAudioEngine implements AudioEngine {
         this.handleMediaError();
       }
     };
+
+    if (this.usedCachedStreamUrl && opts.videoId) {
+      clearCachedStreamUrl(opts.videoId);
+      this.usedCachedStreamUrl = false;
+      this.emit('state', 'buffering');
+      void retryStreamReload(this.loadSeq);
+      return;
+    }
 
     // Wait for connectivity restoration instead of burning retries during background network drop / Doze
     if (typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.onLine === false) {

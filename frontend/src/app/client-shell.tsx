@@ -10,7 +10,6 @@ import { AudioEngineHost } from '@/components/layout/AudioEngineHost';
 import { MaintenanceOverlay } from '@/components/common/MaintenanceOverlay';
 import { ToastContainer } from '@/components/ui/Toast';
 import { usePlayerStore } from '@/stores/playerStore';
-import { useShallow } from 'zustand/react/shallow';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
 
 const MiniPlayer = dynamic(
@@ -18,27 +17,14 @@ const MiniPlayer = dynamic(
   { ssr: false }
 );
 
-const ScreenLockOverlay = dynamic(
-  () => import('@/components/layout/ScreenLockOverlay').then((m) => m.ScreenLockOverlay),
-  { ssr: false }
-);
-
 function ShellBody({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '/';
   const isAuthPage = pathname === '/login' || pathname === '/register';
-  const { isScreenLocked, setScreenLocked, hasCurrentAudio, hydrateLastPlaybackSession } =
-    usePlayerStore(
-      useShallow((s) => ({
-        isScreenLocked: s.isScreenLocked,
-        setScreenLocked: s.setScreenLocked,
-        hasCurrentAudio: Boolean(s.currentAudio),
-        hydrateLastPlaybackSession: s.hydrateLastPlaybackSession,
-      }))
-    );
+  const hasCurrentAudio = usePlayerStore((s) => Boolean(s.currentAudio));
 
   useEffect(() => {
-    hydrateLastPlaybackSession();
-  }, [hydrateLastPlaybackSession]);
+    usePlayerStore.getState().hydrateLastPlaybackSession();
+  }, []);
 
   useEffect(() => {
     if (pathname === '/library' && peekLibraryReturnState()) {
@@ -82,10 +68,6 @@ function ShellBody({ children }: { children: React.ReactNode }) {
         <Suspense fallback={null}>
           <Footer />
         </Suspense>
-      )}
-
-      {isScreenLocked && hasCurrentAudio && (
-        <ScreenLockOverlay onClose={() => setScreenLocked(false)} />
       )}
 
       <AudioEngineHost />

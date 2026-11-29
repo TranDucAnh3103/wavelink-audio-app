@@ -117,6 +117,69 @@ export function parseYouTubeTimeInput(input: string): {
 }
 
 /**
+ * Parses a copied timestamp text into total non-negative integer seconds (time-only, rejects URLs).
+ * Supports formats like "09:23:45", "23:45", "09:23:45 / 12:00:00", "1h 23m 45s",
+ * "1 giờ 23 phút 45 giây", "9 23 45", or short phrases containing "HH:MM:SS" / "MM:SS".
+ */
+export function parseCopiedTimeString(raw: string): number | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+
+  // Reject URLs cleanly — this input handles copied timestamps only
+  if (/^https?:\/\//i.test(trimmed) || /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\b/i.test(trimmed)) {
+    return null;
+  }
+  if (extractYouTubeId(trimmed)) {
+    return null;
+  }
+
+  // Handle "09:23:45 / 12:00:00" copied from YouTube player time display
+  const slashParts = trimmed.split('/').map((part) => part.trim());
+  const candidate = slashParts.length >= 2 && slashParts[0] ? slashParts[0] : trimmed;
+
+  // 1. Standard colon / integer / compact HMS formats
+  const direct = parseYouTubeTimestampValue(candidate);
+  if (direct !== null) {
+    return direct;
+  }
+
+  // 2. Spaced or localized English/Vietnamese units: "1h 23m 45s", "1 giờ 23 phút 45 giây"
+  const unitMatch = candidate.match(
+    /^(?:(\d+)\s*(?:h|hr|hrs|hour|hours|giờ|gio|g))?\s*(?:(\d+)\s*(?:m|min|mins|minute|minutes|phút|phut|p))?\s*(?:(\d+)\s*(?:s|sec|secs|second|seconds|giây|giay))?$/i
+  );
+  if (
+    unitMatch &&
+    (unitMatch[1] !== undefined || unitMatch[2] !== undefined || unitMatch[3] !== undefined) &&
+    /(?:h|hr|hrs|hour|hours|giờ|gio|g|m|min|mins|minute|minutes|phút|phut|p|s|sec|secs|second|seconds|giây|giay)/i.test(
+      candidate
+    )
+  ) {
+    const h = unitMatch[1] ? parseInt(unitMatch[1], 10) : 0;
+    const m = unitMatch[2] ? parseInt(unitMatch[2], 10) : 0;
+    const s = unitMatch[3] ? parseInt(unitMatch[3], 10) : 0;
+    return h * 3600 + m * 60 + s;
+  }
+
+  // 3. Space-separated integers ("9 23 45" -> HH MM SS, "23 45" -> MM SS)
+  const spaceParts = candidate.split(/\s+/).filter(Boolean);
+  if ((spaceParts.length === 2 || spaceParts.length === 3) && spaceParts.every((p) => /^\d+$/.test(p))) {
+    const nums = spaceParts.map((p) => parseInt(p, 10));
+    if (nums.length === 3) {
+      return nums[0] * 3600 + nums[1] * 60 + nums[2];
+    }
+    return nums[0] * 60 + nums[1];
+  }
+
+  // 4. Embedded colon timestamp inside short copied text (e.g. "Đang nghe 09:23:45")
+  const embeddedMatch = candidate.match(/\b(\d{1,2}:\d{1,2}(?::\d{1,2})?)\b/);
+  if (embeddedMatch?.[1]) {
+    return parseYouTubeTimestampValue(embeddedMatch[1]);
+  }
+
+  return null;
+}
+
+/**
  * Builds a YouTube watch URL pointing directly to `absoluteSeconds` (via `&t=<sec>s` when > 0).
  */
 export function buildYouTubeUrlAtTimestamp(videoId: string, absoluteSeconds: number): string {

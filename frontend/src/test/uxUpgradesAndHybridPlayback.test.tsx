@@ -458,7 +458,7 @@ describe('UX Upgrades: Library Pagination, Hybrid Swap, Loading Spinner & Retry,
     expect(card.textContent).not.toContain('Tập 1 (00:00:00 - 04:00:00)');
   });
 
-  it('keeps only 1 SYNC button (below) and switches to next episode from upper controls', async () => {
+  it('omits legacy SYNC: 60s countdown and switches to next episode from upper controls', async () => {
     const epAudio = makeAudio(907, 'Truyện Chuyển Tập');
     vi.spyOn(audioService, 'getAudioById').mockResolvedValue(epAudio);
 
@@ -474,8 +474,7 @@ describe('UX Upgrades: Library Pagination, Hybrid Swap, Loading Spinner & Retry,
     );
 
     await screen.findByTestId('player-upper-controls');
-    // Only 1 SYNC button on PlayerPage (none inside Mốc nghe gần nhất bar)
-    expect(screen.getAllByText(/SYNC:\s*60s/i)).toHaveLength(1);
+    expect(screen.queryByText(/SYNC:\s*60s/i)).not.toBeInTheDocument();
 
     const nextBtn = screen.getByTestId('player-next-episode-btn');
     expect(nextBtn).not.toBeDisabled();
