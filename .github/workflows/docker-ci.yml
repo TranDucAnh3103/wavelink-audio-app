@@ -61,6 +61,7 @@ permissions:
   contents: write       # Cấp quyền ghi mã nguồn & tạo release
   packages: write       # Cho phép push Docker Image lên GHCR
   pull-requests: write  # Cho phép tạo và merge Pull Request tự động
+  deployments: write    # Ghi nhận trạng thái & URL môi trường Production / Preview lên GitHub Deployments
 
 jobs:
   # ============================================================================
@@ -216,8 +217,13 @@ jobs:
                 pullNumber = newPr.number;
                 console.log(`>>> Đã tạo mới PR #${pullNumber}.`);
               } catch (createErr) {
-                if (createErr.message && createErr.message.includes('No commits between')) {
-                  console.log(`>>> Không có commit mới giữa ${branch} và preview. Hoàn tất.`);
+                if (
+                  createErr.status === 422 ||
+                  (createErr.message &&
+                    (createErr.message.includes('No commits between') ||
+                      createErr.message.includes('Validation Failed')))
+                ) {
+                  console.log(`>>> Bỏ qua tạo PR auto-merge vào preview (${createErr.message}).`);
                   return;
                 }
                 throw createErr;
@@ -265,6 +271,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend-test, frontend-test]
     if: (github.ref == 'refs/heads/preview' && github.event_name != 'pull_request') || (github.event_name == 'workflow_dispatch' && (inputs.target_env == 'preview' || github.ref == 'refs/heads/preview'))
+    environment:
+      name: Preview
+      url: https://wavelink-audio-app.vercel.app
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -341,6 +350,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend-test, frontend-test]
     if: (github.ref == 'refs/heads/main' && github.event_name != 'pull_request') || startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && (inputs.target_env == 'production' || github.ref == 'refs/heads/main')) || github.event_name == 'repository_dispatch'
+    environment:
+      name: Production
+      url: https://wavelink-audio-app.zhost.education/home
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -481,7 +493,6 @@ jobs:
 
       - name: Deploy via FTP to Web Hosting (DirectAdmin zHost)
         if: steps.check_ftp.outputs.enabled == 'true'
-        continue-on-error: true
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
           server: ${{ secrets.FTP_SERVER }}
@@ -496,7 +507,7 @@ jobs:
           echo "=========================================================="
           echo "  MÔI TRƯỜNG PRODUCTION ĐÃ TRIỂN KHAI THÀNH CÔNG!"
           echo "  • Nền tảng Frontend: Web Hosting zHost (DirectAdmin)"
-          echo "  • Tên miền chính thức: https://wavelink-audio-app.zhost.education"
+          echo "  • Tên miền chính thức: https://wavelink-audio-app.zhost.education/home"
           echo "  • Đã deploy static package qua FTP vào public_html/"
           echo "  • Backend API: Đã build & push Docker image lên GHCR"
           echo "  • Nhánh phát hành: main"
