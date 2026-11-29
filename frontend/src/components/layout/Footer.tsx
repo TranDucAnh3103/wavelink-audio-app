@@ -4,11 +4,13 @@ import React from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { Home, Library, Plus, LayoutDashboard, Users, User } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
+import { useScrollDirection } from '@/hooks/useScrollDirection';
 
 export const Footer: React.FC = React.memo(() => {
   const location = useLocation();
   const { user } = useAuthStore();
   const pathname = location.pathname;
+  const { isScrollingDown } = useScrollDirection(pathname);
 
   const isAdmin = user?.role === 'ADMIN';
 
@@ -19,7 +21,14 @@ export const Footer: React.FC = React.memo(() => {
   const isProfileActive = pathname.startsWith('/profile');
 
   return (
-    <nav className="bottom-nav-comic pb-safe md:hidden" aria-label="Điều hướng di động">
+    <nav
+      data-testid="mobile-bottom-nav"
+      data-hidden={isScrollingDown ? 'true' : 'false'}
+      className={`bottom-nav-comic liquid-glass-bar pb-safe md:hidden transition-transform duration-300 ease-out ${
+        isScrollingDown ? 'translate-y-[calc(100%+24px)] pointer-events-none' : 'translate-y-0'
+      }`}
+      aria-label="Điều hướng di động"
+    >
       <div className="relative flex justify-around items-center h-[62px] px-1.5">
         {/* Tab 1: Trang chủ */}
         <NavLink

@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom';
 import { Header } from './Header';
 import { Footer } from './Footer';
 import { SidebarNav } from './SidebarNav';
+import { ScrollToTopButton } from './ScrollToTopButton';
 import { AudioEngineHost } from './AudioEngineHost';
 import { LoadingState } from '@/components/common/LoadingState';
 import { MaintenanceOverlay } from '@/components/common/MaintenanceOverlay';
@@ -12,12 +13,14 @@ const MiniPlayer = lazy(() =>
 );
 import { ToastContainer } from '@/components/ui/Toast';
 import { usePlayerStore } from '@/stores/playerStore';
+import { useScrollDirection } from '@/hooks/useScrollDirection';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
 
 export const MainLayout: React.FC = () => {
   const location = useLocation();
   const isAuthPage = location.pathname === '/login' || location.pathname === '/register';
   const hasCurrentAudio = usePlayerStore((s) => Boolean(s.currentAudio));
+  const { isScrollingDown, showScrollTop } = useScrollDirection(location.pathname);
 
   useEffect(() => {
     usePlayerStore.getState().hydrateLastPlaybackSession();
@@ -56,6 +59,13 @@ export const MainLayout: React.FC = () => {
         <Suspense fallback={null}>
           <MiniPlayer />
         </Suspense>
+      )}
+      {!isAuthPage && (
+        <ScrollToTopButton
+          visible={showScrollTop}
+          hasCurrentAudio={hasCurrentAudio}
+          isNavHidden={isScrollingDown}
+        />
       )}
       {!isAuthPage && <Footer />}
 

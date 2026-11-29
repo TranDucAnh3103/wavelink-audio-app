@@ -28,7 +28,10 @@ export const progressService = {
         if (ep) {
           ep.positionSeconds = payload.positionSeconds;
           ep.progressPercent = Math.min(100, Math.round(payload.progressPercent));
-          if (payload.progressPercent >= 95) ep.completed = true;
+          ep.completed =
+            payload.completed !== undefined
+              ? Boolean(payload.completed)
+              : payload.progressPercent >= 95;
           audio.currentEpisodeNumber = ep.episodeNumber;
           audio.currentEpisodeTitle = ep.title;
         }
