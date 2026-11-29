@@ -5,6 +5,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { PlayerPage } from '@/views/PlayerPage';
 import { MiniPlayer } from '@/components/layout/MiniPlayer';
+import { Header } from '@/components/layout/Header';
+import { Footer } from '@/components/layout/Footer';
+import { ScrollToTopButton } from '@/components/layout/ScrollToTopButton';
+import { useScrollDirection } from '@/hooks/useScrollDirection';
 import { getRelatedAudios, filterRelatedAudios } from '@/lib/relatedAudios';
 import { usePlayerStore } from '@/stores/playerStore';
 import { AudioItem } from '@/types';
@@ -325,27 +329,84 @@ describe('MiniPlayer Swipe-to-Dismiss with Red Translucent Overlay', () => {
     expect(usePlayerStore.getState().playbackRate).toBe(1.25);
   });
 
-  it('toggles seek lock from MiniPlayer lock button and disables desktop seek slider', () => {
-    usePlayerStore.getState().setSeekLocked(false);
-    const { container } = render(
+  it('renders only speed toggle and play/pause controls in MiniPlayer without seek-lock button', () => {
+    render(
       <MemoryRouter>
         <MiniPlayer />
       </MemoryRouter>
     );
 
-    const lockBtn = screen.getByTestId('mini-player-seek-lock-btn');
-    const slider = container.querySelector('input[type="range"]') as HTMLInputElement | null;
-    expect(slider).not.toBeNull();
-    expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
-    expect(slider?.disabled).toBe(false);
+    const controls = screen.getByTestId('mini-player-controls');
+    expect(screen.queryByTestId('mini-player-seek-lock-btn')).not.toBeInTheDocument();
+    expect(controls.querySelectorAll('button')).toHaveLength(2);
+    expect(screen.getByRole('button', { name: 'Tốc độ phát' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Phát tiếp' })).toBeInTheDocument();
+  });
 
-    fireEvent.click(lockBtn);
-    expect(usePlayerStore.getState().isSeekLocked).toBe(true);
-    expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(slider?.disabled).toBe(true);
+  it('auto-hides liquid-glass Header/Footer on scroll down, shows on scroll up, and reveals circular ScrollToTop button', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const scrollToSpy = vi.fn();
+    Object.defineProperty(window, 'scrollTo', { configurable: true, value: scrollToSpy });
+    Object.defineProperty(window, 'requestAnimationFrame', {
+      configurable: true,
+      value: (cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      },
+    });
+    Object.defineProperty(window, 'cancelAnimationFrame', { configurable: true, value: vi.fn() });
 
-    fireEvent.click(lockBtn);
-    expect(usePlayerStore.getState().isSeekLocked).toBe(false);
-    expect(slider?.disabled).toBe(false);
+    const ScrollLayoutHarness = () => {
+      const { isScrollingDown, showScrollTop } = useScrollDirection('/player/189');
+      return (
+        <div>
+          <Header />
+          <ScrollToTopButton visible={showScrollTop} hasCurrentAudio isNavHidden={isScrollingDown} />
+          <Footer />
+        </div>
+      );
+    };
+
+    const setScrollY = (y: number) => {
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: y });
+      Object.defineProperty(document.documentElement, 'scrollTop', { configurable: true, value: y });
+      act(() => {
+        window.dispatchEvent(new Event('scroll'));
+      });
+    };
+
+    setScrollY(0);
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/player/189']}>
+          <ScrollLayoutHarness />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const nav = screen.getByTestId('mobile-bottom-nav');
+    const scrollBtn = screen.getByTestId('scroll-to-top-btn');
+    const header = document.querySelector('header')!;
+
+    expect(header).toHaveClass('liquid-glass-bar');
+    expect(nav).toHaveClass('liquid-glass-bar');
+    expect(header).toHaveAttribute('data-hidden', 'false');
+    expect(nav).toHaveAttribute('data-hidden', 'false');
+    expect(scrollBtn).toHaveAttribute('aria-hidden', 'true');
+
+    // Scroll down past threshold -> bars hide and circular scroll-to-top button appears
+    setScrollY(320);
+    expect(header).toHaveAttribute('data-hidden', 'true');
+    expect(nav).toHaveAttribute('data-hidden', 'true');
+    expect(scrollBtn).toHaveAttribute('aria-hidden', 'false');
+    expect(scrollBtn).toHaveClass('rounded-full');
+
+    // Scroll back up -> bars reappear smoothly
+    setScrollY(200);
+    expect(header).toHaveAttribute('data-hidden', 'false');
+    expect(nav).toHaveAttribute('data-hidden', 'false');
+
+    fireEvent.click(scrollBtn);
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
   });
 });

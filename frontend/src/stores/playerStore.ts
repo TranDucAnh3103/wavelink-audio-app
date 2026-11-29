@@ -919,6 +919,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         }
       }
     }
+    const epWasCompleted =
+      Boolean(targetEpisode.completed) || (targetEpisode.progressPercent || 0) >= 95;
+    const isAtEpisodeEnd = posInEp >= Math.max(1, duration - 5);
+    const shouldResetCompletedEpisode =
+      seekSeconds === 0 || (epWasCompleted && isAtEpisodeEnd);
+    if (shouldResetCompletedEpisode) {
+      posInEp = 0;
+    }
     const currentTime = Math.max(0, Math.min(posInEp, duration));
     const absoluteStart = (targetEpisode.startSeconds || 0) + currentTime;
 
@@ -1121,7 +1129,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     // Lưu ngay vị trí bắt đầu của tập mới để ghi nhận tập đang nghe mới nhất
     saveProgressFor(audio, targetEpisode, currentTime, duration, {
-      allowResetToZero: seekSeconds === 0,
+      allowResetToZero: shouldResetCompletedEpisode,
     });
     updateMediaSession(true, audio, targetEpisode, currentTime, duration, activeRate);
   },
@@ -1135,6 +1143,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     if (isStreamEngineActive(state)) {
       if (nextPlaying) {
+        const isCompletedAtEnd =
+          Boolean(state.currentEpisode) &&
+          state.currentTime >= Math.max(1, state.duration - 5);
+        if (isCompletedAtEnd) {
+          get().play(currentAudio, state.currentEpisode, 0);
+          return;
+        }
         if (htmlAudioEngine.getLoadedVideoId() !== currentAudio.youtubeVideoId) {
           get().play(currentAudio, state.currentEpisode, state.currentTime);
           return;
@@ -2470,7 +2485,8 @@ function patchCachedAudioProgress(
   episode: Episode,
   currentTime: number,
   percent: number,
-  isCompleted: boolean
+  isCompleted: boolean,
+  resetCompleted = false
 ) {
   try {
     const applyPatch = (old: AudioItem | null | undefined): AudioItem | null | undefined => {
@@ -2482,7 +2498,7 @@ function patchCachedAudioProgress(
                   ...ep,
                   positionSeconds: currentTime,
                   progressPercent: percent,
-                  completed: isCompleted || ep.completed,
+                  completed: resetCompleted && !isCompleted ? false : isCompleted || ep.completed,
                 }
               : ep
           )
@@ -2529,6 +2545,7 @@ function saveProgressFor(
   const dur = duration || episode.duration || (episode.endSeconds - episode.startSeconds) || 14400;
   const percent = Math.min(100, Math.round((currentTime / dur) * 100));
   const isCompleted = percent >= 95;
+  const resetCompleted = Boolean(options?.allowResetToZero) && !isCompleted;
 
   audio.lastPositionSeconds = currentTime;
   audio.progressPercent = percent;
@@ -2538,10 +2555,26 @@ function saveProgressFor(
   audio.currentEpisodeTitle = episode.title;
   episode.positionSeconds = currentTime;
   episode.progressPercent = percent;
-  if (isCompleted) episode.completed = true;
+  if (isCompleted) {
+    episode.completed = true;
+  } else if (resetCompleted) {
+    episode.completed = false;
+  }
+  if (Array.isArray(audio.episodes)) {
+    const matchedEp = audio.episodes.find((e) => String(e.id) === String(episode.id));
+    if (matchedEp) {
+      matchedEp.positionSeconds = currentTime;
+      matchedEp.progressPercent = percent;
+      if (isCompleted) {
+        matchedEp.completed = true;
+      } else if (resetCompleted) {
+        matchedEp.completed = false;
+      }
+    }
+  }
 
   saveLocalSnapshot(audio, episode, currentTime, dur, options);
-  patchCachedAudioProgress(audio, episode, currentTime, percent, isCompleted);
+  patchCachedAudioProgress(audio, episode, currentTime, percent, isCompleted, resetCompleted);
 
   lastServerSaveAt = Date.now();
   lastServerSavedPos = currentTime;

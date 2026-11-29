@@ -103,7 +103,7 @@ export class HtmlAudioEngine implements AudioEngine {
         : this.initialSeekTarget;
 
     const cur = el.currentTime || 0;
-    if (Math.abs(cur - target) <= 2 || cur >= target - 2) {
+    if (Math.abs(cur - target) <= 2) {
       this.initialSeekApplied = true;
       this.initialSeekTarget = null;
       return true;
@@ -115,7 +115,7 @@ export class HtmlAudioEngine implements AudioEngine {
         el.currentTime = target;
       } catch {}
       const updated = el.currentTime || 0;
-      if (Math.abs(updated - target) <= 2 || updated >= target - 2) {
+      if (Math.abs(updated - target) <= 2) {
         this.initialSeekApplied = true;
         this.initialSeekTarget = null;
         return true;
@@ -223,7 +223,7 @@ export class HtmlAudioEngine implements AudioEngine {
       if (this.silentPreload) return;
       if (!this.initialSeekApplied && this.initialSeekTarget !== null) {
         const applied = this.enforceInitialSeek(el);
-        if (!applied && (el.currentTime || 0) < this.initialSeekTarget - 2) {
+        if (!applied && Math.abs((el.currentTime || 0) - this.initialSeekTarget) > 2) {
           return;
         }
       }
@@ -460,8 +460,9 @@ export class HtmlAudioEngine implements AudioEngine {
         el.playbackRate = this.pendingRate;
       } catch {}
       const target = Math.max(0, options.startSeconds || 0);
+      const needsSeekFromCurrent = Math.abs((el.currentTime || 0) - target) > 2;
       this.pendingStartSeconds = target;
-      this.initialSeekTarget = target > 1 ? target : null;
+      this.initialSeekTarget = target > 1 || needsSeekFromCurrent ? target : null;
       this.initialSeekApplied = this.initialSeekTarget === null;
       this.initialSeekAttempts = 0;
       if (Math.abs((el.currentTime || 0) - target) > 1.0) {

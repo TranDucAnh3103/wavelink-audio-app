@@ -5,16 +5,14 @@ import { useNavigate } from 'react-router-dom';
 import {
   Play,
   Pause,
-  Lock,
-  Unlock,
   XCircle,
   RefreshCw,
 } from 'lucide-react';
 import { usePlayerStore } from '@/stores/playerStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore } from '@/stores/authStore';
+import { useScrollDirection } from '@/hooks/useScrollDirection';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
-import { toast } from '@/components/ui/Toast';
 import { formatTime } from '@/lib/utils';
 import { buildPlayerPath } from '@/lib/slug';
 
@@ -23,6 +21,7 @@ const RED_START_PX = 24;
 export const MiniPlayer: React.FC = React.memo(() => {
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
+  const { isScrollingDown } = useScrollDirection();
   const {
     currentAudio,
     currentEpisode,
@@ -37,7 +36,6 @@ export const MiniPlayer: React.FC = React.memo(() => {
     retryPlayback,
     seekTo,
     cycleSpeed,
-    toggleSeekLock,
     close,
   } = usePlayerStore(
     useShallow((s) => ({
@@ -54,7 +52,6 @@ export const MiniPlayer: React.FC = React.memo(() => {
       retryPlayback: s.retryPlayback,
       seekTo: s.seekTo,
       cycleSpeed: s.cycleSpeed,
-      toggleSeekLock: s.toggleSeekLock,
       close: s.close,
     }))
   );
@@ -210,7 +207,9 @@ export const MiniPlayer: React.FC = React.memo(() => {
   return (
     <aside
       aria-label="Trình phát thu gọn"
-      className="fixed bottom-[80px] left-3 right-3 md:left-[76px] lg:left-60 md:right-0 md:bottom-0 z-40"
+      className={`fixed left-3 right-3 md:left-[76px] lg:left-60 md:right-0 md:bottom-0 z-40 transition-[bottom] duration-300 ease-out ${
+        isScrollingDown ? 'bottom-3' : 'bottom-[80px]'
+      }`}
     >
       {/* Mobile Floating Comic Card & Tablet/Desktop Full Bottom Dock */}
       <div
@@ -340,7 +339,7 @@ export const MiniPlayer: React.FC = React.memo(() => {
           </div>
         </div>
 
-        {/* Right Zone: Chỉ hiển thị 3 nút: Tua tốc độ (x2), Play/Pause, Khóa thanh tua */}
+        {/* Right Zone: Chỉ hiển thị 2 nút: Tua tốc độ (x2) và Play/Pause */}
         <div
           data-testid="mini-player-controls"
           className="flex items-center gap-2 shrink-0"
@@ -387,40 +386,6 @@ export const MiniPlayer: React.FC = React.memo(() => {
               <Pause className="w-4 h-4 fill-current" strokeWidth={2.5} />
             ) : (
               <Play className="w-4 h-4 fill-current ml-0.5" strokeWidth={2.5} />
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-testid="mini-player-seek-lock-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              const nextVal = toggleSeekLock();
-              if (nextVal) {
-                toast.info('Đã khóa thanh tua thời lượng! Chống chạm nhầm khi nghe.');
-              } else {
-                toast.success('Đã mở khóa thanh tua thời lượng.');
-              }
-            }}
-            aria-pressed={isSeekLocked}
-            className={`w-9 h-9 rounded-lg border-2 flex items-center justify-center shadow-comic-sm active:translate-y-0.5 cursor-pointer transition-colors ${
-              isSeekLocked
-                ? 'border-[#111113] bg-[#E63946] text-white'
-                : 'border-[var(--border-ink)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:bg-[#FFE600] hover:text-[#111113]'
-            }`}
-            title={
-              isSeekLocked
-                ? 'Mở khóa thanh tiến trình phát'
-                : 'Khóa thanh tiến trình phát chống chạm nhầm'
-            }
-            aria-label={
-              isSeekLocked ? 'Mở khóa thanh tiến trình phát' : 'Khóa thanh tiến trình phát'
-            }
-          >
-            {isSeekLocked ? (
-              <Lock className="w-4 h-4" strokeWidth={2.25} />
-            ) : (
-              <Unlock className="w-4 h-4" strokeWidth={2.25} />
             )}
           </button>
         </div>

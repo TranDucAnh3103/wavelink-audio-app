@@ -603,4 +603,107 @@ describe('UX Upgrades: Library Pagination, Hybrid Swap, Loading Spinner & Retry,
       'Mới Bấm 1 Giây',
     ]);
   });
+
+  it('allows replaying a completed episode without auto-skipping to the next episode and resets its progress', async () => {
+    const audioEl = document.createElement('audio');
+    audioEl.load = vi.fn();
+    audioEl.play = vi.fn().mockResolvedValue(undefined);
+    audioEl.pause = vi.fn();
+
+    let currentBackingTime = 3650;
+    Object.defineProperty(audioEl, 'currentTime', {
+      configurable: true,
+      get: () => currentBackingTime,
+      set: (val: number) => {
+        currentBackingTime = val;
+      },
+    });
+    Object.defineProperty(audioEl, 'duration', {
+      configurable: true,
+      get: () => 7200,
+    });
+    Object.defineProperty(audioEl, 'readyState', {
+      configurable: true,
+      get: () => 3,
+    });
+
+    vi.spyOn(audioService, 'getStreamToken').mockResolvedValue({
+      streamToken: 'tok_replay',
+      videoId: 'vid_replay_909',
+      streamPath: '/stream/vid_replay_909?st=tok_replay',
+      streamUrl: 'https://stream.example.com/stream/vid_replay_909?st=tok_replay',
+      expiresAt: '2026-12-01T00:00:00Z',
+    });
+
+    const replayAudio: AudioItem = {
+      ...makeAudio(909, 'Truyện Nghe Lại Tập Cũ'),
+      youtubeVideoId: 'vid_replay_909',
+      currentEpisodeId: 9092,
+      currentEpisodeNumber: 2,
+      lastPositionSeconds: 50,
+      episodes: [
+        {
+          id: 9091,
+          episodeNumber: 1,
+          title: 'Tập 1',
+          startSeconds: 0,
+          endSeconds: 3600,
+          duration: 3600,
+          positionSeconds: 3600,
+          progressPercent: 100,
+          completed: true,
+        },
+        {
+          id: 9092,
+          episodeNumber: 2,
+          title: 'Tập 2',
+          startSeconds: 3600,
+          endSeconds: 7200,
+          duration: 3600,
+          positionSeconds: 50,
+          progressPercent: 1,
+          completed: false,
+        },
+      ],
+    };
+
+    vi.spyOn(audioService, 'getAudioById').mockResolvedValue(replayAudio);
+    usePlayerStore.getState().setAudioElement(audioEl);
+    usePlayerStore.getState().setEngineMode('stream');
+
+    // Currently listening in Episode 2 (at 3650s)
+    usePlayerStore.getState().play(replayAudio, replayAudio.episodes![1], 50);
+    await Promise.resolve();
+    audioEl.dispatchEvent(new Event('loadedmetadata'));
+    expect(usePlayerStore.getState().currentEpisode?.episodeNumber).toBe(2);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/player/909']}>
+          <Routes>
+            <Route path="/player/:id" element={<PlayerPage initialAudio={replayAudio} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // Click completed Episode 1 in the episode list
+    const ep1Card = await screen.findByTestId('episode-card-1');
+    fireEvent.click(ep1Card);
+
+    await waitFor(() => {
+      const st = usePlayerStore.getState();
+      expect(st.currentEpisode?.id).toBe(9091);
+      expect(st.currentTime).toBe(0);
+    });
+
+    // Even if a transient timeupdate fires before seek settles, it must stay on Episode 1 and keep progress reset
+    audioEl.dispatchEvent(new Event('timeupdate'));
+    const afterState = usePlayerStore.getState();
+    expect(afterState.currentEpisode?.id).toBe(9091);
+    expect(afterState.currentEpisode?.completed).toBe(false);
+    expect(afterState.currentEpisode?.progressPercent).toBe(0);
+    expect(afterState.isPlaying).toBe(true);
+  });
 });

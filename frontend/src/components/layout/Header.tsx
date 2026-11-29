@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Headphones, Search, Bell, Settings, Sun, Moon, User } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { useUnreadNotificationCount } from '@/hooks/useNotifications';
+import { useScrollDirection } from '@/hooks/useScrollDirection';
 import { extractYouTubeId } from '@/lib/utils';
 import { buildPlayerPath } from '@/lib/slug';
 import { extractYouTubeTimestamp } from '@/lib/youtubeSync';
@@ -13,9 +14,11 @@ import { api } from '@/services/api';
 
 export const Header: React.FC = React.memo(() => {
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const { user, isLive, isInitialized } = useAuthStore();
   const { resolvedTheme, toggleTheme } = useThemeStore();
   const { data: unreadCount = 0 } = useUnreadNotificationCount();
+  const { isScrollingDown } = useScrollDirection(pathname);
   const [quickQuery, setQuickQuery] = useState('');
 
   const displayName = user?.username || (!isInitialized ? '...' : user?.isGuest ? 'Khách' : 'Độc Giả');
@@ -53,7 +56,12 @@ export const Header: React.FC = React.memo(() => {
   };
 
   return (
-    <header className="fixed top-0 left-0 md:left-[76px] lg:left-60 right-0 z-30 bg-[var(--surface-card)]/95 backdrop-blur-md border-b-2 border-[var(--border-ink)] pt-safe transition-colors">
+    <header
+      data-hidden={isScrollingDown ? 'true' : 'false'}
+      className={`fixed top-0 left-0 md:left-[76px] lg:left-60 right-0 z-30 liquid-glass-bar border-b border-black/15 dark:border-white/15 pt-safe transition-[transform,background-color] duration-300 ease-out will-change-transform ${
+        isScrollingDown ? '-translate-y-full pointer-events-none' : 'translate-y-0'
+      }`}
+    >
       <div className="h-14 md:h-16 px-3 sm:px-4 md:px-6 max-w-7xl mx-auto flex items-center justify-between gap-3">
         {/* Mobile Brand Logo (hidden on md+ since SidebarNav shows it) */}
         <Link

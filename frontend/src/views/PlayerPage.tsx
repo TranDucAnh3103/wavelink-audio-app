@@ -1422,7 +1422,11 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                         retryPlayback();
                         return;
                       }
-                      play(audio, ep, ep.positionSeconds || 0);
+                      const startTarget =
+                        isCompleted || (ep.positionSeconds || 0) >= epDuration - 5
+                          ? 0
+                          : ep.positionSeconds || 0;
+                      play(audio, ep, startTarget);
                     }}
                     className={`card-comic-sm shrink-0 relative overflow-hidden px-3 py-2.5 min-h-[58px] flex items-center justify-between gap-3 cursor-pointer transition-all ${
                       epLocked
