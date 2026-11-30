@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { useAudio, useToggleFavorite } from '@/hooks/useAudio';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
-import { usePlayerStore } from '@/stores/playerStore';
+import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
 import { useAuthStore } from '@/stores/authStore';
 import { PlayerSkeleton } from '@/components/common/Skeletons';
 import { Modal } from '@/components/ui/Modal';
@@ -47,6 +47,7 @@ import { Slider } from '@/components/ui/Slider';
 import { Equalizer } from '@/components/ui/Equalizer';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
 import { formatTime } from '@/lib/utils';
+import { formatEpisodeListTitle } from '@/lib/playbackContext';
 import { toast } from '@/components/ui/Toast';
 import { Pagination } from '@/components/ui/Pagination';
 import { DEFAULT_PAGE_SIZE } from '@/config/pagination';
@@ -95,6 +96,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     isRetrying,
     retryAttempt,
     playbackError,
+    playbackStatus,
     bufferingStartedAt,
     currentTime,
     duration,
@@ -561,12 +563,13 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       return;
     }
     if (isTargetAudioPlaying) {
-      if (isTargetAudioBuffering && (showStuckRetry || isRetrying)) {
+      if ((isTargetAudioBuffering && (showStuckRetry || isRetrying)) || (playbackStatus === 'error' || Boolean(playbackError))) {
         retryPlayback();
         return;
       }
       togglePlay();
     } else {
+      htmlAudioEngine.primeUserGesture();
       play(audio, activeEp, currentPosition > 0 ? currentPosition : undefined);
     }
   };
@@ -591,6 +594,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       return;
     }
     if (targetEp) {
+      htmlAudioEngine.primeUserGesture();
       play(
         audio,
         targetEp,
@@ -1067,23 +1071,29 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 onClick={handleMasterPlay}
                 aria-busy={isTargetAudioBuffering}
                 className={`w-16 h-16 rounded-full border-2 border-[#111113] ${
-                  isTargetAudioPlaying && isPlaying
-                    ? 'bg-[#FFE600] text-[#111113]'
-                    : 'bg-[#3A86FF] text-white'
+                  isTargetAudioPlaying && !isTargetAudioBuffering && (playbackStatus === 'error' || Boolean(playbackError))
+                    ? 'bg-[#E63946] text-white'
+                    : isTargetAudioPlaying && isPlaying
+                      ? 'bg-[#FFE600] text-[#111113]'
+                      : 'bg-[#3A86FF] text-white'
                 } flex items-center justify-center shadow-comic hover:scale-105 active:translate-y-0.5 transition-all cursor-pointer`}
                 title={
                   isTargetAudioBuffering
                     ? 'Đang tải âm thanh (Chạm để thử lại)'
-                    : isTargetAudioPlaying && isPlaying
-                      ? 'Tạm dừng'
-                      : 'Phát'
+                    : isTargetAudioPlaying && (playbackStatus === 'error' || Boolean(playbackError))
+                      ? 'Lỗi phát âm thanh - Chạm để thử lại'
+                      : isTargetAudioPlaying && isPlaying
+                        ? 'Tạm dừng'
+                        : 'Phát'
                 }
                 aria-label={
                   isTargetAudioBuffering
                     ? 'Đang tải âm thanh'
-                    : isTargetAudioPlaying && isPlaying
-                      ? 'Tạm dừng'
-                      : 'Phát'
+                    : isTargetAudioPlaying && (playbackStatus === 'error' || Boolean(playbackError))
+                      ? 'Thử lại'
+                      : isTargetAudioPlaying && isPlaying
+                        ? 'Tạm dừng'
+                        : 'Phát'
                 }
               >
                 {isTargetAudioBuffering ? (
@@ -1094,6 +1104,8 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                     trackColor="rgba(17, 17, 19, 0.2)"
                     label="Đang tải âm thanh"
                   />
+                ) : isTargetAudioPlaying && (playbackStatus === 'error' || Boolean(playbackError)) ? (
+                  <RefreshCw className="w-7 h-7" strokeWidth={2.5} />
                 ) : isTargetAudioPlaying && isPlaying ? (
                   <Pause className="w-8 h-8 fill-current" strokeWidth={2.5} />
                 ) : (
@@ -1227,41 +1239,50 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             ) : null}
           </div>
 
-          {/* 3. Thông tin bổ sung: Mốc nghe gần nhất, Mô tả & Thẻ */}
-          <div className="card-comic p-4 flex flex-col gap-3">
-            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-black/10 dark:border-white/10">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <History className="w-4 h-4 text-[var(--ink-secondary)] shrink-0" strokeWidth={2.25} />
-                <div className="flex flex-col min-w-0">
-                  <span className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
-                    Mốc nghe gần nhất
-                  </span>
-                  <span className="text-xs font-bold text-[var(--ink-primary)] truncate">
-                    {isTargetAudioPlaying && currentTime > 0
-                      ? formatTime(currentTime)
-                      : ytSyncedInfo?.position || audio.formattedPosition || '00:00:00'}{' '}
-                    · Tập{' '}
-                    {isTargetAudioPlaying && currentEpisode
-                      ? currentEpisode.episodeNumber
-                      : ytSyncedInfo?.epNumber || audio.currentEpisodeNumber || 1}{' '}
-                    <span className="text-[10px] font-mono text-[var(--ink-secondary)]">
-                      ({currentPercent}%{absoluteYouTubeSeconds > 0 ? ` · YT ${formattedAbsoluteYouTube}` : ''})
-                    </span>
-                  </span>
-                </div>
+          {/* 3A. Mốc nghe gần nhất (UI Card độc lập) */}
+          <section
+            data-testid="latest-listening-timestamp-card"
+            className="card-comic p-4 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="w-9 h-9 rounded-xl border-2 border-[var(--border-ink)] bg-[#FFE600] text-[#111113] flex items-center justify-center shrink-0 shadow-comic-sm">
+                <History className="w-4 h-4 shrink-0" strokeWidth={2.4} />
               </div>
-              <button
-                type="button"
-                onClick={handleResumeShortcut}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 whitespace-nowrap hover:text-[#3A86FF] ${MUTED_CONTROL_BTN_CLASS}`}
-              >
-                <Play className="w-3 h-3 fill-current shrink-0" strokeWidth={2.25} />
-                <span>Nghe tiếp</span>
-              </button>
+              <div className="flex flex-col min-w-0 gap-0.5">
+                <span className="text-[10px] font-black uppercase tracking-wider text-[var(--ink-muted)]">
+                  Mốc nghe gần nhất
+                </span>
+                <span className="text-xs sm:text-sm font-extrabold text-[var(--ink-primary)] truncate">
+                  {isTargetAudioPlaying && currentTime > 0
+                    ? formatTime(currentTime)
+                    : ytSyncedInfo?.position || audio.formattedPosition || '00:00:00'}{' '}
+                  · Tập{' '}
+                  {isTargetAudioPlaying && currentEpisode
+                    ? currentEpisode.episodeNumber
+                    : ytSyncedInfo?.epNumber || audio.currentEpisodeNumber || 1}{' '}
+                  <span className="text-[11px] font-mono font-bold text-[var(--ink-secondary)]">
+                    ({currentPercent}%{absoluteYouTubeSeconds > 0 ? ` · YT ${formattedAbsoluteYouTube}` : ''})
+                  </span>
+                </span>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={handleResumeShortcut}
+              className="btn-comic btn-comic-primary text-xs py-1.5 px-3 shrink-0 whitespace-nowrap"
+            >
+              <Play className="w-3.5 h-3.5 fill-current shrink-0" strokeWidth={2.5} />
+              <span>Nghe tiếp</span>
+            </button>
+          </section>
 
-            <div className="flex flex-col gap-1">
-              <span className="text-[11px] font-extrabold text-[var(--ink-primary)] uppercase">
+          {/* 3B. Mô tả video & Thẻ (UI Card độc lập) */}
+          <section
+            data-testid="audio-description-card"
+            className="card-comic p-4 flex flex-col gap-3"
+          >
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[11px] font-extrabold text-[var(--ink-primary)] uppercase tracking-wide">
                 Mô tả video
               </span>
               <div
@@ -1301,7 +1322,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             </div>
 
             {normalizedTags.length > 0 && (
-              <div className="flex items-center gap-1.5 flex-wrap pt-2 border-t border-black/10 dark:border-white/10 text-[11px]">
+              <div className="flex items-center gap-1.5 flex-wrap pt-2.5 border-t border-black/10 dark:border-white/10 text-[11px]">
                 <span className="font-bold text-[var(--ink-muted)] inline-flex items-center gap-1 mr-0.5">
                   <Tag className="w-3 h-3 text-[#3A86FF]" strokeWidth={2.25} />
                   <span>Thẻ gắn ({normalizedTags.length}):</span>
@@ -1318,7 +1339,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 ))}
               </div>
             )}
-          </div>
+          </section>
         </div>
 
         {/* Right Column: Episodes List (Always visible on Desktop, Tab 2 on Mobile) */}
@@ -1389,6 +1410,13 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             >
               {pagedEpisodes.map((ep) => {
                 const isThisEpActive = isTargetAudioPlaying && currentEpisode?.id === ep.id;
+                const isThisEpError =
+                  isThisEpActive &&
+                  !isTargetAudioBuffering &&
+                  (playbackStatus === 'error' || Boolean(playbackError));
+                const isThisEpLoading = isThisEpActive && isTargetAudioBuffering;
+                const isThisEpPlaying =
+                  isThisEpActive && isPlaying && !isThisEpLoading && !isThisEpError;
                 const epDuration =
                   ep.duration || Math.max(1, ep.endSeconds - ep.startSeconds) || 14400;
                 const liveEpPercent = isThisEpActive
@@ -1397,11 +1425,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 const isCompleted = ep.completed || liveEpPercent >= 95;
                 const epLocked = isEpLocked(ep);
                 const epIsVip = isVipAudio || Boolean(ep.isVip);
-                const hasTimeInTitle = /\([^)]*[-–][^)]*\)/.test(ep.title || '');
-                const epDisplayTitle =
-                  hasTimeInTitle || ep.endSeconds <= ep.startSeconds
-                    ? ep.title
-                    : `${ep.title} (${formatTime(ep.startSeconds, ep.endSeconds >= 3600)} - ${formatTime(ep.endSeconds, ep.endSeconds >= 3600)})`;
+                const epDisplayTitle = formatEpisodeListTitle(ep);
 
                 return (
                   <div
@@ -1412,10 +1436,15 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                         handleLockedEpisodeAction();
                         return;
                       }
-                      if (isThisEpActive && (isTargetAudioBuffering || Boolean(playbackError))) {
+                      if (isThisEpError || (isThisEpLoading && showStuckRetry)) {
                         retryPlayback();
                         return;
                       }
+                      if (isThisEpActive && !isThisEpLoading) {
+                        togglePlay();
+                        return;
+                      }
+                      htmlAudioEngine.primeUserGesture();
                       const startTarget =
                         isCompleted || (ep.positionSeconds || 0) >= epDuration - 5
                           ? 0
@@ -1425,34 +1454,56 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                     className={`card-comic-sm shrink-0 relative overflow-hidden px-3 py-2.5 min-h-[58px] flex items-center justify-between gap-3 cursor-pointer transition-all ${
                       epLocked
                         ? 'bg-[#8338EC]/10 border-[#8338EC]/50 opacity-90 hover:bg-[#8338EC]/15'
-                        : isThisEpActive
-                          ? 'bg-[var(--surface-accent-soft)] !border-2 !border-[#FFE600] shadow-comic-sm'
-                          : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-muted)]'
+                        : isThisEpError
+                          ? 'bg-[#E63946]/10 !border-2 !border-[#E63946] shadow-comic-sm'
+                          : isThisEpActive
+                            ? 'bg-[var(--surface-accent-soft)] !border-2 !border-[#FFE600] shadow-comic-sm'
+                            : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-muted)]'
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <div
+                        data-testid={`episode-play-state-${ep.episodeNumber}`}
+                        aria-label={
+                          epLocked
+                            ? `Tập ${ep.episodeNumber} khóa VIP`
+                            : isThisEpLoading
+                              ? `Tập ${ep.episodeNumber} đang tải`
+                              : isThisEpError
+                                ? `Tập ${ep.episodeNumber} lỗi - chạm để thử lại`
+                                : isThisEpPlaying
+                                  ? `Tạm dừng Tập ${ep.episodeNumber}`
+                                  : isThisEpActive
+                                    ? `Tiếp tục phát Tập ${ep.episodeNumber}`
+                                    : `Phát Tập ${ep.episodeNumber}`
+                        }
                         className={`w-9 h-9 rounded-lg border-2 border-[#111113] flex items-center justify-center shrink-0 shadow-comic-sm ${
                           epLocked
                             ? 'bg-[#8338EC] text-white font-bold'
-                            : isThisEpActive
-                              ? 'bg-[#FFE600] text-[#111113] font-black'
-                              : isCompleted
-                                ? 'bg-[#2A9D8F] text-white'
-                                : 'bg-[var(--surface-card)] text-[var(--ink-primary)] border-[var(--border-ink)] font-bold text-xs'
+                            : isThisEpError
+                              ? 'bg-[#E63946] text-white font-black'
+                              : isThisEpActive
+                                ? 'bg-[#FFE600] text-[#111113] font-black'
+                                : isCompleted
+                                  ? 'bg-[#2A9D8F] text-white'
+                                  : 'bg-[var(--surface-card)] text-[var(--ink-primary)] border-[var(--border-ink)] font-bold text-xs'
                         }`}
                       >
                         {epLocked ? (
                           <Lock className="w-4 h-4 text-[#FFE600]" strokeWidth={2.5} />
-                        ) : isThisEpActive && isTargetAudioBuffering ? (
+                        ) : isThisEpLoading ? (
                           <PlaybackSpinner
                             size={16}
                             thickness={2.5}
                             color="#111113"
                             trackColor="rgba(17, 17, 19, 0.2)"
                           />
+                        ) : isThisEpError ? (
+                          <RefreshCw className="w-4 h-4" strokeWidth={2.5} />
+                        ) : isThisEpPlaying ? (
+                          <Pause className="w-4 h-4 fill-current" strokeWidth={2.5} />
                         ) : isThisEpActive ? (
-                          <Play className="w-4 h-4 fill-current" strokeWidth={2.5} />
+                          <Play className="w-4 h-4 fill-current ml-0.5" strokeWidth={2.5} />
                         ) : isCompleted ? (
                           <Check className="w-4 h-4" strokeWidth={3} />
                         ) : (

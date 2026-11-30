@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Flame,
@@ -8,6 +8,7 @@ import {
   ListMusic,
   Play,
   Pause,
+  RefreshCw,
   ChevronLeft,
   ChevronRight,
   Headphones,
@@ -30,16 +31,21 @@ import { useRecentHistory } from '@/hooks/useHistory';
 import { useCategories } from '@/hooks/useCategories';
 import { buildPlayerPath } from '@/lib/slug';
 import { useTags } from '@/hooks/useTags';
-import { usePlayerStore } from '@/stores/playerStore';
+import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore } from '@/stores/authStore';
 import { HomeSkeleton } from '@/components/common/Skeletons';
 import { toast } from '@/components/ui/Toast';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
 import { formatTime, getOptimizedThumbnailUrl, handleImageFallback } from '@/lib/utils';
+import { resolveAudioPlaybackContext, formatEpisodeListTitle } from '@/lib/playbackContext';
+import { readLocalProgressSnapshot } from '@/lib/progressSnapshot';
 import { getAudioListMeta } from '@/services/audioService';
 import { groupAudiosIntoSeries, groupTopAuthors } from '@/lib/seriesGrouping';
 import { AudioItem, Category, SystemStats } from '@/types';
+
+const HERO_SWIPE_THRESHOLD_PX = 40;
+const HERO_DRAG_ACTIVATE_PX = 10;
 
 const GREETING_DISMISSED_SESSION_KEY = 'wavelink_hide_greeting_banner';
 const SERIES_BATCH_SIZE = 10;
@@ -60,13 +66,31 @@ export const HomePage: React.FC<HomePageProps> = ({
 }) => {
   const navigate = useNavigate();
   const { user } = useAuthStore();
-  const { currentAudio: playingAudio, isPlaying, isBuffering, play, togglePlay } = usePlayerStore(
+  const {
+    currentAudio: playingAudio,
+    currentEpisode: playingEpisode,
+    currentTime: playerCurrentTime,
+    duration: playerDuration,
+    isPlaying,
+    isBuffering,
+    playbackError,
+    playbackStatus,
+    play,
+    togglePlay,
+    retryPlayback,
+  } = usePlayerStore(
     useShallow((s) => ({
       currentAudio: s.currentAudio,
+      currentEpisode: s.currentEpisode,
+      currentTime: Math.floor(s.currentTime),
+      duration: s.duration,
       isPlaying: s.isPlaying,
       isBuffering: s.isBuffering,
+      playbackError: s.playbackError,
+      playbackStatus: s.playbackStatus,
       play: s.play,
       togglePlay: s.togglePlay,
+      retryPlayback: s.retryPlayback,
     }))
   );
 
@@ -113,6 +137,24 @@ export const HomePage: React.FC<HomePageProps> = ({
   const { data: tags = [] } = useTags();
   const [heroIndex, setHeroIndex] = useState(0);
   const [isHovered, setIsHovered] = useState(false);
+  const [isDraggingHero, setIsDraggingHero] = useState(false);
+  const [heroDragOffsetPx, setHeroDragOffsetPx] = useState(0);
+  const heroSwipeRef = useRef<{
+    active: boolean;
+    source: 'pointer' | 'touch' | null;
+    startX: number;
+    startY: number;
+    pointerId: number | null;
+    lockedAxis: 'x' | 'y' | null;
+  }>({
+    active: false,
+    source: null,
+    startX: 0,
+    startY: 0,
+    pointerId: null,
+    lockedAxis: null,
+  });
+  const suppressHeroClickRef = useRef(false);
   const [isGreetingHidden, setIsGreetingHidden] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -136,6 +178,23 @@ export const HomePage: React.FC<HomePageProps> = ({
   const userName = user?.username || (user?.isGuest ? 'Khách Nghe Thử' : 'Độc Giả');
   const userRole = user?.role || 'GUEST';
 
+  const audiosById = useMemo(() => {
+    const map = new Map<string, AudioItem>();
+    audios.forEach((a) => map.set(String(a.id), a));
+    return map;
+  }, [audios]);
+
+  const historyByAudioId = useMemo(() => {
+    const map = new Map<string, (typeof history)[number]>();
+    history.forEach((item) => {
+      const key = String(item.audioId);
+      if (!map.has(key)) {
+        map.set(key, item);
+      }
+    });
+    return map;
+  }, [history]);
+
   // Top 3 phổ biến nhất: sắp xếp hoàn toàn theo lượt xem (viewCount giảm dần) trên toàn catalog
   const top3Audios = useMemo(() => {
     const src = catalogAudios.length > 0 ? catalogAudios : audios;
@@ -156,13 +215,132 @@ export const HomePage: React.FC<HomePageProps> = ({
   }, [top3Audios.length, heroIndex]);
 
   useEffect(() => {
-    if (top3Audios.length <= 1 || isHovered) return;
+    if (top3Audios.length <= 1 || isHovered || isDraggingHero) return;
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       setHeroIndex((prev) => (prev + 1) % top3Audios.length);
     }, 5000);
     return () => clearInterval(interval);
-  }, [top3Audios.length, isHovered]);
+  }, [top3Audios.length, isHovered, isDraggingHero]);
+
+  const resetHeroSwipe = () => {
+    heroSwipeRef.current = {
+      active: false,
+      source: null,
+      startX: 0,
+      startY: 0,
+      pointerId: null,
+      lockedAxis: null,
+    };
+    setIsDraggingHero(false);
+    setHeroDragOffsetPx(0);
+  };
+
+  const finishHeroSwipe = (deltaX: number) => {
+    const didSwipe = heroSwipeRef.current.lockedAxis === 'x' && Math.abs(deltaX) >= HERO_SWIPE_THRESHOLD_PX;
+    if (didSwipe && top3Audios.length > 1) {
+      suppressHeroClickRef.current = true;
+      if (deltaX < 0) {
+        setHeroIndex((prev) => (prev + 1) % top3Audios.length);
+      } else {
+        setHeroIndex((prev) => (prev - 1 + top3Audios.length) % top3Audios.length);
+      }
+      setTimeout(() => {
+        suppressHeroClickRef.current = false;
+      }, 250);
+    }
+    resetHeroSwipe();
+  };
+
+  const handleHeroPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (top3Audios.length <= 1) return;
+    if (e.pointerType === 'mouse' && typeof e.button === 'number' && e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+    const pid = typeof e.pointerId === 'number' ? e.pointerId : 1;
+    heroSwipeRef.current = {
+      active: true,
+      source: 'pointer',
+      startX: e.clientX,
+      startY: e.clientY,
+      pointerId: pid,
+      lockedAxis: null,
+    };
+    suppressHeroClickRef.current = false;
+  };
+
+  const handleHeroPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = heroSwipeRef.current;
+    const pid = typeof e.pointerId === 'number' ? e.pointerId : 1;
+    if (!state.active || state.source !== 'pointer' || state.pointerId !== pid) return;
+    const dx = e.clientX - state.startX;
+    const dy = e.clientY - state.startY;
+    if (!state.lockedAxis) {
+      if (Math.abs(dx) < HERO_DRAG_ACTIVATE_PX && Math.abs(dy) < HERO_DRAG_ACTIVATE_PX) return;
+      state.lockedAxis = Math.abs(dx) > Math.abs(dy) * 1.1 ? 'x' : 'y';
+      if (state.lockedAxis === 'y') {
+        resetHeroSwipe();
+        return;
+      }
+      setIsDraggingHero(true);
+      suppressHeroClickRef.current = true;
+    }
+    if (state.lockedAxis === 'x') {
+      setHeroDragOffsetPx(Math.max(-160, Math.min(160, dx)));
+    }
+  };
+
+  const handleHeroPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const state = heroSwipeRef.current;
+    const pid = typeof e.pointerId === 'number' ? e.pointerId : 1;
+    if (!state.active || state.source !== 'pointer' || state.pointerId !== pid) return;
+    finishHeroSwipe(e.clientX - state.startX);
+  };
+
+  const handleHeroTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (top3Audios.length <= 1 || e.touches.length !== 1) return;
+    if (heroSwipeRef.current.active && heroSwipeRef.current.source === 'pointer') return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button')) return;
+    const touch = e.touches[0];
+    heroSwipeRef.current = {
+      active: true,
+      source: 'touch',
+      startX: touch.clientX,
+      startY: touch.clientY,
+      pointerId: null,
+      lockedAxis: null,
+    };
+    suppressHeroClickRef.current = false;
+  };
+
+  const handleHeroTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = heroSwipeRef.current;
+    if (!state.active || state.source !== 'touch' || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - state.startX;
+    const dy = touch.clientY - state.startY;
+    if (!state.lockedAxis) {
+      if (Math.abs(dx) < HERO_DRAG_ACTIVATE_PX && Math.abs(dy) < HERO_DRAG_ACTIVATE_PX) return;
+      state.lockedAxis = Math.abs(dx) > Math.abs(dy) * 1.1 ? 'x' : 'y';
+      if (state.lockedAxis === 'y') {
+        resetHeroSwipe();
+        return;
+      }
+      setIsDraggingHero(true);
+      suppressHeroClickRef.current = true;
+    }
+    if (state.lockedAxis === 'x') {
+      setHeroDragOffsetPx(Math.max(-160, Math.min(160, dx)));
+    }
+  };
+
+  const handleHeroTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = heroSwipeRef.current;
+    if (!state.active || state.source !== 'touch') return;
+    const touch = e.changedTouches[0];
+    finishHeroSwipe((touch?.clientX ?? state.startX) - state.startX);
+  };
 
   const displayAudios = useMemo(() => {
     let list = [...audios];
@@ -266,7 +444,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   const selectedCategoryName = categories.find((c) => c.id === selectedCategory)?.name;
 
   return (
-    <div className="w-full max-w-6xl mx-auto px-4 md:px-6 flex flex-col gap-6 pb-36 md:pb-28 pt-2 fade-in-comic">
+    <div className="w-full max-w-6xl mx-auto px-4 md:px-6 flex flex-col gap-6 pb-36 md:pb-28 pt-2 fade-in-comic overflow-x-clip">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <h1 className="font-comic font-black text-base sm:text-xl text-[var(--ink-primary)] tracking-tight leading-snug">
           WaveLink — Nghe Audio, Sách Nói &amp; Podcast YouTube Tắt Màn Hình
@@ -318,19 +496,33 @@ export const HomePage: React.FC<HomePageProps> = ({
       <div className="w-full">
         {top3Audios.length > 0 ? (
           <section
-            className="flex flex-col gap-2.5"
+            role="region"
+            aria-roledescription="carousel"
+            aria-label="Top audio phổ biến nhất"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (top3Audios.length <= 1) return;
+              if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                setHeroIndex((prev) => (prev - 1 + top3Audios.length) % top3Audios.length);
+              } else if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                setHeroIndex((prev) => (prev + 1) % top3Audios.length);
+              }
+            }}
+            className="flex flex-col gap-2.5 focus-visible:outline-2 focus-visible:outline-[#3A86FF] focus-visible:outline-offset-2 rounded-2xl"
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <Flame className="w-4 h-4 text-[#E63946]" strokeWidth={2.5} />
-                <h2 className="font-comic font-extrabold text-sm uppercase text-[var(--ink-primary)] tracking-tight">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Flame className="w-4 h-4 text-[#E63946] shrink-0" strokeWidth={2.5} />
+                <h2 className="font-comic font-extrabold text-sm uppercase text-[var(--ink-primary)] tracking-tight truncate">
                   Top {top3Audios.length} Phổ Biến Nhất
                 </h2>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0">
                 {top3Audios.length > 1 && (
                   <button
                     type="button"
@@ -343,19 +535,20 @@ export const HomePage: React.FC<HomePageProps> = ({
                     <ChevronLeft className="w-4 h-4" strokeWidth={2.5} />
                   </button>
                 )}
-                {top3Audios.map((_, idx) => (
+                {top3Audios.map((slideAudio, idx) => (
                   <button
-                    key={idx}
+                    key={slideAudio.id || idx}
                     type="button"
                     onClick={() => setHeroIndex(idx)}
                     className="min-w-[28px] min-h-[28px] flex items-center justify-center cursor-pointer"
                     aria-label={`Chuyển tới truyện số ${idx + 1}`}
+                    aria-current={heroIndex === idx ? 'true' : undefined}
                   >
                     <span
-                      className={`block h-2.5 w-4 rounded-full border-2 border-[#111113] transition-transform duration-200 ${
+                      className={`block h-2.5 rounded-full border-2 border-[#111113] transition-all duration-200 ${
                         heroIndex === idx
-                          ? 'scale-x-125 bg-[#FFE600]'
-                          : 'scale-x-75 bg-[var(--surface-muted)] opacity-75 hover:opacity-100'
+                          ? 'w-7 bg-[#FFE600] ring-2 ring-[#111113]/20'
+                          : 'w-2.5 bg-[var(--surface-muted)] opacity-75 hover:opacity-100'
                       }`}
                     />
                   </button>
@@ -373,49 +566,91 @@ export const HomePage: React.FC<HomePageProps> = ({
               </div>
             </div>
 
-            <div className="card-comic p-0 overflow-hidden relative">
-              <div
-                className="flex transition-transform duration-700 ease-in-out"
-                style={{ transform: `translateX(-${heroIndex * 100}%)` }}
-              >
-                {top3Audios.map((audio, idx) => {
-                  const isThisPlaying = Boolean(
-                    isPlaying && playingAudio && String(playingAudio.id) === String(audio.id)
-                  );
-                  const currentStoreEp = usePlayerStore.getState().currentEpisode;
-                  const activeEp =
-                    isThisPlaying && currentStoreEp
-                      ? currentStoreEp
-                      : audio.episodes?.find(
-                          (e) =>
-                            (audio.currentEpisodeId && e.id === audio.currentEpisodeId) ||
-                            (audio.currentEpisodeNumber && e.episodeNumber === audio.currentEpisodeNumber)
-                        ) ||
-                        audio.episodes?.[0] || {
-                          id: 1,
-                          episodeNumber: 1,
-                          title: 'Tập 1',
-                          startSeconds: 0,
-                          endSeconds: 14400,
-                          duration: 14400,
-                        };
+            <span className="visually-hidden" aria-live="polite">
+              {top3Audios[heroIndex]
+                ? `Slide ${heroIndex + 1} trên ${top3Audios.length}: ${top3Audios[heroIndex].title}`
+                : ''}
+            </span>
 
-                  const episodeDuration =
-                    activeEp.duration || activeEp.endSeconds - activeEp.startSeconds || 14400;
-                  const currentPosition = isThisPlaying
-                    ? usePlayerStore.getState().currentTime
-                    : audio.lastPositionSeconds || 0;
-                  const progressPercent =
-                    audio.progressPercent ||
-                    Math.min(100, Math.round((currentPosition / episodeDuration) * 100)) ||
-                    0;
+            <div
+              data-testid="hero-carousel-viewport"
+              onPointerDown={handleHeroPointerDown}
+              onPointerMove={handleHeroPointerMove}
+              onPointerUp={handleHeroPointerUp}
+              onPointerCancel={resetHeroSwipe}
+              onPointerLeave={() => {
+                if (heroSwipeRef.current.active && heroSwipeRef.current.source === 'pointer') {
+                  finishHeroSwipe(heroDragOffsetPx);
+                }
+              }}
+              onTouchStart={handleHeroTouchStart}
+              onTouchMove={handleHeroTouchMove}
+              onTouchEnd={handleHeroTouchEnd}
+              onTouchCancel={resetHeroSwipe}
+              onClickCapture={(e) => {
+                if (suppressHeroClickRef.current) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  suppressHeroClickRef.current = false;
+                }
+              }}
+              style={{ touchAction: 'pan-y', overscrollBehaviorX: 'contain' }}
+              className="card-comic p-0 overflow-hidden relative select-none"
+            >
+              <div
+                data-testid="hero-carousel-track"
+                className={`flex ${
+                  isDraggingHero ? 'transition-none' : 'transition-transform duration-500 ease-out'
+                }`}
+                style={{
+                  transform:
+                    heroDragOffsetPx !== 0
+                      ? `translateX(calc(-${heroIndex * 100}% + ${heroDragOffsetPx}px))`
+                      : `translateX(-${heroIndex * 100}%)`,
+                }}
+              >
+                {top3Audios.map((rawAudio, idx) => {
+                  const fullAudio = audiosById.get(String(rawAudio.id)) || null;
+                  const historyItem = historyByAudioId.get(String(rawAudio.id)) || null;
+                  const localSnapshot = readLocalProgressSnapshot(rawAudio.id);
+
+                  const ctx = resolveAudioPlaybackContext({
+                    audio: rawAudio,
+                    fullAudio,
+                    historyItem,
+                    localSnapshot,
+                    livePlayer: {
+                      currentAudio: playingAudio,
+                      currentEpisode: playingEpisode,
+                      currentTime: playerCurrentTime,
+                      duration: playerDuration,
+                      isPlaying,
+                      isBuffering,
+                      playbackError,
+                      playbackStatus,
+                    },
+                  });
+
+                  const audio = ctx.audio;
+                  const activeEp = ctx.episode;
+                  const episodeDuration = ctx.durationSeconds;
+                  const currentPosition = ctx.positionSeconds;
+                  const progressPercent = ctx.progressPercent;
+                  const isThisLoaded = ctx.isCurrentTrack;
+                  const isThisPlaying = isThisLoaded && ctx.isPlaying;
+                  const isThisBuffering = isThisLoaded && ctx.isBuffering;
+                  const isThisError = isThisLoaded && ctx.hasError;
 
                   const formattedPos = formatTime(currentPosition);
                   const formattedEpDuration = formatTime(episodeDuration);
 
                   const handlePlay = (e: React.MouseEvent) => {
                     e.stopPropagation();
-                    if (playingAudio && String(playingAudio.id) === String(audio.id)) {
+                    if (isThisLoaded) {
+                      if (isThisError) {
+                        retryPlayback();
+                        return;
+                      }
                       togglePlay();
                     } else {
                       const isVipOrAdmin =
@@ -433,14 +668,21 @@ export const HomePage: React.FC<HomePageProps> = ({
                         navigate('/membership');
                         return;
                       }
+                      // Prime HTML5 audio element synchronously inside user click gesture
+                      htmlAudioEngine.primeUserGesture();
                       play(audio, activeEp, currentPosition);
                     }
                   };
 
                   return (
-                    <div key={audio.id} className="w-full shrink-0 p-3.5 sm:p-4 flex flex-col gap-3">
+                    <div
+                      key={audio.id}
+                      data-testid={`hero-slide-${idx}`}
+                      className="w-full shrink-0 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0"
+                    >
                       <Link
                         to={buildPlayerPath(audio)}
+                        draggable={false}
                         className="relative block w-full aspect-[16/9] sm:aspect-[21/9] rounded-xl border-2 border-[var(--border-ink)] overflow-hidden bg-[#111113] shadow-comic-sm cursor-pointer group"
                         aria-label={`Nghe ${audio.title}`}
                       >
@@ -449,6 +691,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                           alt={audio.title}
                           width={1280}
                           height={720}
+                          draggable={false}
                           loading={idx === 0 ? 'eager' : 'lazy'}
                           decoding={idx === 0 ? 'sync' : 'async'}
                           onError={(e) => handleImageFallback(e, audio.thumbnailUrl)}
@@ -485,7 +728,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                           <span className="badge-comic badge-comic-blue text-[9px] py-0.5 px-2 font-bold">
                             {audio.categoryName || 'Chung'}
                           </span>
-                          <span className="badge-comic badge-comic-white text-[9px] py-0.5 px-2 font-black">
+                          <span
+                            data-testid={`hero-episode-badge-${audio.id}`}
+                            className="badge-comic badge-comic-white text-[9px] py-0.5 px-2 font-black"
+                          >
                             TẬP {String(activeEp?.episodeNumber || 1).padStart(2, '0')}
                           </span>
                         </div>
@@ -494,6 +740,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <div className="flex flex-col gap-1.5 min-w-0">
                         <Link
                           to={buildPlayerPath(audio)}
+                          draggable={false}
                           className="group"
                         >
                           <h3 className="font-extrabold text-sm sm:text-base text-[var(--ink-primary)] line-clamp-2 group-hover:text-[#3A86FF] transition-colors leading-snug">
@@ -506,20 +753,20 @@ export const HomePage: React.FC<HomePageProps> = ({
                             Tác giả: {audio.author || 'Đang cập nhật'}
                           </span>
                           <div className="flex items-center gap-2 font-mono font-bold shrink-0">
-                            <span>{progressPercent > 0 ? formattedPos : 'Khởi đầu'}</span>
-                            {progressPercent > 0 && (
+                            <span>{progressPercent > 0 || currentPosition > 0 ? formattedPos : 'Khởi đầu'}</span>
+                            {(progressPercent > 0 || currentPosition > 0) && (
                               <span className="badge-comic badge-comic-yellow text-[9px] py-0 px-1.5 font-mono">
                                 TẬP {String(activeEp.episodeNumber || 1).padStart(2, '0')}: {progressPercent}%
                               </span>
                             )}
                             <span className="text-[var(--ink-primary)] font-extrabold">
-                              {progressPercent > 0 ? formattedEpDuration : audio.formattedDuration || '04:00:00'}
+                              {progressPercent > 0 || currentPosition > 0 ? formattedEpDuration : audio.formattedDuration || '04:00:00'}
                             </span>
                           </div>
                         </div>
                       </div>
 
-                      {progressPercent > 0 && (
+                      {(progressPercent > 0 || currentPosition > 0) && (
                         <div className="w-full bg-[var(--surface-muted)] h-2.5 rounded-full border-2 border-[var(--border-ink)] overflow-hidden relative">
                           <div
                             className="h-full bg-[#FFE600] transition-all duration-300"
@@ -531,6 +778,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                       <div className="flex items-center justify-between gap-2 pt-2 border-t-2 border-[var(--border-ink)]/30">
                         <Link
                           to={buildPlayerPath(audio)}
+                          draggable={false}
                           aria-label={`Danh sách tập - ${audio.title}`}
                           className="btn-comic text-xs h-9 px-3 whitespace-nowrap"
                         >
@@ -540,31 +788,39 @@ export const HomePage: React.FC<HomePageProps> = ({
                         <button
                           type="button"
                           onClick={handlePlay}
-                          aria-busy={Boolean(isThisPlaying && isBuffering)}
+                          aria-busy={Boolean(isThisBuffering)}
                           className={`btn-comic ${
-                            isThisPlaying ? 'btn-comic-yellow' : 'btn-comic-primary'
+                            isThisError
+                              ? 'btn-comic-red'
+                              : isThisPlaying
+                                ? 'btn-comic-yellow'
+                                : 'btn-comic-primary'
                           } text-xs h-9 px-4 font-black whitespace-nowrap`}
                         >
-                          {isThisPlaying && isBuffering ? (
+                          {isThisBuffering ? (
                             <PlaybackSpinner
                               size={16}
                               thickness={2.5}
                               color="#111113"
                               trackColor="rgba(17, 17, 19, 0.2)"
                             />
+                          ) : isThisError ? (
+                            <RefreshCw className="w-4 h-4 shrink-0" strokeWidth={2.5} />
                           ) : isThisPlaying ? (
                             <Pause className="w-4 h-4 fill-current shrink-0" strokeWidth={2.5} />
                           ) : (
                             <Play className="w-4 h-4 fill-current shrink-0" strokeWidth={2.5} />
                           )}
                           <span>
-                            {isThisPlaying && isBuffering
+                            {isThisBuffering
                               ? 'Đang tải...'
-                              : isThisPlaying
-                                ? 'Tạm Dừng'
-                                : progressPercent > 0
-                                  ? 'Cày Tiếp'
-                                  : 'Nghe Ngay'}
+                              : isThisError
+                                ? 'Thử lại'
+                                : isThisPlaying
+                                  ? 'Tạm Dừng'
+                                  : progressPercent > 0 || currentPosition > 0
+                                    ? 'Cày Tiếp'
+                                    : 'Nghe Ngay'}
                           </span>
                         </button>
                       </div>
@@ -1089,7 +1345,10 @@ export const HomePage: React.FC<HomePageProps> = ({
                   <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
 
                   <span className="absolute top-1.5 left-1.5 badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-black text-[#111113]">
-                    {item.currentEpisodeTitle || item.episodeTitle || 'Tập 1'}
+                    {formatEpisodeListTitle(
+                      item.currentEpisodeTitle || item.episodeTitle || 'Tập 1',
+                      item.currentEpisodeNumber
+                    )}
                   </span>
 
                   <span
@@ -1109,7 +1368,11 @@ export const HomePage: React.FC<HomePageProps> = ({
                     {item.title || 'Truyện Audio'}
                   </h3>
                   <span className="text-[11px] font-semibold text-[var(--ink-secondary)] truncate mt-0.5">
-                    {item.currentEpisodeTitle || item.episodeTitle || 'Tập 1'} · {item.formattedPosition || '00:00:00'}
+                    {formatEpisodeListTitle(
+                      item.currentEpisodeTitle || item.episodeTitle || 'Tập 1',
+                      item.currentEpisodeNumber
+                    )}{' '}
+                    · {item.formattedPosition || '00:00:00'}
                   </span>
                 </div>
               </Link>

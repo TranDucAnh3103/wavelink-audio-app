@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   UserX,
@@ -512,9 +512,9 @@ export const ProfilePage: React.FC = () => {
             <div className="flex flex-col gap-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {paginatedOtherAudios.map((audio) => (
-                  <div
+                  <article
                     key={audio.id}
-                    className="card-comic-sm p-2.5 bg-[var(--surface-elevated)] flex items-center justify-between gap-2.5 hover:bg-[var(--surface-muted)] transition-all"
+                    className="card-comic-sm card-stretched p-2.5 bg-[var(--surface-elevated)] flex items-center justify-between gap-2.5 hover:bg-[var(--surface-muted)] transition-all group"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <img
@@ -525,24 +525,26 @@ export const ProfilePage: React.FC = () => {
                         className="w-11 h-12 rounded-lg border border-[var(--border-ink)] object-cover shrink-0 bg-[#111113]"
                       />
                       <div className="flex flex-col min-w-0">
-                        <span className="font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight">
+                        <Link
+                          to={buildPlayerPath(audio)}
+                          className="card-link font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight group-hover:text-[#3A86FF] transition-colors"
+                        >
                           {audio.title}
-                        </span>
+                        </Link>
                         <span className="text-[10px] font-semibold text-[var(--ink-muted)] mt-0.5">
                           {audio.totalEpisodes || audio.episodes?.length || 1} Tập ·{' '}
                           {audio.formattedDuration || '24h 00m'}
                         </span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => navigate(buildPlayerPath(audio))}
+                    <span
+                      aria-hidden="true"
                       className="btn-comic btn-comic-primary text-[11px] py-1.5 px-3 shrink-0"
                     >
                       <Play className="w-3 h-3 fill-current" />
                       <span>Nghe</span>
-                    </button>
-                  </div>
+                    </span>
+                  </article>
                 ))}
               </div>
 
@@ -661,9 +663,9 @@ export const ProfilePage: React.FC = () => {
                 const pos = item.formattedPosition || '00:00:00';
 
                 return (
-                  <div
+                  <article
                     key={`${item.audioId}-${item.episodeId}`}
-                    className="card-comic-sm p-3 bg-[var(--surface-elevated)] flex flex-col gap-2 hover:bg-[var(--surface-muted)] transition-all"
+                    className="card-comic-sm card-stretched p-3 bg-[var(--surface-elevated)] flex flex-col gap-2 hover:bg-[var(--surface-muted)] transition-all group"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -678,9 +680,12 @@ export const ProfilePage: React.FC = () => {
                           }}
                         />
                         <div className="flex flex-col min-w-0">
-                          <span className="font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight">
+                          <Link
+                            to={buildPlayerPath({ id: item.audioId, title })}
+                            className="card-link font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight group-hover:text-[#3A86FF] transition-colors"
+                          >
                             {title}
-                          </span>
+                          </Link>
                           <span className="text-[11px] font-semibold text-[var(--ink-secondary)] truncate mt-0.5">
                             {epTitle} · Mốc: <strong>{pos}</strong>
                           </span>
@@ -696,14 +701,15 @@ export const ProfilePage: React.FC = () => {
                       </div>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={(e) => {
+                          e.stopPropagation();
                           handleResumeHistory(
                             item.audioId,
                             item.lastPositionSeconds || 0,
                             item.currentEpisodeId,
                             item.currentEpisodeNumber
-                          )
-                        }
+                          );
+                        }}
                         className="btn-comic btn-comic-primary text-[10px] py-1.5 px-3 shrink-0"
                       >
                         <Play className="w-3 h-3 fill-current" />
@@ -713,7 +719,7 @@ export const ProfilePage: React.FC = () => {
                     <div className="w-full bg-[var(--surface-muted)] h-1.5 rounded-full border border-[var(--border-ink)] overflow-hidden">
                       <div className="h-full bg-[#3A86FF]" style={{ width: `${progress}%` }} />
                     </div>
-                  </div>
+                  </article>
                 );
               })}
             </div>
@@ -1190,9 +1196,9 @@ export const ProfilePage: React.FC = () => {
                   const pos = item.formattedPosition || '00:00:00';
 
                   return (
-                    <div
+                    <article
                       key={`${item.audioId}-${item.episodeId}`}
-                      className="card-comic-sm p-3 bg-[var(--surface-elevated)] flex flex-col gap-2 hover:bg-[var(--surface-muted)] transition-colors"
+                      className="card-comic-sm card-stretched p-3 bg-[var(--surface-elevated)] flex flex-col gap-2 hover:bg-[var(--surface-muted)] transition-colors group"
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
@@ -1207,9 +1213,12 @@ export const ProfilePage: React.FC = () => {
                             }}
                           />
                           <div className="flex flex-col min-w-0">
-                            <span className="font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight">
+                            <Link
+                              to={buildPlayerPath({ id: item.audioId, title })}
+                              className="card-link font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight group-hover:text-[#3A86FF] transition-colors"
+                            >
                               {title}
-                            </span>
+                            </Link>
                             <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
                               <span className="text-[11px] font-semibold text-[var(--ink-secondary)] truncate">
                                 {epTitle} · Mốc: <strong>{pos}</strong>
@@ -1234,14 +1243,15 @@ export const ProfilePage: React.FC = () => {
                         </div>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={(e) => {
+                            e.stopPropagation();
                             handleResumeHistory(
                               item.audioId,
                               item.lastPositionSeconds || 0,
                               item.currentEpisodeId,
                               item.currentEpisodeNumber
-                            )
-                          }
+                            );
+                          }}
                           className="btn-comic btn-comic-primary text-[10px] py-1.5 px-3 shrink-0"
                         >
                           <Play className="w-3 h-3 fill-current" />
@@ -1251,7 +1261,7 @@ export const ProfilePage: React.FC = () => {
                       <div className="w-full bg-[var(--surface-muted)] h-1.5 rounded-full border border-[var(--border-ink)] overflow-hidden">
                         <div className="h-full bg-[#3A86FF]" style={{ width: `${progress}%` }} />
                       </div>
-                    </div>
+                    </article>
                   );
                 })}
 
@@ -1313,9 +1323,9 @@ export const ProfilePage: React.FC = () => {
             ) : (
               <>
                 {paginatedMyAudios.map((audio) => (
-                  <div
+                  <article
                     key={audio.id}
-                    className="card-comic-sm p-2.5 bg-[var(--surface-elevated)] flex items-center justify-between gap-2.5 hover:bg-[var(--surface-muted)] transition-colors"
+                    className="card-comic-sm card-stretched p-2.5 bg-[var(--surface-elevated)] flex items-center justify-between gap-2.5 hover:bg-[var(--surface-muted)] transition-colors group"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <img
@@ -1326,24 +1336,26 @@ export const ProfilePage: React.FC = () => {
                         className="w-11 h-14 rounded-lg border-2 border-[var(--border-ink)] object-cover shrink-0 bg-[#111113]"
                       />
                       <div className="flex flex-col min-w-0">
-                        <span className="font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight">
+                        <Link
+                          to={buildPlayerPath(audio)}
+                          className="card-link font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight group-hover:text-[#3A86FF] transition-colors"
+                        >
                           {audio.title}
-                        </span>
+                        </Link>
                         <span className="text-[10px] font-semibold text-[var(--ink-muted)] mt-0.5 font-mono">
                           {audio.totalEpisodes || audio.episodes?.length || 1} Tập ·{' '}
                           {audio.formattedDuration || '24h 00m'}
                         </span>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => navigate(buildPlayerPath(audio))}
+                    <span
+                      aria-hidden="true"
                       className="btn-comic text-[10px] py-1.5 px-3 shrink-0"
                     >
                       <Play className="w-3 h-3 fill-current" />
                       <span>Xem</span>
-                    </button>
-                  </div>
+                    </span>
+                  </article>
                 ))}
 
                 <Pagination

@@ -193,8 +193,10 @@ describe('Background Audio Persistence & Progress Durability', () => {
     expect(restored.currentAudio?.id).toBe(77);
     expect(restored.currentEpisode?.id).toBe(701);
     expect(restored.currentTime).toBe(1850);
-    // Active playing session restored within < 5 minutes resumes Direct Stream playback
-    expect(restored.isPlaying).toBe(true);
+    // Restores full listening context in paused state without unexpected autoplay
+    expect(restored.isPlaying).toBe(false);
+    expect(restored.isExplicitlyPaused).toBe(true);
+    expect(restored.playbackStatus).toBe('paused');
     expect(restored.activeEngine).toBe('stream');
     expect(loadSpy).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -202,7 +204,7 @@ describe('Background Audio Persistence & Progress Durability', () => {
         videoId: 'bgTestVid01',
         episodeId: 701,
         startSeconds: 1850,
-        autoplay: true,
+        autoplay: false,
       })
     );
   });

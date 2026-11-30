@@ -7,12 +7,6 @@ import { startBackgroundAudio, stopBackgroundAudio } from '@/lib/backgroundAudio
 export const YouTubeEngineHost: React.FC = () => {
   const setYtInstance = usePlayerStore((s) => s.setYtInstance);
   const handleEpisodeComplete = usePlayerStore((s) => s.handleEpisodeComplete);
-  const pause = usePlayerStore((s) => s.pause);
-  const resume = usePlayerStore((s) => s.resume);
-  const seekTo = usePlayerStore((s) => s.seekTo);
-  const skipSeconds = usePlayerStore((s) => s.skipSeconds);
-  const prevEpisode = usePlayerStore((s) => s.prevEpisode);
-  const nextEpisode = usePlayerStore((s) => s.nextEpisode);
   const playerRef = useRef<any>(null);
   const isInitializingRef = useRef<boolean>(false);
   const instanceIdRef = useRef<string>(`yt-host-${Date.now()}`);
@@ -23,27 +17,7 @@ export const YouTubeEngineHost: React.FC = () => {
   useEffect(() => {
     const instanceId = instanceIdRef.current;
 
-    // 1. Setup Media Session Handlers cho màn hình khóa (Lock screen) / Action Center của OS
-    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
-      const safeSetHandler = (action: MediaSessionAction, handler: MediaSessionActionHandler) => {
-        try {
-          navigator.mediaSession.setActionHandler(action, handler);
-        } catch {}
-      };
-      safeSetHandler('play', () => resume());
-      safeSetHandler('pause', () => pause());
-      safeSetHandler('seekbackward', () => skipSeconds(-15));
-      safeSetHandler('seekforward', () => skipSeconds(30));
-      safeSetHandler('previoustrack', () => prevEpisode());
-      safeSetHandler('nexttrack', () => nextEpisode());
-      safeSetHandler('seekto', (details) => {
-        if (details.seekTime !== undefined && details.seekTime !== null) {
-          seekTo(details.seekTime);
-        }
-      });
-    }
-
-    // 2. Load YouTube IFrame Script nếu chưa có
+    // 1. Load YouTube IFrame Script nếu chưa có (Media Session được điều phối tập trung trong playerStore)
     if (!document.getElementById('yt-iframe-script')) {
       const tag = document.createElement('script');
       tag.id = 'yt-iframe-script';
@@ -95,9 +69,11 @@ export const YouTubeEngineHost: React.FC = () => {
             const stateName = stateNames[state] || 'UNKNOWN';
 
             if (state === window.YT?.PlayerState?.PLAYING) {
+              backgroundResumeAttempts.current = 0;
               usePlayerStore.setState({
                 isPlaying: true,
                 isBuffering: false,
+                playbackStatus: 'playing',
                 isSeeking: false,
                 isRetrying: false,
                 retryAttempt: 0,
@@ -116,26 +92,34 @@ export const YouTubeEngineHost: React.FC = () => {
               }
             } else if (state === window.YT?.PlayerState?.PAUSED) {
               const currentStore = usePlayerStore.getState();
-              // Đồng bộ MediaSession sang 'paused' để Màn hình khóa (Lock Screen) và Action Center
-              // ngay lập tức hiển thị nút PLAY (▶), cho phép người dùng bấm tiếp tục nghe khi tắt màn hình
+              const loadedId = playerRef.current?.getVideoData?.()?.video_id;
+              if (
+                loadedId &&
+                currentStore.currentAudio?.youtubeVideoId &&
+                loadedId !== currentStore.currentAudio.youtubeVideoId
+              ) {
+                return;
+              }
               if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
                 navigator.mediaSession.playbackState = 'paused';
               }
 
-              // Nếu người dùng không chủ động bấm pause (mà do tab bị ẩn, thoát app, tắt màn hình)
+              // Nếu người dùng không chủ động bấm pause (ví dụ vừa chuyển bài hoặc OS gián đoạn ngắn)
               if (currentStore.isPlaying && !currentStore.isExplicitlyPaused) {
                 console.debug('[YouTubeEngineHost] Background interruption detected. Readying lockscreen resume...');
                 backgroundResumeAttempts.current += 1;
-                // Tối đa 3 lần retry có giới hạn với exponential backoff (500ms, 1000ms, 2000ms)
-                // để tránh vòng lặp vô hạn khiến Chrome Android kill process
                 if (backgroundResumeAttempts.current <= 3) {
                   const delay = Math.pow(2, backgroundResumeAttempts.current - 1) * 500;
                   if (backgroundResumeTimer.current) clearTimeout(backgroundResumeTimer.current);
+                  const scheduledVideoId = currentStore.currentAudio?.youtubeVideoId;
                   backgroundResumeTimer.current = setTimeout(() => {
+                    const latestStore = usePlayerStore.getState();
                     if (
                       playerRef.current &&
-                      usePlayerStore.getState().activeEngine === 'youtube' &&
-                      !usePlayerStore.getState().isExplicitlyPaused
+                      latestStore.activeEngine === 'youtube' &&
+                      latestStore.isPlaying &&
+                      !latestStore.isExplicitlyPaused &&
+                      latestStore.currentAudio?.youtubeVideoId === scheduledVideoId
                     ) {
                       try {
                         playerRef.current.playVideo();
@@ -143,19 +127,31 @@ export const YouTubeEngineHost: React.FC = () => {
                     }
                   }, delay);
                 }
-                // Reset counter sau 10 giây yên tĩnh
                 if (backgroundResetTimer.current) clearTimeout(backgroundResetTimer.current);
                 backgroundResetTimer.current = setTimeout(() => {
                   backgroundResumeAttempts.current = 0;
                 }, 10000);
               } else {
-                usePlayerStore.setState({ isPlaying: false, isBuffering: false });
+                usePlayerStore.setState({ isPlaying: false, isBuffering: false, playbackStatus: 'paused' });
+              }
+            } else if (state === 5) { // CUED (thường gặp trên mobile/PWA sau loadVideoById)
+              const currentStore = usePlayerStore.getState();
+              const loadedId = playerRef.current?.getVideoData?.()?.video_id;
+              if (
+                currentStore.isPlaying &&
+                !currentStore.isExplicitlyPaused &&
+                (!loadedId || loadedId === currentStore.currentAudio?.youtubeVideoId)
+              ) {
+                try {
+                  playerRef.current?.playVideo?.();
+                } catch {}
               }
             } else if (state === 3 || state === -1) { // BUFFERING / UNSTARTED
               const currentStore = usePlayerStore.getState();
               if (currentStore.isPlaying && !currentStore.isExplicitlyPaused) {
                 usePlayerStore.setState({
                   isBuffering: true,
+                  playbackStatus: 'buffering',
                   bufferingStartedAt: currentStore.bufferingStartedAt ?? Date.now(),
                 });
               }
@@ -186,7 +182,7 @@ export const YouTubeEngineHost: React.FC = () => {
               }
               // Chỉ kích hoạt khi đang phát tự nhiên và không do người dùng chủ động tắt, dừng hoặc tua/chuyển bài
               if (currentStore.isPlaying && !currentStore.isExplicitlyPaused && currentStore.currentAudio) {
-                usePlayerStore.setState({ isPlaying: false, isBuffering: false });
+                usePlayerStore.setState({ isPlaying: false, isBuffering: false, playbackStatus: 'ended' });
                 handleEpisodeComplete();
               }
             }
@@ -208,7 +204,12 @@ export const YouTubeEngineHost: React.FC = () => {
               msg = 'Không tìm thấy video hoặc video đã bị gỡ bỏ.';
             }
             toast.error(msg);
-            usePlayerStore.setState({ isPlaying: false, isBuffering: false, playbackError: msg });
+            usePlayerStore.setState({
+              isPlaying: false,
+              isBuffering: false,
+              playbackStatus: 'error',
+              playbackError: msg,
+            });
           },
         },
       });
@@ -365,7 +366,7 @@ export const YouTubeEngineHost: React.FC = () => {
       playerRef.current = null;
       isInitializingRef.current = false;
     };
-  }, [handleEpisodeComplete, nextEpisode, pause, prevEpisode, resume, seekTo, setYtInstance, skipSeconds]);
+  }, [handleEpisodeComplete, setYtInstance]);
 
   return (
     <div

@@ -8,6 +8,33 @@ import { toast } from '@/components/ui/Toast';
 import { stopBackgroundAudio } from '@/lib/backgroundAudioKeeper';
 import { stopBackgroundSleepTimer } from '@/lib/sleepTimerWorker';
 import { registerLiveRecoveryHandler } from '@/lib/axiosClient';
+import {
+  clearAllLocalProgressSnapshots,
+  clearLastPlaybackSession,
+  setProgressSnapshotOwner,
+} from '@/lib/progressSnapshot';
+
+function isolateAccountSession(prevUser: User | null, nextUserId: number | string | null): void {
+  const prevIsRealUser = Boolean(prevUser && !prevUser.isGuest && prevUser.id);
+  const nextIsRealUser = Boolean(nextUserId && Number(nextUserId) > 0);
+  const isAccountSwitch =
+    prevIsRealUser && (!nextIsRealUser || String(prevUser?.id) !== String(nextUserId));
+
+  if (isAccountSwitch) {
+    try {
+      usePlayerStore.getState().reset();
+      stopBackgroundAudio();
+      stopBackgroundSleepTimer();
+    } catch {}
+    clearAllLocalProgressSnapshots();
+    clearLastPlaybackSession();
+    queryClient.clear();
+  }
+
+  setProgressSnapshotOwner(nextIsRealUser ? nextUserId : null);
+  setCurrentPlayerUserId(nextIsRealUser ? nextUserId : null);
+  usePlayerStore.getState().syncUserPlaybackRate(nextIsRealUser ? nextUserId! : 'guest');
+}
 
 interface AuthState {
   user: User | null;
@@ -61,13 +88,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const { user: cachedUser, token } = readCachedAuth();
     if (cachedUser) {
       set({ user: cachedUser, token, isInitialized: true });
-      if (cachedUser.id) {
-        setCurrentPlayerUserId(cachedUser.id);
-        usePlayerStore.getState().syncUserPlaybackRate(cachedUser.id);
-      } else {
-        setCurrentPlayerUserId(null);
-        usePlayerStore.getState().syncUserPlaybackRate('guest');
-      }
+      isolateAccountSession(null, !cachedUser.isGuest && cachedUser.id ? cachedUser.id : null);
     }
   },
 
@@ -93,12 +114,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (storedToken && isLive) {
         const user = await api.auth.getMe();
         if (user) {
+          const prevUser = get().user;
           set({ user, token: storedToken, isInitialized: true });
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem('auth_user', JSON.stringify(user));
           }
-          setCurrentPlayerUserId(user.id);
-          usePlayerStore.getState().syncUserPlaybackRate(user.id);
+          isolateAccountSession(prevUser, user.id);
           return;
         }
         localStorage.removeItem('auth_token');
@@ -111,15 +132,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         try {
           const cachedUser = JSON.parse(cachedUserStr);
           if (cachedUser && cachedUser.id) {
+            const prevUser = get().user;
             set({ user: cachedUser, token: storedToken, isInitialized: true });
-            setCurrentPlayerUserId(cachedUser.id);
-            usePlayerStore.getState().syncUserPlaybackRate(cachedUser.id);
+            isolateAccountSession(prevUser, cachedUser.id);
             return;
           }
         } catch {}
       }
 
       // Khách vãng lai: Chưa đăng nhập, không lưu tài khoản vào DB để tránh phình to dữ liệu
+      const prevUser = get().user;
       const guestUser: User = {
         id: 0,
         username: 'Khách Nghe Thử',
@@ -130,9 +152,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         localStorage.removeItem('auth_token');
         localStorage.setItem('auth_user', JSON.stringify(guestUser));
       }
-      setCurrentPlayerUserId(null);
       set({ user: guestUser, token: null, isInitialized: true });
-      usePlayerStore.getState().syncUserPlaybackRate('guest');
+      isolateAccountSession(prevUser, null);
     } catch (err) {
       console.warn('Auth init error:', err);
     } finally {
@@ -143,13 +164,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   login: async (payload: LoginPayload) => {
     set({ isLoading: true });
     try {
+      const prevUser = get().user;
       const res = await api.auth.login(payload);
       set({ user: res.user, token: res.token });
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('auth_user', JSON.stringify(res.user));
       }
-      setCurrentPlayerUserId(res.user.id);
-      usePlayerStore.getState().syncUserPlaybackRate(res.user.id);
+      isolateAccountSession(prevUser, res.user.id);
 
       // Tự động chuyển tiến trình và lịch sử thao tác của khách trong sessionStorage sang tài khoản user trong DB
       const { progressCount, historyCount } = await guestSessionService.migrateGuestSessionToUser();
@@ -165,12 +186,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   register: async (payload: RegisterPayload) => {
     set({ isLoading: true });
     try {
+      const prevUser = get().user;
       const res = await api.auth.register(payload);
       set({ user: res.user, token: res.token });
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('auth_user', JSON.stringify(res.user));
       }
-      usePlayerStore.getState().syncUserPlaybackRate(res.user.id);
+      isolateAccountSession(prevUser, res.user.id);
 
       // Tự động chuyển tiến trình và lịch sử thao tác của khách trong sessionStorage sang tài khoản mới trong DB
       const { progressCount, historyCount } = await guestSessionService.migrateGuestSessionToUser();
@@ -186,14 +208,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   loginWithGoogle: async (payload: GoogleLoginPayload) => {
     set({ isLoading: true });
     try {
+      const prevUser = get().user;
       if (get().isLive) {
         const res = await api.auth.googleLogin(payload);
         set({ user: res.user, token: res.token });
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem('auth_user', JSON.stringify(res.user));
         }
-        setCurrentPlayerUserId(res.user.id);
-        usePlayerStore.getState().syncUserPlaybackRate(res.user.id);
+        isolateAccountSession(prevUser, res.user.id);
         const { progressCount, historyCount } = await guestSessionService.migrateGuestSessionToUser();
         if (progressCount > 0 || historyCount > 0) {
           toast.success(`Đã tự động lưu ${progressCount} tiến trình và lịch sử nghe của bạn vào tài khoản!`);
@@ -215,8 +237,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         localStorage.setItem('auth_token', mockToken);
         localStorage.setItem('auth_user', JSON.stringify(googleUser));
         set({ user: googleUser, token: mockToken });
-        setCurrentPlayerUserId(googleUser.id);
-        usePlayerStore.getState().syncUserPlaybackRate(googleUser.id);
+        isolateAccountSession(prevUser, googleUser.id);
         const { progressCount, historyCount } = await guestSessionService.migrateGuestSessionToUser();
         if (progressCount > 0 || historyCount > 0) {
           toast.success(`Đã tự động lưu ${progressCount} tiến trình và lịch sử nghe của bạn vào tài khoản!`);
@@ -231,12 +252,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   guestLogin: async () => {
     set({ isLoading: true });
     try {
+      const prevUser = get().user;
       localStorage.removeItem('auth_token');
       localStorage.removeItem('auth_user');
-      setCurrentPlayerUserId(null);
       const guestUser: User = { id: 0, username: 'Khách Nghe Thử', role: 'GUEST', isGuest: true };
       set({ user: guestUser, token: null });
-      usePlayerStore.getState().syncUserPlaybackRate('guest');
+      isolateAccountSession(prevUser, null);
       queryClient.invalidateQueries();
     } finally {
       set({ isLoading: false });
@@ -248,6 +269,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     try {
       usePlayerStore.getState().reset();
       setCurrentPlayerUserId(null);
+      setProgressSnapshotOwner(null);
     } catch (e) {
       console.warn('Error resetting player store on logout:', e);
     }

@@ -27,7 +27,11 @@ export function startBackgroundSleepTimer(endTimestamp: number, onExpire: () => 
       `;
       const blob = new Blob([code], { type: 'application/javascript' });
       const workerUrl = URL.createObjectURL(blob);
-      workerInstance = new Worker(workerUrl);
+      try {
+        workerInstance = new Worker(workerUrl);
+      } finally {
+        URL.revokeObjectURL(workerUrl);
+      }
 
       workerInstance.onmessage = (event) => {
         if (event.data === 'EXPIRED') {

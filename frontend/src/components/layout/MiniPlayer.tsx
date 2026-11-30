@@ -28,6 +28,8 @@ export const MiniPlayer: React.FC = React.memo(() => {
     isPlaying,
     isBuffering,
     isRetrying,
+    playbackError,
+    playbackStatus,
     currentTime,
     duration,
     playbackRate,
@@ -44,6 +46,8 @@ export const MiniPlayer: React.FC = React.memo(() => {
       isPlaying: s.isPlaying,
       isBuffering: s.isBuffering,
       isRetrying: s.isRetrying,
+      playbackError: s.playbackError,
+      playbackStatus: s.playbackStatus,
       currentTime: s.currentTime,
       duration: s.duration,
       playbackRate: s.playbackRate,
@@ -286,7 +290,20 @@ export const MiniPlayer: React.FC = React.memo(() => {
               >
                 Tập {currentEpisode?.episodeNumber || 1} - {percent}%
               </span>
-              {isPlaying && isBuffering ? (
+              {!isBuffering && (playbackStatus === 'error' || Boolean(playbackError)) ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    retryPlayback();
+                  }}
+                  className="text-[10px] font-black text-[#E63946] uppercase tracking-wider flex items-center gap-1 cursor-pointer"
+                  title="Lỗi tải âm thanh - Chạm để thử lại"
+                >
+                  <RefreshCw className="w-2.5 h-2.5 shrink-0" strokeWidth={2.5} />
+                  <span className="hidden sm:inline">Lỗi · Thử lại</span>
+                </button>
+              ) : isPlaying && isBuffering ? (
                 <button
                   type="button"
                   onClick={(e) => {
@@ -361,6 +378,10 @@ export const MiniPlayer: React.FC = React.memo(() => {
             type="button"
             onClick={(e) => {
               e.stopPropagation();
+              if (!isBuffering && (playbackStatus === 'error' || Boolean(playbackError))) {
+                retryPlayback();
+                return;
+              }
               if (isPlaying && isBuffering && isRetrying) {
                 retryPlayback();
                 return;
@@ -369,10 +390,30 @@ export const MiniPlayer: React.FC = React.memo(() => {
             }}
             aria-busy={Boolean(isPlaying && isBuffering)}
             className={`w-9 h-9 rounded-lg border-2 border-[#111113] ${
-              isPlaying ? 'bg-[#FFE600] text-[#111113]' : 'bg-[#3A86FF] text-white'
+              !isBuffering && (playbackStatus === 'error' || Boolean(playbackError))
+                ? 'bg-[#E63946] text-white'
+                : isPlaying
+                  ? 'bg-[#FFE600] text-[#111113]'
+                  : 'bg-[#3A86FF] text-white'
             } flex items-center justify-center shadow-comic-sm hover:scale-105 active:translate-y-0.5 transition-all cursor-pointer`}
-            title={isPlaying && isBuffering ? 'Đang tải âm thanh' : isPlaying ? 'Tạm dừng' : 'Phát tiếp'}
-            aria-label={isPlaying && isBuffering ? 'Đang tải âm thanh' : isPlaying ? 'Tạm dừng' : 'Phát tiếp'}
+            title={
+              !isBuffering && (playbackStatus === 'error' || Boolean(playbackError))
+                ? 'Thử lại'
+                : isPlaying && isBuffering
+                  ? 'Đang tải âm thanh'
+                  : isPlaying
+                    ? 'Tạm dừng'
+                    : 'Phát tiếp'
+            }
+            aria-label={
+              !isBuffering && (playbackStatus === 'error' || Boolean(playbackError))
+                ? 'Thử lại'
+                : isPlaying && isBuffering
+                  ? 'Đang tải âm thanh'
+                  : isPlaying
+                    ? 'Tạm dừng'
+                    : 'Phát tiếp'
+            }
           >
             {isPlaying && isBuffering ? (
               <PlaybackSpinner
@@ -382,6 +423,8 @@ export const MiniPlayer: React.FC = React.memo(() => {
                 trackColor="rgba(17, 17, 19, 0.2)"
                 label="Đang tải âm thanh"
               />
+            ) : !isBuffering && (playbackStatus === 'error' || Boolean(playbackError)) ? (
+              <RefreshCw className="w-4 h-4" strokeWidth={2.5} />
             ) : isPlaying ? (
               <Pause className="w-4 h-4 fill-current" strokeWidth={2.5} />
             ) : (

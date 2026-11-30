@@ -3,9 +3,40 @@ import { formatTime } from '@/lib/utils';
 
 export const LOCAL_PROGRESS_PREFIX = 'wavelink_progress_';
 export const LAST_PLAYBACK_SESSION_KEY = 'wavelink_last_playback_session';
-export const SESSION_RETENTION_MS = 5 * 60 * 1000;
+export const SESSION_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const STREAM_URL_CACHE_TTL_MS = 5 * 60 * 1000;
 export const STREAM_URL_CACHE_PREFIX = 'wavelink_stream_url_';
-const MAX_SNAPSHOT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const MAX_SNAPSHOT_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+let activeSnapshotOwnerOverride: string | null = null;
+
+export function formatSnapshotOwnerKey(userId?: string | number | null): string {
+  if (userId === undefined || userId === null || userId === '' || userId === 0 || userId === '0' || userId === 'guest') {
+    return 'guest';
+  }
+  const s = String(userId);
+  return s.startsWith('user:') ? s : `user:${s}`;
+}
+
+export function setProgressSnapshotOwner(userId?: string | number | null): void {
+  activeSnapshotOwnerOverride = userId === undefined ? null : formatSnapshotOwnerKey(userId);
+}
+
+export function getActiveSnapshotOwnerKey(): string {
+  if (activeSnapshotOwnerOverride) return activeSnapshotOwnerOverride;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const rawUser = localStorage.getItem('auth_user');
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser) as { id?: number | string; isGuest?: boolean };
+        if (parsed && !parsed.isGuest && parsed.id && Number(parsed.id) > 0) {
+          return formatSnapshotOwnerKey(parsed.id);
+        }
+      }
+    } catch {}
+  }
+  return 'guest';
+}
 
 export interface CachedStreamUrlEntry {
   videoId: string;
@@ -22,6 +53,8 @@ export interface LocalProgressSnapshot {
   duration: number;
   progressPercent?: number;
   updatedAt: number;
+  lastListenedAt?: string;
+  userId?: string;
   serverSyncedAt?: number;
 }
 
@@ -30,7 +63,10 @@ export interface LastPlaybackSession {
   episode: Episode;
   positionSeconds: number;
   duration: number;
+  progressPercent?: number;
   updatedAt: number;
+  lastListenedAt?: string;
+  userId?: string;
   wasPlaying?: boolean;
   playbackRate?: number;
 }
@@ -41,8 +77,11 @@ export function saveLocalProgressSnapshot(
 ): void {
   if (typeof localStorage === 'undefined' || !snapshot.audioId || !snapshot.episodeId) return;
   try {
+    const ownerKey = snapshot.userId
+      ? formatSnapshotOwnerKey(snapshot.userId)
+      : getActiveSnapshotOwnerKey();
     const roundedPos = Math.max(0, Math.round(snapshot.positionSeconds));
-    const existing = readLocalProgressSnapshot(snapshot.audioId);
+    const existing = readLocalProgressSnapshot(snapshot.audioId, ownerKey);
     if (
       roundedPos <= 0 &&
       !options?.allowResetToZero &&
@@ -61,11 +100,19 @@ export function saveLocalProgressSnapshot(
         ? existing.serverSyncedAt
         : undefined);
 
+    const safeDuration = Math.max(1, snapshot.duration || 14400);
+    const computedPercent =
+      snapshot.progressPercent ??
+      Math.min(100, Math.max(0, Math.round((roundedPos / safeDuration) * 100)));
+
     localStorage.setItem(
       `${LOCAL_PROGRESS_PREFIX}${snapshot.audioId}`,
       JSON.stringify({
         ...snapshot,
+        userId: ownerKey,
         positionSeconds: roundedPos,
+        progressPercent: computedPercent,
+        lastListenedAt: snapshot.lastListenedAt || new Date(snapshot.updatedAt || Date.now()).toISOString(),
         serverSyncedAt: preservedSync,
       })
     );
@@ -96,13 +143,23 @@ export function markLocalProgressServerSynced(
   } catch {}
 }
 
-export function readLocalProgressSnapshot(audioId: number | string): LocalProgressSnapshot | null {
+export function readLocalProgressSnapshot(
+  audioId: number | string,
+  expectedOwnerKey?: string
+): LocalProgressSnapshot | null {
   if (typeof localStorage === 'undefined' || !audioId) return null;
   try {
     const raw = localStorage.getItem(`${LOCAL_PROGRESS_PREFIX}${audioId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LocalProgressSnapshot;
     if (!parsed || typeof parsed.positionSeconds !== 'number' || !parsed.episodeId) return null;
+    const activeOwner = expectedOwnerKey || getActiveSnapshotOwnerKey();
+    if (parsed.userId && parsed.userId !== activeOwner) {
+      return null;
+    }
+    if (!parsed.userId && activeOwner !== 'guest') {
+      return null;
+    }
     if (parsed.updatedAt && Date.now() - parsed.updatedAt > MAX_SNAPSHOT_AGE_MS) {
       localStorage.removeItem(`${LOCAL_PROGRESS_PREFIX}${audioId}`);
       return null;
@@ -111,6 +168,20 @@ export function readLocalProgressSnapshot(audioId: number | string): LocalProgre
   } catch {
     return null;
   }
+}
+
+export function clearAllLocalProgressSnapshots(): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(LOCAL_PROGRESS_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {}
 }
 
 export function reconcileAudioWithLocalSnapshot(audio: AudioItem): {
@@ -198,12 +269,16 @@ export function saveLastPlaybackSession(
   episode: Episode,
   positionSeconds: number,
   duration: number,
-  options?: { allowResetToZero?: boolean; wasPlaying?: boolean; playbackRate?: number }
+  options?: { allowResetToZero?: boolean; wasPlaying?: boolean; playbackRate?: number; userId?: string | number | null }
 ): void {
   if (typeof localStorage === 'undefined' || !audio || !episode) return;
   try {
+    const ownerKey =
+      options?.userId !== undefined
+        ? formatSnapshotOwnerKey(options.userId)
+        : getActiveSnapshotOwnerKey();
     let safePos = Math.max(0, Math.round(positionSeconds));
-    const existing = readLastPlaybackSession();
+    const existing = readLastPlaybackSession({ expectedOwnerKey: ownerKey });
     const sameTrack =
       existing &&
       String(existing.audio.id) === String(audio.id) &&
@@ -225,11 +300,16 @@ export function saveLastPlaybackSession(
           ? existing?.playbackRate
           : undefined;
 
+    const safeDuration = Math.max(1, Math.round(duration || episode.duration || 14400));
+    const progressPercent = Math.min(100, Math.max(0, Math.round((safePos / safeDuration) * 100)));
+    const now = Date.now();
+
     // Store compact audio metadata + episodes without oversized description blobs
     const compactAudio: AudioItem = {
       ...audio,
       description: undefined,
       lastPositionSeconds: safePos,
+      progressPercent,
       currentEpisodeId: episode.id,
       currentEpisodeNumber: episode.episodeNumber,
       currentEpisodeTitle: episode.title,
@@ -239,10 +319,14 @@ export function saveLastPlaybackSession(
       episode: {
         ...episode,
         positionSeconds: safePos,
+        progressPercent,
       },
       positionSeconds: safePos,
-      duration: Math.max(1, Math.round(duration || episode.duration || 14400)),
-      updatedAt: Date.now(),
+      duration: safeDuration,
+      progressPercent,
+      updatedAt: now,
+      lastListenedAt: new Date(now).toISOString(),
+      userId: ownerKey,
       wasPlaying: resolvedWasPlaying,
       ...(resolvedPlaybackRate ? { playbackRate: resolvedPlaybackRate } : {}),
     };
@@ -252,6 +336,7 @@ export function saveLastPlaybackSession(
 
 export function readLastPlaybackSession(options?: {
   maxAgeMs?: number;
+  expectedOwnerKey?: string;
 }): LastPlaybackSession | null {
   if (typeof localStorage === 'undefined') return null;
   try {
@@ -259,6 +344,13 @@ export function readLastPlaybackSession(options?: {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as LastPlaybackSession;
     if (!parsed || !parsed.audio?.id || !parsed.episode?.id) return null;
+    const activeOwner = options?.expectedOwnerKey || getActiveSnapshotOwnerKey();
+    if (parsed.userId && parsed.userId !== activeOwner) {
+      return null;
+    }
+    if (!parsed.userId && activeOwner !== 'guest') {
+      return null;
+    }
     const maxAgeMs = options?.maxAgeMs ?? SESSION_RETENTION_MS;
     if (!parsed.updatedAt || Date.now() - parsed.updatedAt >= maxAgeMs) {
       localStorage.removeItem(LAST_PLAYBACK_SESSION_KEY);
@@ -298,7 +390,7 @@ export function saveCachedStreamUrl(
 
 export function readCachedStreamUrl(
   videoId: string,
-  maxAgeMs = SESSION_RETENTION_MS
+  maxAgeMs = STREAM_URL_CACHE_TTL_MS
 ): CachedStreamUrlEntry | null {
   if (typeof localStorage === 'undefined' || !videoId) return null;
   try {

@@ -22,7 +22,6 @@ let wakeLockSentinel: any = null;
 
 // Visibility change handler reference để cleanup đúng cách
 let visibilityHandler: (() => void) | null = null;
-let swHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let currentEngineMode: 'stream' | 'youtube' = 'youtube';
 let currentKeepScreenAwake = false;
 
@@ -105,83 +104,38 @@ function createSilentLoop(ctx: AudioContext): void {
  */
 function cleanupLegacyAnchors(): void {
   if (typeof document === 'undefined') return;
-  ['wavelink-bg-audio-anchor', 'wavelink-mobile-bg-audio'].forEach((id) => {
-    document.getElementById(id)?.remove();
+  ['wavelink-bg-audio-anchor', 'wavelink-mobile-bg-audio', 'wl-native-audio-anchor'].forEach((id) => {
+    const el = document.getElementById(id) as HTMLAudioElement | null;
+    if (el) {
+      try {
+        el.pause?.();
+        el.removeAttribute?.('src');
+        el.load?.();
+      } catch {}
+      el.remove();
+    }
   });
 }
 
 /**
- * Tạo native HTML5 <audio> element phát file silent MP3 thật.
- * Đây là lá chắn dự phòng (Backup strategy) tối thượng cho Android Chrome:
- * Media subsystem của Android coi HTML5 audio element có stream thực tế là Active Media,
- * ngăn không cho hệ thống kill tab hoặc hạ priority khi ứng dụng vào background.
- */
-function createNativeAudioAnchor(): void {
-  if (typeof document === 'undefined') return;
-  try {
-    let el = document.getElementById('wl-native-audio-anchor') as HTMLAudioElement;
-    if (!el) {
-      el = document.createElement('audio');
-      el.id = 'wl-native-audio-anchor';
-      el.loop = true;
-      el.muted = false; // Phải có audio stream không muted để Android Media subsystem giữ session
-      el.volume = 0.001; // Âm lượng cực nhỏ (0.1%) để không thể nghe thấy nhưng audio sink vẫn mở
-      el.src = '/silence.mp3';
-      el.setAttribute('playsinline', 'true');
-      el.setAttribute('webkit-playsinline', 'true');
-      el.style.position = 'fixed';
-      el.style.top = '-9999px';
-      el.style.left = '-9999px';
-      el.style.width = '1px';
-      el.style.height = '1px';
-      el.style.pointerEvents = 'none';
-      document.body.appendChild(el);
-    }
-    if (el.paused) {
-      el.play().catch(() => {});
-    }
-  } catch {}
-}
-
-function stopNativeAudioAnchor(): void {
-  if (typeof document === 'undefined') return;
-  try {
-    const el = document.getElementById('wl-native-audio-anchor') as HTMLAudioElement;
-    if (el) {
-      el.pause();
-      el.currentTime = 0;
-      el.remove();
-    }
-  } catch {}
-}
-
-/**
- * Thử acquire Screen WakeLock để ngăn Android tắt màn hình và kill audio.
- * Chỉ hoạt động trên HTTPS + Android Chrome 84+ / Edge 97+.
+ * Thử acquire Screen WakeLock để ngăn Android tắt màn hình và kill audio khi người dùng bật tùy chọn.
+ * Không dùng vòng lặp reacquire vô hạn khi màn hình khóa.
  */
 async function acquireWakeLock(): Promise<void> {
   if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
-  if (wakeLockSentinel) return; // đã có
+  if (wakeLockSentinel) return;
 
   try {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     wakeLockSentinel = await (navigator as any).wakeLock.request('screen');
     wakeLockSentinel.addEventListener('release', () => {
       wakeLockSentinel = null;
-      // Tự động reacquire nếu vẫn đang phát
-      if (isRunning) {
-        setTimeout(() => acquireWakeLock(), 1000);
-      }
     });
   } catch {
-    // WakeLock bị từ chối (không phải HTTPS, hoặc browser không hỗ trợ)
     wakeLockSentinel = null;
   }
 }
 
-/**
- * Release WakeLock khi không còn cần thiết.
- */
 async function releaseWakeLock(): Promise<void> {
   if (!wakeLockSentinel) return;
   try {
@@ -190,40 +144,9 @@ async function releaseWakeLock(): Promise<void> {
   wakeLockSentinel = null;
 }
 
-/**
- * Gửi heartbeat ping đến Service Worker mỗi 25 giây.
- * Ngăn SW bị browser terminate khi không có activity.
- */
-function startSwHeartbeat(): void {
-  stopSwHeartbeat();
-  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
-
-  swHeartbeatTimer = setInterval(async () => {
-    try {
-      const registration = await navigator.serviceWorker.ready;
-      if (registration.active) {
-        registration.active.postMessage({ type: 'AUDIO_KEEPALIVE', timestamp: Date.now() });
-      }
-    } catch {}
-  }, 25000);
-}
-
-function stopSwHeartbeat(): void {
-  if (swHeartbeatTimer) {
-    clearInterval(swHeartbeatTimer);
-    swHeartbeatTimer = null;
-  }
-}
-
-/**
- * Đăng ký Page Visibility API handler.
- * Khi user quay lại app (sau khi chuyển app / bật màn hình), cần resume AudioContext
- * vì Android Chrome tự suspend nó khi document hidden.
- */
 function registerVisibilityHandler(): void {
   if (typeof document === 'undefined') return;
 
-  // Xóa handler cũ nếu có
   if (visibilityHandler) {
     document.removeEventListener('visibilitychange', visibilityHandler);
   }
@@ -231,19 +154,12 @@ function registerVisibilityHandler(): void {
   visibilityHandler = () => {
     if (document.visibilityState === 'visible' && isRunning) {
       if (currentEngineMode !== 'stream') {
-        // Resume AudioContext ngay lập tức khi tab visible
         if (silentAudioCtx && silentAudioCtx.state === 'suspended') {
           silentAudioCtx.resume().catch(() => {});
         }
-        // Resume native audio anchor nếu bị tạm ngưng
-        const anchor = document.getElementById('wl-native-audio-anchor') as HTMLAudioElement;
-        if (anchor && anchor.paused) {
-          anchor.play().catch(() => {});
-        }
       }
-      // Reacquire WakeLock only when explicitly enabled by user/options
       if (shouldKeepScreenAwake(currentKeepScreenAwake) && !wakeLockSentinel) {
-        acquireWakeLock();
+        void acquireWakeLock();
       }
     }
   };
@@ -273,9 +189,6 @@ export function primeAudioContextOnFirstGesture(): void {
 }
 
 function teardownSilentKeepaliveNodes(): void {
-  stopNativeAudioAnchor();
-  stopSwHeartbeat();
-
   if (silentSource) {
     try {
       silentSource.stop();
@@ -298,7 +211,7 @@ function teardownSilentKeepaliveNodes(): void {
 
 /**
  * Kích hoạt phiên phát âm thanh nền.
- * Gọi ngay khi bắt đầu phát audio.
+ * Stream mode dùng trực tiếp <audio> native & Media Session API (zero overhead).
  */
 export function startBackgroundAudio(options?: BackgroundAudioOptions): void {
   if (typeof window === 'undefined') return;
@@ -309,33 +222,14 @@ export function startBackgroundAudio(options?: BackgroundAudioOptions): void {
   isRunning = true;
 
   if (currentKeepScreenAwake) {
-    acquireWakeLock();
+    void acquireWakeLock();
   } else {
     void releaseWakeLock();
   }
 
-  // Stream mode plays directly on native <audio>: skip battery-heavy silent audio loops/anchors,
-  // but keep lightweight SW heartbeat & visibility handler alive so mobile OS preserves audio context.
   if (currentEngineMode === 'stream') {
-    if (silentSource) {
-      try {
-        silentSource.stop();
-        silentSource.disconnect();
-      } catch {}
-      silentSource = null;
-    }
-    if (gainNode) {
-      try {
-        gainNode.disconnect();
-      } catch {}
-      gainNode = null;
-    }
-    if (silentAudioCtx && silentAudioCtx.state !== 'closed') {
-      silentAudioCtx.suspend().catch(() => {});
-    }
-    stopNativeAudioAnchor();
+    teardownSilentKeepaliveNodes();
     registerVisibilityHandler();
-    startSwHeartbeat();
     return;
   }
 
@@ -344,9 +238,7 @@ export function startBackgroundAudio(options?: BackgroundAudioOptions): void {
     createSilentLoop(ctx);
   }
 
-  createNativeAudioAnchor();
   registerVisibilityHandler();
-  startSwHeartbeat();
 }
 
 /**

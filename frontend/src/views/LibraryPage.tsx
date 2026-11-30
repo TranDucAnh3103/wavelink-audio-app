@@ -10,6 +10,7 @@ import {
   ListMusic,
   Play,
   Pause,
+  RefreshCw,
 } from 'lucide-react';
 import { useAudios, useToggleFavorite } from '@/hooks/useAudio';
 import { useCategories } from '@/hooks/useCategories';
@@ -37,13 +38,14 @@ export const LibraryPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuthStore();
-  const { currentAudio, isPlaying, isBuffering, isRetrying, play, togglePlay, retryPlayback } =
+  const { currentAudio, isPlaying, isBuffering, isRetrying, playbackError, play, togglePlay, retryPlayback } =
     usePlayerStore(
       useShallow((s) => ({
         currentAudio: s.currentAudio,
         isPlaying: s.isPlaying,
         isBuffering: s.isBuffering,
         isRetrying: s.isRetrying,
+        playbackError: s.playbackError,
         play: s.play,
         togglePlay: s.togglePlay,
         retryPlayback: s.retryPlayback,
@@ -535,27 +537,23 @@ export const LibraryPage: React.FC = () => {
           id="lib-audio-list"
         >
           {paginatedAudios.map((a) => {
-            const isCurrentlyPlaying = Boolean(
-              isPlaying && currentAudio && String(currentAudio.id) === String(a.id)
-            );
-            const isThisBuffering = Boolean(isCurrentlyPlaying && isBuffering);
+            const isTargetAudio = Boolean(currentAudio && String(currentAudio.id) === String(a.id));
+            const isCurrentlyPlaying = Boolean(isTargetAudio && isPlaying);
+            const isThisBuffering = Boolean(isTargetAudio && isBuffering && (isPlaying || isRetrying));
+            const isThisError = Boolean(isTargetAudio && playbackError && !isThisBuffering);
             return (
-              <div
+              <article
                 key={a.id}
                 data-library-audio-id={String(a.id)}
-                className={`card-comic p-3.5 flex flex-col justify-between gap-3 relative group transition-shadow ${
+                data-testid={`library-audio-card-${a.id}`}
+                className={`card-comic card-stretched p-3.5 flex flex-col justify-between gap-3 relative group transition-shadow ${
                   highlightedAudioId === String(a.id)
                     ? 'ring-4 ring-[#FFE600] ring-offset-2'
                     : ''
                 }`}
               >
                 <div className="flex items-start gap-3">
-                  <Link
-                    to={buildPlayerPath(a)}
-                    className="relative w-20 h-24 rounded-xl border-2 border-[var(--border-ink)] overflow-hidden shrink-0 bg-[#111113] shadow-comic-sm cursor-pointer"
-                    onClick={() => recordLibraryReturn(a.id)}
-                    aria-label={`Nghe ${a.title}`}
-                  >
+                  <div className="relative w-20 h-24 rounded-xl border-2 border-[var(--border-ink)] overflow-hidden shrink-0 bg-[#111113] shadow-comic-sm">
                     <img
                       src={getOptimizedThumbnailUrl(a.thumbnailUrl, 'card')}
                       alt={a.title}
@@ -578,7 +576,7 @@ export const LibraryPage: React.FC = () => {
                     <span className="absolute bottom-1 left-1 badge-comic badge-comic-yellow text-[8px] py-0 px-1 font-black">
                       {a.totalEpisodes || a.episodes?.length || 1} TẬP
                     </span>
-                  </Link>
+                  </div>
 
                   <div className="flex flex-col justify-between min-w-0 flex-1 h-24 py-0.5">
                     <div className="flex flex-col min-w-0">
@@ -604,9 +602,10 @@ export const LibraryPage: React.FC = () => {
                             e.stopPropagation();
                             toggleFavoriteMutation.mutate(a.id);
                           }}
-                          className="w-7 h-7 rounded-lg border border-[var(--border-ink)] bg-[var(--surface-elevated)] flex items-center justify-center shadow-comic-sm hover:bg-[var(--surface-muted)] active:translate-y-0.5 shrink-0 cursor-pointer"
+                          className="w-8 h-8 rounded-lg border border-[var(--border-ink)] bg-[var(--surface-elevated)] flex items-center justify-center shadow-comic-sm hover:bg-[var(--surface-muted)] active:translate-y-0.5 shrink-0 cursor-pointer"
                           title="Yêu thích"
                           aria-label={`Yêu thích ${a.title}`}
+                          aria-pressed={Boolean(a.isFavorite)}
                         >
                           <Heart
                             className={`w-3.5 h-3.5 ${
@@ -621,9 +620,9 @@ export const LibraryPage: React.FC = () => {
                       <Link
                         to={buildPlayerPath(a)}
                         onClick={() => recordLibraryReturn(a.id)}
-                        className="mt-1 block truncate"
+                        className="card-link mt-1 block truncate"
                       >
-                        <h3 className="font-extrabold text-xs md:text-sm text-[var(--ink-primary)] truncate hover:text-[#3A86FF] transition-colors">
+                        <h3 className="font-extrabold text-xs md:text-sm text-[var(--ink-primary)] truncate group-hover:text-[#3A86FF] transition-colors">
                           {a.title}
                         </h3>
                       </Link>
@@ -664,7 +663,10 @@ export const LibraryPage: React.FC = () => {
                   <div className="flex items-center gap-1.5 shrink-0">
                     <Link
                       to={buildPlayerPath(a)}
-                      onClick={() => recordLibraryReturn(a.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        recordLibraryReturn(a.id);
+                      }}
                       className="btn-comic text-[11px] py-1 px-2.5"
                     >
                       <ListMusic className="w-3.5 h-3.5" strokeWidth={2.25} />
@@ -673,10 +675,19 @@ export const LibraryPage: React.FC = () => {
                     <button
                       type="button"
                       aria-busy={isThisBuffering}
+                      aria-label={
+                        isThisBuffering
+                          ? `Đang tải ${a.title}`
+                          : isThisError
+                            ? `Thử lại ${a.title}`
+                            : isCurrentlyPlaying
+                              ? `Tạm dừng ${a.title}`
+                              : `Phát ${a.title}`
+                      }
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (currentAudio && String(currentAudio.id) === String(a.id)) {
-                          if (isThisBuffering && isRetrying) {
+                        if (isTargetAudio) {
+                          if (isThisError || (isThisBuffering && isRetrying)) {
                             retryPlayback();
                             return;
                           }
@@ -699,7 +710,11 @@ export const LibraryPage: React.FC = () => {
                         }
                       }}
                       className={`btn-comic ${
-                        isCurrentlyPlaying ? 'btn-comic-yellow' : 'btn-comic-primary'
+                        isThisError
+                          ? 'btn-comic-red'
+                          : isCurrentlyPlaying
+                            ? 'btn-comic-yellow'
+                            : 'btn-comic-primary'
                       } text-[11px] py-1 px-3`}
                     >
                       {isThisBuffering ? (
@@ -709,16 +724,26 @@ export const LibraryPage: React.FC = () => {
                           color="#111113"
                           trackColor="rgba(17, 17, 19, 0.2)"
                         />
+                      ) : isThisError ? (
+                        <RefreshCw className="w-3.5 h-3.5" strokeWidth={2.5} />
                       ) : isCurrentlyPlaying ? (
                         <Pause className="w-3.5 h-3.5 fill-current" strokeWidth={2.5} />
                       ) : (
                         <Play className="w-3.5 h-3.5 fill-current" strokeWidth={2.5} />
                       )}
-                      <span>{isThisBuffering ? 'Đang tải' : isCurrentlyPlaying ? 'Dừng' : 'Cày'}</span>
+                      <span>
+                        {isThisBuffering
+                          ? 'Đang tải'
+                          : isThisError
+                            ? 'Thử lại'
+                            : isCurrentlyPlaying
+                              ? 'Dừng'
+                              : 'Cày'}
+                      </span>
                     </button>
                   </div>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>

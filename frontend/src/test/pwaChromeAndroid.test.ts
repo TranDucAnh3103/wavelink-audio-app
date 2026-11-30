@@ -222,17 +222,17 @@ describe('Android Chrome PWA Optimizations', () => {
       expect(q[0]).toMatchObject({ audioId: 202, positionSeconds: 320 });
     });
 
-    // Under 5 minutes -> session still retained with wasPlaying
+    // Still retained across backgrounded reopening within SESSION_RETENTION_MS
     vi.advanceTimersByTime(4 * 60 * 1000);
     expect(readLastPlaybackSession()?.audio.id).toBe(202);
     expect(readLastPlaybackSession()?.wasPlaying).toBe(true);
 
-    // At >= 5 minutes -> session expires automatically
-    vi.advanceTimersByTime(60 * 1000);
+    // At >= SESSION_RETENTION_MS -> session expires automatically
+    vi.advanceTimersByTime(SESSION_RETENTION_MS);
     expect(readLastPlaybackSession()).toBeNull();
   });
 
-  it('hydrates active playback under 5 minutes and loads Direct Stream <audio> from cache without getStreamToken or YouTube delay', async () => {
+  it('hydrates active playback session without unexpected autoplay and loads Direct Stream <audio> from cache', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-29T12:00:00Z'));
     setUserAgent(
@@ -291,11 +291,14 @@ describe('Android Chrome PWA Optimizations', () => {
     expect(state.currentTime).toBe(940);
     expect(state.playbackRate).toBe(1.5);
     expect(state.activeEngine).toBe('stream');
-    expect(state.isPlaying).toBe(true);
+    // Context restored in paused state (never auto-plays without explicit user tap)
+    expect(state.isPlaying).toBe(false);
+    expect(state.isExplicitlyPaused).toBe(true);
+    expect(state.playbackStatus).toBe('paused');
     expect(state.isSwappingToStream).toBe(false);
     expect(tokenSpy).not.toHaveBeenCalled();
     expect(fakeYtPlayer.loadVideoById).not.toHaveBeenCalled();
-    expect(audioEl.preload).toBe('auto');
+    expect(audioEl.preload).toBe('metadata');
     expect(audioEl.src).toBe('https://stream.example.com/stream/pwa_vid_303?st=cached_tok');
     expect(audioEl.load).toHaveBeenCalledTimes(1);
   });
@@ -333,7 +336,7 @@ describe('Android Chrome PWA Optimizations', () => {
       videoId: 'pwa_vid_404',
       streamPath: '/stream/pwa_vid_404?st=fresh_tok_404',
       streamUrl: 'https://stream.example.com/stream/pwa_vid_404?st=fresh_tok_404',
-      expiresAt: '2026-12-01T00:00:00Z',
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
     });
 
     const audioEl = document.createElement('audio');
