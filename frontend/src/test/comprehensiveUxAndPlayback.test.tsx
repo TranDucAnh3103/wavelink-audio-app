@@ -379,6 +379,7 @@ describe('Comprehensive UX, Hero/History Sync, Switching & PWA Lifecycle', () =>
     expect(tsCard).not.toBe(descCard);
     expect(tsCard.contains(descCard)).toBe(false);
     expect(tsCard.textContent).toContain('Mốc nghe gần nhất');
+    expect(tsCard.textContent).not.toContain('YT ');
     expect(descCard.textContent).toContain('Mô tả video');
 
     // 2. Simplified episode titles (no time ranges)

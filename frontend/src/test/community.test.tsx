@@ -141,27 +141,31 @@ describe('Community Features & Integration', () => {
         </MemoryRouter>
       );
 
-      // Verify Tab buttons exist
-      expect(screen.getByText('Phòng Chat')).toBeInTheDocument();
-      expect(screen.getByText('Top 10 Giờ Nghe')).toBeInTheDocument();
-      expect(screen.getByText('Bảng Vàng VIP')).toBeInTheDocument();
+      // Verify accessible tablist & 3 tabs exist without cluttered dev sidebar/chips
+      expect(screen.getByRole('tablist', { name: 'Khu vực cộng đồng' })).toBeInTheDocument();
+      const chatTab = screen.getByRole('tab', { name: /Phòng Chat/i });
+      const top10Tab = screen.getByRole('tab', { name: /Top 10 Giờ Nghe/i });
+      const vipTab = screen.getByRole('tab', { name: /Bảng Vàng VIP/i });
+      expect(chatTab).toHaveAttribute('aria-selected', 'true');
+      expect(screen.queryByText('Thống Kê Trực Tuyến')).not.toBeInTheDocument();
+      expect(screen.queryByText('Cuốn quá!')).not.toBeInTheDocument();
 
       // Default tab is Phòng Chat
       expect(screen.getByText('Thảo Luận Trực Tuyến')).toBeInTheDocument();
 
       // Click on Top 10 Giờ Nghe
-      const top10Tab = screen.getByText('Top 10 Giờ Nghe');
       fireEvent.click(top10Tab);
 
       await waitFor(() => {
+        expect(top10Tab).toHaveAttribute('aria-selected', 'true');
         expect(screen.getByText('Top 10 Cao Thủ Cày Giờ')).toBeInTheDocument();
       });
 
       // Click on Bảng Vàng VIP
-      const vipTab = screen.getByText('Bảng Vàng VIP');
       fireEvent.click(vipTab);
 
       await waitFor(() => {
+        expect(vipTab).toHaveAttribute('aria-selected', 'true');
         expect(screen.getByText('Bảng Vàng Độc Giả VIP')).toBeInTheDocument();
       });
     });

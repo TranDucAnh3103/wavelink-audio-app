@@ -211,7 +211,6 @@ const PlayerScrubBarSection: React.FC<{
 
 const LatestTimestampMeta: React.FC<{
   audio: AudioItem;
-  activeEp: Episode;
   episodeDuration: number;
   currentEpisode: Episode | null;
   isTargetAudioPlaying: boolean;
@@ -219,7 +218,6 @@ const LatestTimestampMeta: React.FC<{
   ytSyncedInfo: { position: string; epNumber: number } | null;
 }> = ({
   audio,
-  activeEp,
   episodeDuration,
   currentEpisode,
   isTargetAudioPlaying,
@@ -228,8 +226,6 @@ const LatestTimestampMeta: React.FC<{
 }) => {
   const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
   const pct = Math.min(100, Math.round((pos / Math.max(1, episodeDuration)) * 100));
-  const absYtSec = getAbsoluteYouTubeSeconds(activeEp, pos);
-  const formattedAbsYt = formatTime(absYtSec, absYtSec >= 3600);
 
   return (
     <span className="text-xs sm:text-sm font-extrabold text-[var(--ink-primary)] truncate">
@@ -241,7 +237,7 @@ const LatestTimestampMeta: React.FC<{
         ? currentEpisode.episodeNumber
         : ytSyncedInfo?.epNumber || audio.currentEpisodeNumber || 1}{' '}
       <span className="text-[11px] font-mono font-bold text-[var(--ink-secondary)]">
-        ({pct}%{absYtSec > 0 ? ` · YT ${formattedAbsYt}` : ''})
+        ({pct}%)
       </span>
     </span>
   );
@@ -1538,7 +1534,6 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 </span>
                 <LatestTimestampMeta
                   audio={audio}
-                  activeEp={activeEp}
                   episodeDuration={episodeDuration}
                   currentEpisode={currentEpisode}
                   isTargetAudioPlaying={isTargetAudioPlaying}

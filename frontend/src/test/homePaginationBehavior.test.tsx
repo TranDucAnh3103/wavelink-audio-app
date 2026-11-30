@@ -29,7 +29,7 @@ vi.mock('@/hooks/useAudio', () => ({
     if (filter.fields === 'catalog') {
       return { data: allMockAudios, isLoading: false, isFetching: false };
     }
-    const limit = filter.limit || 36;
+    const limit = filter.limit || 35;
     requestedLimits.push(limit);
     return {
       data: allMockAudios.slice(0, limit),
@@ -69,41 +69,41 @@ function renderHome() {
   );
 }
 
-describe('HomePage 36-item Initial Render & Mobile/Desktop Load More', () => {
+describe('HomePage 35-item Initial Render & Mobile/Desktop Load More', () => {
   beforeEach(() => {
     requestedLimits.length = 0;
     localStorage.clear();
     sessionStorage.clear();
   });
 
-  it('renders 36 items initially and loads 72 on desktop Xem thêm button click without showing item counts', () => {
+  it('renders 35 items initially and loads 70 on desktop Xem thêm button click without showing item counts', () => {
     renderHome();
 
     const scroller = screen.getByTestId('home-audios-scroller');
-    expect(scroller.children).toHaveLength(36);
-    expect(requestedLimits).toContain(36);
+    expect(scroller.children).toHaveLength(35);
+    expect(requestedLimits).toContain(35);
 
     const showMoreBtn = screen.getByTestId('home-show-more-audios-btn');
     expect(showMoreBtn).toHaveTextContent(/^Xem thêm$/);
     expect(showMoreBtn).not.toHaveTextContent(/\(\d+/);
 
     fireEvent.click(showMoreBtn);
-    expect(requestedLimits).toContain(72);
-    expect(screen.getByTestId('home-audios-scroller').children).toHaveLength(72);
+    expect(requestedLimits).toContain(70);
+    expect(screen.getByTestId('home-audios-scroller').children).toHaveLength(70);
   });
 
   it('loads more continuously when scrolling horizontally on mobile', () => {
     renderHome();
 
     const scroller = screen.getByTestId('home-audios-scroller');
-    expect(scroller.children).toHaveLength(36);
+    expect(scroller.children).toHaveLength(35);
 
     Object.defineProperty(scroller, 'clientWidth', { value: 360, configurable: true });
     Object.defineProperty(scroller, 'scrollWidth', { value: 5000, configurable: true });
     Object.defineProperty(scroller, 'scrollLeft', { value: 4550, writable: true, configurable: true });
     fireEvent.scroll(scroller);
 
-    expect(requestedLimits).toContain(72);
-    expect(screen.getByTestId('home-audios-scroller').children).toHaveLength(72);
+    expect(requestedLimits).toContain(70);
+    expect(screen.getByTestId('home-audios-scroller').children).toHaveLength(70);
   });
 });
