@@ -690,11 +690,9 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   return (
     <div className="w-full max-w-6xl mx-auto px-4 md:px-6 flex flex-col gap-6 pb-36 md:pb-28 pt-2 fade-in-comic overflow-x-clip">
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <h1 className="font-comic font-black text-base sm:text-xl text-[var(--ink-primary)] tracking-tight leading-snug">
-          WaveLink — Nghe Audio, Sách Nói &amp; Podcast YouTube Tắt Màn Hình
-        </h1>
-      </div>
+      <h1 className="visually-hidden">
+        WaveLink — Nghe Audio, Sách Nói &amp; Podcast YouTube Tắt Màn Hình
+      </h1>
 
       {/* 1. Section Lời Chào (Có nút X để tắt trong phiên mở web) */}
       {!isGreetingHidden && (
