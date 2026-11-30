@@ -382,6 +382,14 @@ describe('Comprehensive UX, Hero/History Sync, Switching & PWA Lifecycle', () =>
     expect(tsCard.textContent).not.toContain('YT ');
     expect(descCard.textContent).toContain('Mô tả video');
 
+    // Cover image in PlayerPage renders full height without max-h / 21:9 crop
+    const coverFrame = screen.getByTestId('player-cover-frame');
+    const coverImg = screen.getByTestId('player-cover-image');
+    expect(coverFrame.className).not.toContain('max-h-');
+    expect(coverFrame.className).not.toContain('aspect-[21/9]');
+    expect(coverImg.className).toContain('h-auto');
+    expect(coverImg.className).not.toContain('object-cover');
+
     // 2. Simplified episode titles (no time ranges)
     expect(formatEpisodeListTitle('Tập 1 (00:00:00 - 04:00:00)', 1)).toBe('Tập 1');
     expect(formatEpisodeListTitle('Tập 2 (4-8 tiếng)', 2)).toBe('Tập 2');

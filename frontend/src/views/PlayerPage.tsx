@@ -1186,9 +1186,13 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
         >
           {/* 1. Compact Header Card: Cover, Title, Concise Inline Meta */}
           <div className="card-comic p-3.5 md:p-5 flex flex-col gap-3 relative">
-            <div className="relative w-full aspect-[21/9] sm:aspect-[16/9] max-h-40 sm:max-h-56 rounded-xl border-2 border-[var(--border-ink)] overflow-hidden bg-[#111113] flex items-center justify-center shadow-comic-sm">
+            <div
+              data-testid="player-cover-frame"
+              className="relative w-full rounded-xl border-2 border-[var(--border-ink)] overflow-hidden bg-[#111113] shadow-comic-sm"
+            >
               <img
-                className="w-full h-full object-cover"
+                data-testid="player-cover-image"
+                className="w-full h-auto block object-contain"
                 src={audio.thumbnailUrl || '/wavelink-icon.png'}
                 alt={audio.title}
                 width={640}
