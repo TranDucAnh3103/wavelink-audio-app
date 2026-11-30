@@ -11,6 +11,7 @@ import { startBackgroundSleepTimer, stopBackgroundSleepTimer } from '@/lib/sleep
 import { startMediaSessionKeeper, stopMediaSessionKeeper } from '@/lib/mediaSessionWorker';
 import { queryClient } from '@/lib/queryClient';
 import { formatTime } from '@/lib/utils';
+import type { UnifiedPlaybackStatus } from '@/lib/playbackContext';
 import { AudioEngineType } from '@/lib/audio/AudioEngine';
 import { HtmlAudioEngine } from '@/lib/audio/HtmlAudioEngine';
 import { YouTubeEngine } from '@/lib/audio/YouTubeEngine';
@@ -71,6 +72,7 @@ let lastHtmlTimeUiUpdateAt = 0;
 let ytTrackSwitchUntil = 0;
 let streamPreloadTimer: ReturnType<typeof setTimeout> | null = null;
 let slowStreamFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let episodeAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingStreamPreloadOpts: {
   audioId: number | string;
   videoId: string;
@@ -90,6 +92,10 @@ function clearHybridTimers() {
   if (slowStreamFallbackTimer) {
     clearTimeout(slowStreamFallbackTimer);
     slowStreamFallbackTimer = null;
+  }
+  if (episodeAdvanceTimer) {
+    clearTimeout(episodeAdvanceTimer);
+    episodeAdvanceTimer = null;
   }
   pendingStreamPreloadOpts = null;
 }
@@ -182,6 +188,7 @@ async function performStreamSwap(videoId: string): Promise<boolean> {
   const epPos = Math.max(0, Math.round(liveAbsSec - epStart));
   usePlayerStore.setState({
     activeEngine: 'stream',
+    playbackStatus: 'playing',
     isSwappingToStream: false,
     isBuffering: false,
     isRetrying: false,
@@ -196,6 +203,7 @@ async function performStreamSwap(videoId: string): Promise<boolean> {
     window.__WAVELINK_ENGINE__ = 'stream';
   }
   startBackgroundAudio({ engine: 'stream' });
+  stopMediaSessionKeeper();
   updateMediaSession(true, latest.currentAudio, latest.currentEpisode, epPos, latest.duration, rate);
   return true;
 }
@@ -315,6 +323,8 @@ interface PlayerState {
   currentEpisode: Episode | null;
   isPlaying: boolean;
   isBuffering: boolean;
+  playbackStatus: UnifiedPlaybackStatus;
+  playbackSessionId: number;
   isSwappingToStream: boolean;
   isRetrying: boolean;
   retryAttempt: number;
@@ -474,6 +484,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   currentEpisode: null,
   isPlaying: false,
   isBuffering: false,
+  playbackStatus: 'idle',
+  playbackSessionId: 0,
   isSwappingToStream: false,
   isRetrying: false,
   retryAttempt: 0,
@@ -542,7 +554,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       getAudioEngineMode() === 'stream' &&
       session.audio.streamStatus !== 'FAILED' &&
       !isVideoStreamFailed(session.audio.youtubeVideoId);
-    const shouldAutoResume = Boolean(session.wasPlaying) && canUseStream;
+    // Restore listening context in paused state; never auto-play unexpectedly on reopen
+    const shouldAutoResume = false;
 
     if (canUseStream) {
       const absStart = (targetEpisode.startSeconds || 0) + targetPos;
@@ -564,10 +577,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         confirmedPlaybackRate: restoredRate,
         rateSyncStatus: 'synced',
         activeEngine: 'stream',
-        isPlaying: shouldAutoResume,
-        isBuffering: shouldAutoResume,
+        playbackStatus: 'paused',
+        isPlaying: false,
+        isBuffering: false,
         isSwappingToStream: false,
-        isExplicitlyPaused: !shouldAutoResume,
+        isExplicitlyPaused: true,
         playbackError: null,
       });
 
@@ -583,24 +597,18 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           episodeId: targetEpisode.id,
           episodeNumber: targetEpisode.episodeNumber,
           startSeconds: absStart,
-          autoplay: shouldAutoResume,
+          autoplay: false,
           playbackRate: restoredRate,
-          preloadAuto: true,
+          preloadAuto: false,
           suppressAutoplayBlockedToast: true,
         });
-        if (shouldAutoResume) {
-          startPolling();
-          startHeartbeat();
-          startBackgroundAudio({ engine: 'stream' });
-          startMediaSessionKeeper(onWorkerMediaTick);
-        }
       } else {
         pendingHydratedStreamPreload = {
           videoId: session.audio.youtubeVideoId,
-          autoplay: shouldAutoResume,
+          autoplay: false,
         };
       }
-      updateMediaSession(shouldAutoResume, session.audio, targetEpisode, targetPos, targetDur, restoredRate);
+      updateMediaSession(false, session.audio, targetEpisode, targetPos, targetDur, restoredRate);
       return;
     }
 
@@ -613,6 +621,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         currentEpisodeNumber: targetEpisode.episodeNumber,
         currentEpisodeTitle: targetEpisode.title,
       },
+      playbackStatus: 'paused',
       currentEpisode: {
         ...targetEpisode,
         positionSeconds: targetPos,
@@ -720,14 +729,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
             startSeconds: startSec,
             autoplay,
             playbackRate: state.playbackRate || 1.0,
-            preloadAuto: Boolean(pending),
+            preloadAuto: autoplay,
             suppressAutoplayBlockedToast: Boolean(pending),
           });
           if (autoplay) {
             startPolling();
             startHeartbeat();
             startBackgroundAudio({ engine: 'stream' });
-            startMediaSessionKeeper(onWorkerMediaTick);
+            stopMediaSessionKeeper();
           }
         }
       }
@@ -754,8 +763,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     stopBackgroundAudio();
     stopMediaSessionKeeper();
 
+    const canPlayYouTube = Boolean(state.currentAudio && ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function');
     set({
       activeEngine: 'youtube',
+      playbackStatus: canPlayYouTube && state.isPlaying && !state.isExplicitlyPaused ? 'loading' : 'error',
+      ...(canPlayYouTube ? {} : { isPlaying: false, playbackError: reason || 'Không thể phát nguồn âm thanh.' }),
       isBuffering: false,
       isSwappingToStream: false,
       isRetrying: false,
@@ -769,7 +781,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       toast.info(reason);
     }
 
-    if (state.currentAudio && state.isPlaying && !state.isExplicitlyPaused && ytPlayerInstance) {
+    if (canPlayYouTube && state.currentAudio && state.isPlaying && !state.isExplicitlyPaused && ytPlayerInstance) {
       const startSec = (state.currentEpisode?.startSeconds || 0) + (state.currentTime || 0);
       void youtubeAudioEngine.load({
         audioId: state.currentAudio.id,
@@ -999,6 +1011,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       seekDebounceTimer = null;
     }
 
+    const nextSessionId = get().playbackSessionId + 1;
+
     set({
       currentAudio: audio,
       currentEpisode: targetEpisode,
@@ -1006,6 +1020,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       duration,
       isPlaying: true,
       isBuffering: true,
+      playbackStatus: 'loading',
+      playbackSessionId: nextSessionId,
       isSwappingToStream: useHybridInstantPlay,
       isRetrying: false,
       retryAttempt: 0,
@@ -1025,7 +1041,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
 
     if (targetEngine === 'stream' && htmlAudioEngine.isReady()) {
-      if (preferDirectStream && !sameStreamAlreadyLoaded) {
+      if (!sameStreamAlreadyLoaded) {
         htmlAudioEngine.primeUserGesture();
       }
       void htmlAudioEngine.load({
@@ -1045,6 +1061,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           slowStreamFallbackTimer = null;
           const st = get();
           if (
+            st.playbackSessionId !== nextSessionId ||
             st.currentAudio?.youtubeVideoId !== audio.youtubeVideoId ||
             st.activeEngine !== 'stream' ||
             !st.isPlaying ||
@@ -1062,6 +1079,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
               activeEngine: 'youtube',
               isSwappingToStream: true,
               isBuffering: true,
+              playbackStatus: 'buffering',
               bufferingStartedAt: st.bufferingStartedAt ?? Date.now(),
             });
             if (typeof window !== 'undefined') {
@@ -1082,17 +1100,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       startPolling(); // Used for sleep timer check in stream mode
       startHeartbeat();
       startBackgroundAudio({ engine: 'stream' });
-      startMediaSessionKeeper(onWorkerMediaTick);
+      stopMediaSessionKeeper();
     } else {
       rateCoordinator.onVideoLoaded(audio.youtubeVideoId);
 
       if (prevAudio?.youtubeVideoId !== audio.youtubeVideoId) {
         ytTrackSwitchUntil = Date.now() + 2500;
-        if (ytPlayerInstance && typeof ytPlayerInstance.pauseVideo === 'function') {
-          try {
-            ytPlayerInstance.pauseVideo();
-          } catch {}
-        }
       }
 
       if (ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function') {
@@ -1151,6 +1164,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           return;
         }
         if (htmlAudioEngine.getLoadedVideoId() !== currentAudio.youtubeVideoId) {
+          htmlAudioEngine.primeUserGesture();
           get().play(currentAudio, state.currentEpisode, state.currentTime);
           return;
         }
@@ -1160,6 +1174,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
       set({
         isPlaying: nextPlaying,
+        playbackStatus: nextPlaying ? 'playing' : 'paused',
+        playbackError: nextPlaying ? null : state.playbackError,
         isExplicitlyPaused: !nextPlaying,
         ...(!nextPlaying ? { isBuffering: false, bufferingStartedAt: null } : {}),
       });
@@ -1167,7 +1183,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         startPolling();
         startHeartbeat();
         startBackgroundAudio({ engine: 'stream' });
-        startMediaSessionKeeper(onWorkerMediaTick);
+        stopMediaSessionKeeper();
       } else {
         saveCurrentProgress();
         stopPolling();
@@ -1218,6 +1234,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     set({
       isPlaying: nextPlaying,
+      playbackStatus: nextPlaying ? 'playing' : 'paused',
+      playbackError: nextPlaying ? null : state.playbackError,
       isExplicitlyPaused: !nextPlaying,
       ...(!nextPlaying ? { isBuffering: false, isSwappingToStream: false, bufferingStartedAt: null } : {}),
     });
@@ -1254,6 +1272,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       htmlAudioEngine.pause();
       set({
         isPlaying: false,
+        playbackStatus: 'paused',
         isBuffering: false,
         isSwappingToStream: false,
         isRetrying: false,
@@ -1281,6 +1300,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     set({
       isPlaying: false,
+      playbackStatus: 'paused',
       isBuffering: false,
       isSwappingToStream: false,
       isRetrying: false,
@@ -1314,19 +1334,21 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
       if (isStreamEngineActive(state)) {
         if (htmlAudioEngine.getLoadedVideoId() !== state.currentAudio.youtubeVideoId) {
+          htmlAudioEngine.primeUserGesture();
           get().play(state.currentAudio, state.currentEpisode, state.currentTime);
           return;
         }
         void htmlAudioEngine.play();
         set({
           isPlaying: true,
+          playbackStatus: 'playing',
           isExplicitlyPaused: false,
           playbackError: null,
         });
         startPolling();
         startHeartbeat();
         startBackgroundAudio({ engine: 'stream' });
-        startMediaSessionKeeper(onWorkerMediaTick);
+        stopMediaSessionKeeper();
         updateMediaSession(true, state.currentAudio, state.currentEpisode, state.currentTime, state.duration, state.playbackRate);
         return;
       }
@@ -1355,7 +1377,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         // Ignore
       }
     }
-    set({ isPlaying: true, isExplicitlyPaused: false, playbackError: null });
+    set({ isPlaying: true, playbackStatus: 'playing', isExplicitlyPaused: false, playbackError: null });
     startPolling();
     startHeartbeat();
     startBackgroundAudio({ engine: get().activeEngine === 'stream' ? 'stream' : 'youtube' });
@@ -1379,6 +1401,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({
       isPlaying: true,
       isBuffering: true,
+      playbackStatus: 'loading',
+      playbackSessionId: state.playbackSessionId + 1,
       isRetrying: true,
       retryAttempt: 1,
       playbackError: null,
@@ -1397,9 +1421,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (typeof window !== 'undefined') {
         window.__WAVELINK_ENGINE__ = 'stream';
       }
-      if (shouldPreferDirectStream()) {
-        htmlAudioEngine.primeUserGesture();
-      }
+      htmlAudioEngine.primeUserGesture();
       void htmlAudioEngine.load({
         audioId: currentAudio.id,
         videoId: currentAudio.youtubeVideoId,
@@ -1413,7 +1435,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       startPolling();
       startHeartbeat();
       startBackgroundAudio({ engine: 'stream' });
-      startMediaSessionKeeper(onWorkerMediaTick);
+      stopMediaSessionKeeper();
     } else if (ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function') {
       htmlAudioEngine.stop();
       set({ activeEngine: 'youtube', isSwappingToStream: false });
@@ -1790,6 +1812,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       currentEpisode: null,
       isPlaying: false,
       isBuffering: false,
+      playbackStatus: 'stopped',
+      playbackSessionId: get().playbackSessionId + 1,
       isSwappingToStream: false,
       isRetrying: false,
       retryAttempt: 0,
@@ -1846,6 +1870,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       currentEpisode: null,
       isPlaying: false,
       isBuffering: false,
+      playbackStatus: 'idle',
+      playbackSessionId: get().playbackSessionId + 1,
       isSwappingToStream: false,
       isRetrying: false,
       retryAttempt: 0,
@@ -1942,9 +1968,19 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         return;
       }
 
-      setTimeout(() => {
-        if (get().currentAudio?.id === currentAudio.id) {
-          get().play(currentAudio, nextEp, 0);
+      const completeSessionId = get().playbackSessionId;
+      if (episodeAdvanceTimer) {
+        clearTimeout(episodeAdvanceTimer);
+      }
+      episodeAdvanceTimer = setTimeout(() => {
+        episodeAdvanceTimer = null;
+        const latest = get();
+        if (
+          latest.playbackSessionId === completeSessionId &&
+          latest.currentAudio?.id === currentAudio.id &&
+          !latest.isExplicitlyPaused
+        ) {
+          latest.play(currentAudio, nextEp, 0);
         }
       }, 1000);
     } else {
@@ -2033,6 +2069,7 @@ htmlAudioEngine.on('state', (engineState) => {
     usePlayerStore.setState({
       isPlaying: true,
       isBuffering: false,
+      playbackStatus: 'playing',
       isRetrying: false,
       retryAttempt: 0,
       playbackError: null,
@@ -2045,12 +2082,14 @@ htmlAudioEngine.on('state', (engineState) => {
   } else if (engineState === 'buffering' || engineState === 'loading') {
     usePlayerStore.setState({
       isBuffering: true,
+      playbackStatus: engineState,
       bufferingStartedAt: store.bufferingStartedAt ?? Date.now(),
     });
   } else if (engineState === 'paused') {
     usePlayerStore.setState({
       isPlaying: false,
       isBuffering: false,
+      playbackStatus: 'paused',
       bufferingStartedAt: null,
     });
     if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -2102,6 +2141,10 @@ htmlAudioEngine.on('error', (err) => {
   }
   if (err.code === 'VIP_FORBIDDEN') {
     store.pause();
+    usePlayerStore.setState({
+      playbackStatus: 'error',
+      playbackError: err.message,
+    });
     toast.error(err.message);
     return;
   }
@@ -2111,8 +2154,10 @@ htmlAudioEngine.on('error', (err) => {
     toast.info(err.message);
   } else {
     usePlayerStore.setState({
+      isPlaying: false,
       isBuffering: false,
       isRetrying: false,
+      playbackStatus: 'error',
       playbackError: err.message,
     });
   }
@@ -2516,6 +2561,61 @@ function patchCachedAudioProgress(
     };
     queryClient.setQueryData(['audio', String(audio.id)], applyPatch);
     queryClient.setQueryData(['audio', audio.id], applyPatch);
+
+    // Keep paginated/catalog audio lists & recent listening history synchronized immediately
+    queryClient.setQueriesData({ queryKey: ['audios'] }, (old: unknown) => {
+      if (!Array.isArray(old)) return old;
+      return old.map((item) => {
+        if (!item || typeof item !== 'object' || String((item as AudioItem).id) !== String(audio.id)) {
+          return item;
+        }
+        return applyPatch(item as AudioItem) || item;
+      });
+    });
+
+    queryClient.setQueriesData({ queryKey: ['recent-history'] }, (old: unknown) => {
+      if (!Array.isArray(old)) return old;
+      const nowIso = new Date().toISOString();
+      let matched = false;
+      const updated = old.map((entry: Record<string, unknown>) => {
+        if (String(entry?.audioId) === String(audio.id)) {
+          matched = true;
+          return {
+            ...entry,
+            episodeId: episode.id,
+            currentEpisodeId: episode.id,
+            currentEpisodeNumber: episode.episodeNumber,
+            currentEpisodeTitle: episode.title,
+            episodeTitle: episode.title,
+            lastPositionSeconds: currentTime,
+            formattedPosition: formatTime(currentTime),
+            progressPercent: percent,
+            createdAt: nowIso,
+          };
+        }
+        return entry;
+      });
+      if (!matched) {
+        return [
+          {
+            audioId: audio.id,
+            episodeId: episode.id,
+            title: audio.title,
+            thumbnailUrl: audio.thumbnailUrl,
+            currentEpisodeId: episode.id,
+            currentEpisodeNumber: episode.episodeNumber,
+            currentEpisodeTitle: episode.title,
+            episodeTitle: episode.title,
+            lastPositionSeconds: currentTime,
+            formattedPosition: formatTime(currentTime),
+            progressPercent: percent,
+            createdAt: nowIso,
+          },
+          ...updated,
+        ];
+      }
+      return updated;
+    });
   } catch {}
 }
 

@@ -52,103 +52,106 @@ const Shimmer: React.FC<{ className?: string }> = ({ className = '' }) => (
 
 export const HomeSkeleton: React.FC = () => (
   <div
-    className="max-w-6xl mx-auto px-4 md:px-6 flex flex-col gap-6 pb-36 md:pb-28 pt-2"
+    data-testid="home-skeleton"
+    className="w-full max-w-6xl mx-auto px-4 md:px-6 flex flex-col gap-6 pb-36 md:pb-28 pt-2 overflow-x-clip"
     aria-busy="true"
     aria-label="Đang tải trang chủ"
   >
-    <Shimmer className="h-6 w-80 max-w-full" />
+    {/* Title placeholder matching h1 height across mobile (2 lines) and desktop (1 line) */}
+    <div className="flex flex-col gap-1.5">
+      <Shimmer className="h-5 sm:h-7 w-full max-w-xl" />
+      <Shimmer className="h-5 w-2/3 sm:hidden" />
+    </div>
 
     {/* Greeting Manga Bubble */}
-    <section className="manga-bubble p-4 sm:p-5 flex items-center justify-between gap-4">
+    <section className="manga-bubble flex items-center justify-between gap-3 relative min-w-0">
       <div className="flex flex-col gap-1.5 min-w-0 flex-1">
-        <span className="text-xs font-extrabold uppercase text-[var(--ink-muted)] tracking-wider">
+        <div className="flex items-center gap-1.5 text-[11px] font-black uppercase text-[var(--ink-secondary)] tracking-wider flex-wrap">
+          <span>Xin chào,</span>
+          <Shimmer className="h-3.5 w-24" />
+        </div>
+        <span className="text-sm sm:text-base font-extrabold text-[var(--ink-primary)] leading-snug">
           Hôm nay bạn muốn cày bộ truyện hay podcast nào?
         </span>
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="font-display font-black text-base sm:text-lg text-[var(--ink-primary)]">
-            Xin chào,
-          </span>
-          <Shimmer className="h-5 w-28" />
-          <Shimmer className="h-5 w-20 rounded-md" />
-        </div>
       </div>
-      <div
-        className="w-8 h-8 rounded-lg border-2 border-[var(--border-ink)]/25 bg-[var(--surface-muted)] flex items-center justify-center shrink-0 text-[var(--ink-muted)] opacity-60"
-        aria-hidden="true"
-      >
-        <X className="w-4 h-4" />
+      <div className="flex items-center gap-2 shrink-0">
+        <Shimmer className="hidden sm:block h-5 w-16 rounded-md" />
+        <Shimmer className="h-5 w-12 rounded-md" />
+        <div
+          className="w-7 h-7 rounded-lg border-2 border-[var(--border-ink)]/25 bg-[var(--surface-card)] flex items-center justify-center shrink-0 text-[var(--ink-muted)] opacity-60"
+          aria-hidden="true"
+        >
+          <X className="w-3.5 h-3.5" />
+        </div>
       </div>
     </section>
 
     {/* Full-width Hero Featured Carousel */}
-    <section className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-xl border-2 border-[#111113] bg-[#FF006E] text-white flex items-center justify-center shadow-comic-sm shrink-0">
-            <Flame className="w-4 h-4" strokeWidth={2.5} />
-          </div>
-          <h2 className="font-display font-black text-base md:text-lg uppercase text-[var(--ink-primary)]">
+    <section className="flex flex-col gap-2.5 min-w-0">
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Flame className="w-4 h-4 text-[#E63946] shrink-0" strokeWidth={2.5} />
+          <h2 className="font-comic font-extrabold text-sm uppercase text-[var(--ink-primary)] tracking-tight truncate">
             Top Phổ Biến Nhất
           </h2>
         </div>
 
-        <div className="flex items-center gap-1.5 opacity-60" aria-hidden="true">
-          <div className="w-8 h-8 rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-primary)] flex items-center justify-center">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 opacity-65" aria-hidden="true">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border-2 border-[var(--border-ink)] bg-[var(--surface-card)] shadow-comic-sm flex items-center justify-center">
             <ChevronLeft className="w-4 h-4" />
           </div>
-          <div className="flex items-center gap-1 px-1">
-            <span className="w-4 h-2 rounded-full bg-[#FFE600] border border-[#111113]" />
-            <span className="w-2 h-2 rounded-full bg-[var(--surface-muted)] border border-[var(--border-ink)]/30" />
-            <span className="w-2 h-2 rounded-full bg-[var(--surface-muted)] border border-[var(--border-ink)]/30" />
+          <div className="flex items-center gap-1 px-0.5">
+            <span className="w-4 h-2.5 rounded-full bg-[#FFE600] border-2 border-[#111113]" />
+            <span className="w-3 h-2.5 rounded-full bg-[var(--surface-muted)] border-2 border-[#111113]/50" />
+            <span className="w-3 h-2.5 rounded-full bg-[var(--surface-muted)] border-2 border-[#111113]/50" />
           </div>
-          <div className="w-8 h-8 rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-primary)] flex items-center justify-center">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border-2 border-[var(--border-ink)] bg-[var(--surface-card)] shadow-comic-sm flex items-center justify-center">
             <ChevronRight className="w-4 h-4" />
           </div>
         </div>
       </div>
 
-      <div className="card-comic p-3.5 sm:p-4 flex flex-col gap-3">
-        <div className="w-full aspect-[16/9] sm:aspect-[21/9] rounded-xl border-2 border-[var(--border-ink)] skeleton-shimmer animate-pulse" />
-        <div className="flex flex-col gap-2">
-          <Shimmer className="h-5 w-4/5 sm:w-2/3" />
-          <div className="flex items-center gap-2 flex-wrap">
-            <Shimmer className="h-4 w-28" />
-            <Shimmer className="h-4 w-20" />
-            <Shimmer className="h-4 w-24 rounded-md" />
+      <div className="card-comic p-0 overflow-hidden">
+        <div className="w-full p-3.5 sm:p-4 flex flex-col gap-3">
+          <div className="w-full aspect-[16/9] sm:aspect-[21/9] rounded-xl border-2 border-[var(--border-ink)] skeleton-shimmer animate-pulse" />
+          <div className="flex flex-col gap-1.5 min-w-0">
+            <Shimmer className="h-5 sm:h-6 w-11/12 sm:w-2/3" />
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <Shimmer className="h-3.5 w-36 max-w-full" />
+              <Shimmer className="h-3.5 w-24" />
+            </div>
           </div>
-        </div>
-        <div className="flex items-center gap-2 pt-1 flex-wrap">
-          <button
-            type="button"
-            disabled
-            className="btn-comic text-xs py-2 px-3.5 opacity-70 cursor-default"
-          >
-            <ListMusic className="w-3.5 h-3.5" />
-            <span>Danh sách tập</span>
-          </button>
-          <button
-            type="button"
-            disabled
-            className="btn-comic btn-comic-primary text-xs py-2 px-4 opacity-70 cursor-default"
-          >
-            <Play className="w-3.5 h-3.5 fill-current" />
-            <span>Nghe Ngay</span>
-          </button>
+          <div className="flex items-center justify-between gap-2 pt-2 border-t-2 border-[var(--border-ink)]/30">
+            <button
+              type="button"
+              disabled
+              className="btn-comic text-xs h-9 px-3 opacity-70 cursor-default whitespace-nowrap"
+            >
+              <ListMusic className="w-3.5 h-3.5 shrink-0" />
+              <span>Danh sách tập</span>
+            </button>
+            <button
+              type="button"
+              disabled
+              className="btn-comic btn-comic-primary text-xs h-9 px-4 opacity-70 cursor-default whitespace-nowrap"
+            >
+              <Play className="w-4 h-4 fill-current shrink-0" />
+              <span>Nghe Ngay</span>
+            </button>
+          </div>
         </div>
       </div>
     </section>
 
     {/* Category Filter Strip */}
-    <section className="flex flex-col gap-2.5">
-      <div className="flex items-center gap-2">
-        <div className="w-7 h-7 rounded-lg border-2 border-[#111113] bg-[#FFE600] text-[#111113] flex items-center justify-center shrink-0">
-          <Tag className="w-3.5 h-3.5" strokeWidth={2.5} />
-        </div>
-        <h2 className="font-display font-black text-sm md:text-base uppercase text-[var(--ink-primary)]">
+    <section className="flex flex-col gap-2.5 min-w-0">
+      <div className="flex items-center gap-1.5">
+        <Tag className="w-4 h-4 text-[#3A86FF] shrink-0" strokeWidth={2.5} />
+        <h2 className="font-comic font-extrabold text-sm uppercase text-[var(--ink-primary)] tracking-tight">
           Khám Phá Thể Loại
         </h2>
       </div>
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1.5 no-scrollbar flex-nowrap lg:flex-wrap">
         <span className="btn-comic btn-comic-yellow text-xs py-1.5 px-3 shrink-0 pointer-events-none">
           Tất cả
         </span>
@@ -162,32 +165,31 @@ export const HomeSkeleton: React.FC = () => (
       </div>
     </section>
 
-    {/* Tabs + Audio Cards Shelf */}
-    <section className="flex flex-col gap-3">
+    {/* Tabs + Audio Cards Shelf (horizontal scroll on mobile, 3/4/5-col grid on sm/md/lg) */}
+    <section className="flex flex-col gap-3 min-w-0">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="inline-flex p-1 rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-muted)] gap-1">
-          <span className="px-3 py-1.5 rounded-lg text-xs font-extrabold bg-[#FFE600] text-[#111113] border-2 border-[#111113]">
+        <div className="flex items-center gap-1.5 bg-[var(--surface-muted)] p-1 rounded-xl border-2 border-[var(--border-ink)] shadow-comic-sm">
+          <span className="btn-comic btn-comic-yellow text-xs py-1 px-3 font-black pointer-events-none">
             Mới Cập Nhật
           </span>
-          <span className="px-3 py-1.5 rounded-lg text-xs font-extrabold text-[var(--ink-secondary)]">
+          <span className="px-3 py-1 rounded-lg text-xs font-black text-[var(--ink-secondary)]">
             Phổ Biến
           </span>
         </div>
-        <span className="text-xs font-extrabold text-[var(--ink-muted)] flex items-center gap-1">
+        <span className="text-xs font-extrabold text-[var(--ink-muted)] flex items-center gap-0.5">
           <span>Xem tất cả</span>
-          <ChevronRight className="w-3.5 h-3.5" />
+          <ChevronRight className="w-4 h-4" />
         </span>
       </div>
 
-      <div className="flex overflow-x-auto sm:overflow-visible sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 pb-2">
+      <div className="flex overflow-x-auto sm:overflow-visible sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 pb-2 no-scrollbar">
         {[1, 2, 3, 4, 5].map((i) => (
-          <div
-            key={i}
-            className="w-36 sm:w-auto shrink-0 card-comic-sm p-2.5 flex flex-col gap-2"
-          >
-            <div className="w-full aspect-[3/4] rounded-xl border-2 border-[var(--border-ink)]/20 skeleton-shimmer animate-pulse" />
-            <Shimmer className="h-3.5 w-full" />
-            <Shimmer className="h-3 w-2/3" />
+          <div key={i} className="w-36 sm:w-auto flex flex-col gap-2 shrink-0">
+            <div className="card-comic w-full aspect-[3/4] overflow-hidden skeleton-shimmer animate-pulse" />
+            <div className="flex flex-col gap-1">
+              <Shimmer className="h-3.5 w-11/12" />
+              <Shimmer className="h-3 w-2/3" />
+            </div>
           </div>
         ))}
       </div>
@@ -369,33 +371,35 @@ export const PlayerSkeleton: React.FC = () => (
           </div>
         </div>
 
-        {/* Bookmark + Video Description Card */}
-        <div className="card-comic p-4 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2 pb-2.5 border-b-2 border-[var(--border-ink)]/10">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-[var(--ink-muted)]" />
-              <span className="text-xs font-extrabold uppercase text-[var(--ink-muted)]">
+        {/* Independent Latest Listening Timestamp Card */}
+        <div className="card-comic p-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Clock className="w-4 h-4 text-[var(--ink-muted)] shrink-0" />
+            <div className="flex flex-col gap-1">
+              <span className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
                 Mốc nghe gần nhất
               </span>
-              <Shimmer className="h-4 w-20" />
+              <Shimmer className="h-4 w-28" />
             </div>
-            <button
-              type="button"
-              disabled
-              className="btn-comic btn-comic-primary text-xs py-1 px-2.5 opacity-65 cursor-default"
-            >
-              <Play className="w-3 h-3 fill-current" />
-              <span>Nghe tiếp</span>
-            </button>
           </div>
-          <div className="flex flex-col gap-2">
-            <span className="font-display font-black text-xs uppercase text-[var(--ink-primary)]">
-              Mô tả video
-            </span>
-            <Shimmer className="h-3.5 w-full" />
-            <Shimmer className="h-3.5 w-11/12" />
-            <Shimmer className="h-3.5 w-3/4" />
-          </div>
+          <button
+            type="button"
+            disabled
+            className="btn-comic text-[11px] py-1 px-2.5 opacity-65 cursor-default shrink-0"
+          >
+            <Play className="w-3 h-3 fill-current" />
+            <span>Nghe tiếp</span>
+          </button>
+        </div>
+
+        {/* Independent Video Description Card */}
+        <div className="card-comic p-4 flex flex-col gap-2">
+          <span className="font-display font-black text-xs uppercase text-[var(--ink-primary)]">
+            Mô tả video
+          </span>
+          <Shimmer className="h-3.5 w-full" />
+          <Shimmer className="h-3.5 w-11/12" />
+          <Shimmer className="h-3.5 w-3/4" />
         </div>
       </div>
 
@@ -998,7 +1002,12 @@ export const UploadSkeleton: React.FC = () => (
           </span>
           <div className="flex items-center gap-2 flex-wrap">
             {[72, 86, 68, 92].map((w, idx) => (
-              <Shimmer key={idx} className="h-7 rounded-lg" />
+              <div
+                key={idx}
+                style={{ width: w }}
+                className="h-7 rounded-lg border-2 border-[var(--border-ink)]/15 skeleton-shimmer animate-pulse"
+                aria-hidden="true"
+              />
             ))}
           </div>
         </div>

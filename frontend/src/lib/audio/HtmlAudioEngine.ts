@@ -18,9 +18,13 @@ export type StreamTokenFetcher = (
   episodeNumber?: number
 ) => Promise<StreamTokenResponse>;
 
-const MAX_STREAM_RETRIES = 5;
-const RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 15000];
+const MAX_STREAM_RETRIES = 3;
+const RETRY_DELAYS_MS = [1000, 2000, 4000];
 const TOKEN_REFRESH_AGE_MS = 4 * 60 * 60 * 1000; // Refresh 6h stream token proactively after 4h
+
+function isPermanentHttpStatus(status?: number): boolean {
+  return status === 400 || status === 401 || status === 403 || status === 404 || status === 410;
+}
 
 function applyPreservesPitch(el: HTMLAudioElement): void {
   const media = el as HTMLAudioElement & {
@@ -197,13 +201,20 @@ export class HtmlAudioEngine implements AudioEngine {
    */
   primeUserGesture(): void {
     const el = this.el;
-    if (!el || this.gesturePrimed) return;
-    if (el.currentSrc || el.src) {
+    if (!el) return;
+    if (!el.paused && (el.currentSrc || el.src)) {
       this.gesturePrimed = true;
       return;
     }
+    if (this.gesturePrimed && !el.src && !el.currentSrc) {
+      return;
+    }
     try {
-      el.load();
+      // Calling load() synchronously during a user click/tap preserves MediaElement
+      // activation across the async token fetch on mobile Chrome / Safari PWAs.
+      if (!el.currentSrc && !el.src) {
+        el.load();
+      }
       this.gesturePrimed = true;
     } catch {}
   }
@@ -301,6 +312,7 @@ export class HtmlAudioEngine implements AudioEngine {
 
     const onPlaying = () => {
       if (this.silentPreload) return;
+      this.loadingNewStream = false;
       this.enforceInitialSeek(el);
       this.retryCount = 0;
       this.clearWatchdogTimer();
@@ -310,7 +322,8 @@ export class HtmlAudioEngine implements AudioEngine {
     };
 
     const onPause = () => {
-      if (this.silentPreload) return;
+      // Ignore synthetic pause events fired while resetting src/switching tracks or stopped
+      if (this.silentPreload || this.loadingNewStream || this.stopped) return;
       if (!el.ended) {
         this.emit('state', 'paused');
       }
@@ -580,13 +593,20 @@ export class HtmlAudioEngine implements AudioEngine {
     } catch (err: unknown) {
       if (seq !== this.loadSeq || this.stopped) return;
       const apiErr = err as { status?: number; message?: string };
-      if (apiErr?.status === 403) {
+      if (isPermanentHttpStatus(apiErr?.status)) {
         this.loadingNewStream = false;
+        this.shouldBePlaying = false;
+        this.pendingAutoplay = false;
+        const isAuthOrVip = apiErr.status === 401 || apiErr.status === 403;
         this.emitError({
-          message: apiErr.message || 'Tập này yêu cầu tài khoản VIP để phát.',
+          message:
+            apiErr.message ||
+            (apiErr.status === 403
+              ? 'Tập này yêu cầu tài khoản VIP để phát.'
+              : 'Nguồn âm thanh không khả dụng hoặc hết quyền truy cập.'),
           fatal: true,
-          shouldFallbackToYouTube: false,
-          code: 'VIP_FORBIDDEN',
+          shouldFallbackToYouTube: !isAuthOrVip,
+          code: apiErr.status === 403 ? 'VIP_FORBIDDEN' : 'STREAM_PERMANENT_ERROR',
         });
         return;
       }
@@ -863,11 +883,12 @@ export class HtmlAudioEngine implements AudioEngine {
 
   private handlePlayRejection(err: unknown): void {
     const domErr = err as { name?: string; message?: string };
-    // AbortError happens naturally when play() is interrupted by pause()/seek()
+    // AbortError happens naturally when play() is interrupted by pause()/seek()/new load()
     if (domErr?.name === 'AbortError') return;
     if (domErr?.name === 'NotAllowedError') {
       this.shouldBePlaying = false;
       this.pendingAutoplay = false;
+      this.loadingNewStream = false;
       this.emit('state', 'paused');
       if (!this.suppressAutoplayBlockedError) {
         this.emitError({
@@ -877,7 +898,18 @@ export class HtmlAudioEngine implements AudioEngine {
           code: 'AUTOPLAY_BLOCKED',
         });
       }
+      return;
     }
+
+    this.shouldBePlaying = false;
+    this.pendingAutoplay = false;
+    this.loadingNewStream = false;
+    this.emitError({
+      message: domErr?.message || 'Không thể phát nguồn âm thanh này.',
+      fatal: true,
+      shouldFallbackToYouTube: true,
+      code: domErr?.name === 'NotSupportedError' ? 'FORMAT_NOT_SUPPORTED' : 'PLAY_FAILED',
+    });
   }
 
   private handleOfflineWait(seq: number): void {
@@ -925,6 +957,23 @@ export class HtmlAudioEngine implements AudioEngine {
       return;
     }
 
+    // Do not waste retry budget on permanent media format/source errors (MEDIA_ERR_SRC_NOT_SUPPORTED)
+    const mediaErrCode = this.el.error?.code;
+    if (mediaErrCode === 4) {
+      this.loadingNewStream = false;
+      this.shouldBePlaying = false;
+      this.pendingAutoplay = false;
+      this.clearRetryTimer();
+      markVideoStreamFailed(opts.videoId);
+      this.emitError({
+        message: 'Định dạng hoặc nguồn âm thanh không được hỗ trợ.',
+        fatal: true,
+        shouldFallbackToYouTube: true,
+        code: 'MEDIA_SRC_NOT_SUPPORTED',
+      });
+      return;
+    }
+
     const lastTime =
       this.el.currentTime && Number.isFinite(this.el.currentTime) && this.el.currentTime > 0
         ? this.el.currentTime
@@ -962,7 +1011,22 @@ export class HtmlAudioEngine implements AudioEngine {
         this.el.src = `${baseStreamUrl}${sep}retry=${Date.now()}`;
         this.el.load();
         this.armWatchdogTimer(18000);
-      } catch {
+      } catch (err: unknown) {
+        const apiErr = err as { status?: number; message?: string };
+        if (seq !== this.loadSeq || this.stopped) return;
+        if (isPermanentHttpStatus(apiErr?.status)) {
+          this.loadingNewStream = false;
+          this.shouldBePlaying = false;
+          this.pendingAutoplay = false;
+          this.clearRetryTimer();
+          this.emitError({
+            message: apiErr?.message || 'Nguồn âm thanh không khả dụng.',
+            fatal: true,
+            shouldFallbackToYouTube: apiErr.status !== 401 && apiErr.status !== 403,
+            code: apiErr.status === 403 ? 'VIP_FORBIDDEN' : 'STREAM_PERMANENT_ERROR',
+          });
+          return;
+        }
         this.handleMediaError();
       }
     };
@@ -994,7 +1058,7 @@ export class HtmlAudioEngine implements AudioEngine {
     }
 
     if (this.retryCount < MAX_STREAM_RETRIES) {
-      const delayMs = RETRY_DELAYS_MS[this.retryCount] ?? 15000;
+      const delayMs = RETRY_DELAYS_MS[this.retryCount] ?? 4000;
       this.retryCount++;
       const seq = this.loadSeq;
       this.clearRetryTimer();
@@ -1009,6 +1073,7 @@ export class HtmlAudioEngine implements AudioEngine {
     }
 
     this.loadingNewStream = false;
+    this.shouldBePlaying = false;
     markVideoStreamFailed(opts.videoId);
     this.emitError({
       message: 'Luồng âm thanh trực tiếp gặp sự cố, đang chuyển sang trình phát dự phòng.',

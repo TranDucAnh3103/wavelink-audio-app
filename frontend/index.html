@@ -121,21 +121,23 @@
 <body class="flex flex-col min-h-screen">
   <div id="root">
     <style>
-      .wl-boot-shell{min-height:100vh;background:#F6F5F0;color:#111113;padding:72px 16px 32px;box-sizing:border-box;font-family:'Nunito',sans-serif}
+      .wl-boot-shell{min-height:100vh;background:#F6F5F0;color:#111113;padding:72px 16px 32px;box-sizing:border-box;font-family:'Nunito',sans-serif;overflow-x:clip}
       .wl-boot-wrap{max-width:72rem;margin:0 auto;display:flex;flex-direction:column;gap:22px}
       .wl-boot-card{background:#FFFFFF;border:2px solid #111113;border-radius:14px;box-shadow:3px 3px 0 #111113}
-      .wl-boot-sk{background:linear-gradient(90deg,#E5E4DF 25%,#EEEDE8 50%,#E5E4DF 75%);background-size:200% 100%;animation:wl-shimmer 1.2s infinite linear;border-radius:8px}
+      .wl-boot-sk{background:linear-gradient(90deg,#E5E4DF 25%,#EEEDE8 50%,#E5E4DF 75%);background-size:200% 100%;animation:wl-shimmer 1.4s infinite linear;border-radius:8px}
       .wl-boot-hero-img{width:100%;aspect-ratio:16/9;border:2px solid #111113;border-radius:12px}
       .wl-boot-btn{border:2px solid #111113;border-radius:10px;padding:7px 14px;font-size:12px;font-weight:800;box-shadow:2px 2px 0 #111113;display:inline-flex;align-items:center}
-      .wl-boot-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-      @media(min-width:640px){.wl-boot-hero-img{aspect-ratio:21/9}.wl-boot-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-      @media(min-width:768px){.wl-boot-shell{padding-left:92px}.wl-boot-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
-      @media(min-width:1024px){.wl-boot-shell{padding-left:256px}.wl-boot-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
+      .wl-boot-grid{display:flex;gap:14px;overflow:hidden}
+      .wl-boot-grid-item{width:9rem;flex:0 0 auto;display:flex;flex-direction:column;gap:8px}
+      @media(min-width:640px){.wl-boot-hero-img{aspect-ratio:21/9}.wl-boot-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));overflow:visible}.wl-boot-grid-item{width:auto}}
+      @media(min-width:768px){.wl-boot-shell{padding:88px 24px 32px 100px}.wl-boot-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
+      @media(min-width:1024px){.wl-boot-shell{padding:88px 24px 32px 264px}.wl-boot-grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
       html.dark .wl-boot-shell{background:#141418;color:#F4F4F5}
       html.dark .wl-boot-card{background:#1E1F26;border-color:#2D2E38;box-shadow:3px 3px 0 #09090B}
       html.dark .wl-boot-btn{border-color:#2D2E38;box-shadow:2px 2px 0 #09090B}
       html.dark .wl-boot-sk{background:linear-gradient(90deg,#262832 25%,#323544 50%,#262832 75%);background-size:200% 100%}
       @keyframes wl-shimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+      @media(prefers-reduced-motion:reduce){.wl-boot-sk{animation:none}}
     </style>
     <div class="wl-boot-shell" aria-busy="true" aria-label="Đang tải WaveLink Audio">
       <div class="wl-boot-wrap">
@@ -171,11 +173,11 @@
           </div>
         </div>
         <div class="wl-boot-grid">
-          <div class="wl-boot-card" style="padding:10px;display:flex;flex-direction:column;gap:8px;"><div class="wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:90%;"></div></div>
-          <div class="wl-boot-card" style="padding:10px;display:flex;flex-direction:column;gap:8px;"><div class="wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:80%;"></div></div>
-          <div class="wl-boot-card" style="padding:10px;display:flex;flex-direction:column;gap:8px;"><div class="wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:85%;"></div></div>
-          <div class="wl-boot-card" style="padding:10px;display:flex;flex-direction:column;gap:8px;"><div class="wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:75%;"></div></div>
-          <div class="wl-boot-card" style="padding:10px;display:flex;flex-direction:column;gap:8px;"><div class="wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:82%;"></div></div>
+          <div class="wl-boot-grid-item"><div class="wl-boot-card wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:90%;"></div></div>
+          <div class="wl-boot-grid-item"><div class="wl-boot-card wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:80%;"></div></div>
+          <div class="wl-boot-grid-item"><div class="wl-boot-card wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:85%;"></div></div>
+          <div class="wl-boot-grid-item"><div class="wl-boot-card wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:75%;"></div></div>
+          <div class="wl-boot-grid-item"><div class="wl-boot-card wl-boot-sk" style="aspect-ratio:3/4;"></div><div class="wl-boot-sk" style="height:14px;width:82%;"></div></div>
         </div>
       </div>
     </div>

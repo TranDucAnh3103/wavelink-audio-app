@@ -166,6 +166,7 @@ body {
   flex-direction: column;
   background-color: transparent;
   color: var(--ink-primary);
+  overflow-x: clip;
 }
 
 .pb-safe {
@@ -307,6 +308,48 @@ body {
   .card-comic-interactive:active {
     transform: translate(1.5px, 1.5px);
     box-shadow: 1.5px 1.5px 0 var(--shadow-ink);
+  }
+
+  /* Stretched-link card pattern: whole card navigates via primary a.card-link while independent controls stay above */
+  .card-stretched {
+    transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
+  }
+  .card-stretched:has(a.card-link) {
+    position: relative;
+    cursor: pointer;
+  }
+  .card-stretched a.card-link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+  }
+  .card-stretched:has(a.card-link) :is(button, a:not(.card-link), input, select, textarea) {
+    position: relative;
+    z-index: 1;
+  }
+  .card-stretched a.card-link:focus-visible {
+    outline: none;
+  }
+  .card-stretched:has(a.card-link:focus-visible) {
+    outline: 3px solid var(--comic-blue);
+    outline-offset: 2px;
+  }
+  .card-stretched:has(a.card-link:hover) {
+    transform: translate(-1.5px, -1.5px);
+    box-shadow: 4px 4px 0 var(--shadow-ink);
+  }
+
+  .visually-hidden:where(:not(:focus-within, :active)) {
+    position: absolute !important;
+    clip-path: inset(50%) !important;
+    overflow: hidden !important;
+    width: 1px !important;
+    height: 1px !important;
+    margin: -1px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: nowrap !important;
   }
 
   /* Badges */
@@ -601,7 +644,7 @@ body {
     transition: transform 0.15s ease, box-shadow 0.15s ease;
   }
 
-  /* Shimmer Skeleton */
+  /* Shimmer Skeleton: single lightweight animation to avoid double-animation CPU cost */
   .skeleton-shimmer {
     background: linear-gradient(
       90deg,
@@ -610,7 +653,10 @@ body {
       var(--shimmer-base) 75%
     );
     background-size: 200% 100%;
-    animation: comicShimmer 1.4s ease-in-out infinite;
+    animation: comicShimmer 1.6s ease-in-out infinite;
+  }
+  .skeleton-shimmer.animate-pulse {
+    animation: comicShimmer 1.6s ease-in-out infinite;
   }
 
   /* Live Audio Equalizer Animation */
@@ -823,9 +869,21 @@ progress.loading-spinner:indeterminate {
     --arc-end: 158deg;
   }
 
+  .skeleton-shimmer,
+  .skeleton-shimmer.animate-pulse,
+  .animate-pulse,
+  .comic-eq-bar,
+  .spin-disc,
+  .fade-in-comic {
+    animation: none !important;
+  }
+
   .liquid-glass-bar,
   .liquid-glass-circle,
-  .bottom-nav-comic {
+  .bottom-nav-comic,
+  .card-comic-interactive,
+  .card-stretched,
+  .btn-comic {
     transition-duration: 0.01ms !important;
   }
 }

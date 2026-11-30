@@ -410,14 +410,16 @@ describe('UX Upgrades: Library Pagination, Hybrid Swap, Loading Spinner & Retry,
     );
 
     const card1 = await screen.findByTestId('episode-card-1');
-    expect(card1).toHaveTextContent('Tập 1 (00:00:00 - 04:00:00)');
+    expect(card1).toHaveTextContent('Tập 1');
+    expect(card1.textContent).not.toContain('00:00:00');
     // Small redundant sub-line ("00:00 - 04:00:00 · 0%") must not exist
     expect(card1.textContent).not.toContain('· 0%');
-    expect(card1.textContent).toBe('T1Tập 1 (00:00:00 - 04:00:00)CHƯA NGHE');
+    expect(card1.textContent).toBe('T1Tập 1CHƯA NGHE');
     expect(screen.getByTestId('episode-status-badge-1')).toHaveTextContent('CHƯA NGHE');
 
-    // Episode without time in title gets time range formatted inline, and shows ĐÃ NGHE 35%
-    expect(screen.getByTestId('episode-card-2')).toHaveTextContent('Tập 2 (04:00:00 - 06:00:00)');
+    // Episode list strips time ranges cleanly and displays ĐÃ NGHE 35%
+    expect(screen.getByTestId('episode-card-2')).toHaveTextContent('Tập 2');
+    expect(screen.getByTestId('episode-card-2').textContent).not.toContain('04:00:00');
     expect(screen.getByTestId('episode-status-badge-2')).toHaveTextContent('ĐÃ NGHE 35%');
     expect(screen.getByTestId('episode-status-badge-3')).toHaveTextContent('ĐÃ XONG');
 
