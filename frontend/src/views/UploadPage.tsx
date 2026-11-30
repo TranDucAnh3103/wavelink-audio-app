@@ -79,6 +79,18 @@ export const UploadPage: React.FC = () => {
 
   const checkDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initialQueryUrlAppliedRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (checkDebounceRef.current) {
+        clearTimeout(checkDebounceRef.current);
+        checkDebounceRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (categories.length > 0 && !categoryId) {
@@ -244,6 +256,7 @@ export const UploadPage: React.FC = () => {
   };
 
   const checkURL = async (rawUrl: string) => {
+    if (!isMountedRef.current) return;
     const trimmed = rawUrl.trim();
     if (!trimmed) {
       setPreviewData(null);
@@ -261,6 +274,7 @@ export const UploadPage: React.FC = () => {
     setUrlError(null);
     try {
       const data = await api.audio.previewYouTube(trimmed, isLive);
+      if (!isMountedRef.current) return;
       if (data && data.title) {
         setPreviewData(data);
         autoScanMetadata(data.title, data.description);
@@ -270,6 +284,7 @@ export const UploadPage: React.FC = () => {
           setDurationInput(formatDuration(data.durationSeconds));
         } else {
           const resolvedDur = await resolveYouTubeDurationViaIframe(videoId);
+          if (!isMountedRef.current) return;
           if (resolvedDur === -1) {
             setUrlError('Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát');
             setPreviewData(null);
@@ -289,6 +304,7 @@ export const UploadPage: React.FC = () => {
       }
     } catch (err: unknown) {
       const probeDur = await resolveYouTubeDurationViaIframe(videoId);
+      if (!isMountedRef.current) return;
       if (probeDur > 0) {
         setPreviewData({
           videoId,
@@ -307,7 +323,9 @@ export const UploadPage: React.FC = () => {
         setDurationInput('');
       }
     } finally {
-      setIsChecking(false);
+      if (isMountedRef.current) {
+        setIsChecking(false);
+      }
     }
   };
 

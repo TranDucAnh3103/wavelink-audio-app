@@ -13,6 +13,8 @@ export const YouTubeEngineHost: React.FC = () => {
   const backgroundResumeAttempts = useRef<number>(0);
   const backgroundResumeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const backgroundResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bufferingRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rateEnforceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const instanceId = instanceIdRef.current;
@@ -159,7 +161,11 @@ export const YouTubeEngineHost: React.FC = () => {
               if (state === 3) {
                 const bufferRate = currentStore.playbackRate || 1.0;
                 if (bufferRate !== 1.0) {
-                  setTimeout(() => {
+                  if (bufferingRetryTimer.current) {
+                    clearTimeout(bufferingRetryTimer.current);
+                  }
+                  bufferingRetryTimer.current = setTimeout(() => {
+                    bufferingRetryTimer.current = null;
                     if (
                       playerRef.current &&
                       usePlayerStore.getState().activeEngine === 'youtube' &&
@@ -289,7 +295,11 @@ export const YouTubeEngineHost: React.FC = () => {
           } catch {}
         }
         // Enforce rate sau delay để YouTube player kịp recover từ background
-        setTimeout(() => {
+        if (rateEnforceTimer.current) {
+          clearTimeout(rateEnforceTimer.current);
+        }
+        rateEnforceTimer.current = setTimeout(() => {
+          rateEnforceTimer.current = null;
           if (usePlayerStore.getState().activeEngine !== 'youtube') return;
           const currentYtRate = playerRef.current?.getPlaybackRate?.();
           const latestDesiredRate = usePlayerStore.getState().playbackRate || 1.0;
@@ -332,7 +342,11 @@ export const YouTubeEngineHost: React.FC = () => {
           }
         } catch {}
       }
-      setTimeout(() => {
+      if (rateEnforceTimer.current) {
+        clearTimeout(rateEnforceTimer.current);
+      }
+      rateEnforceTimer.current = setTimeout(() => {
+        rateEnforceTimer.current = null;
         if (usePlayerStore.getState().activeEngine !== 'youtube') return;
         const currentYtRate = playerRef.current?.getPlaybackRate?.();
         const latestDesiredRate = usePlayerStore.getState().playbackRate || 1.0;
@@ -358,6 +372,14 @@ export const YouTubeEngineHost: React.FC = () => {
       if (backgroundResetTimer.current) {
         clearTimeout(backgroundResetTimer.current);
         backgroundResetTimer.current = null;
+      }
+      if (bufferingRetryTimer.current) {
+        clearTimeout(bufferingRetryTimer.current);
+        bufferingRetryTimer.current = null;
+      }
+      if (rateEnforceTimer.current) {
+        clearTimeout(rateEnforceTimer.current);
+        rateEnforceTimer.current = null;
       }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('focus', handleWindowFocus);

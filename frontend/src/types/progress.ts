@@ -4,6 +4,7 @@ export interface ProgressPayload {
   positionSeconds: number;
   progressPercent: number;
   completed?: boolean;
+  forceReset?: boolean;
 }
 
 export interface AudioProgressInfo {

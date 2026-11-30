@@ -19,10 +19,14 @@ import {
 import {
   saveLocalProgressSnapshot,
   readLocalProgressSnapshot,
+  readLocalEpisodeProgressSnapshot,
   saveLastPlaybackSession,
   readLastPlaybackSession,
   setProgressSnapshotOwner,
 } from '@/lib/progressSnapshot';
+import { progressService } from '@/services/progressService';
+import { notificationService } from '@/services/notificationService';
+import { axiosClient } from '@/lib/axiosClient';
 import { HtmlAudioEngine } from '@/lib/audio/HtmlAudioEngine';
 import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
 import { useAuthStore } from '@/stores/authStore';
@@ -34,6 +38,7 @@ import { historyService } from '@/services/historyService';
 import { categoryService } from '@/services/categoryService';
 import { tagService } from '@/services/tagService';
 import { statsService } from '@/services/statsService';
+import { api } from '@/services/api';
 import type { AudioItem } from '@/types';
 
 const makeAudio = (id: number, title: string, overrides?: Partial<AudioItem>): AudioItem => ({
@@ -643,5 +648,242 @@ describe('Comprehensive UX, Hero/History Sync, Switching & PWA Lifecycle', () =>
     startBackgroundAudio({ engine: 'stream' });
     expect(document.getElementById('wl-native-audio-anchor')).toBeNull();
     expect(document.getElementById('wavelink-bg-audio-anchor')).toBeNull();
+  });
+
+  it('TC26-TC28: Preserves auth session on transient /auth/me failure, never resets playback position to 0 after pause/error, and blocks background YouTube fallback', async () => {
+    // TC26: Transient network / 502 on /auth/me MUST preserve cached user & local progress
+    const cachedUser = { id: 101, username: 'User A', role: 'USER' as const, isGuest: false };
+    localStorage.setItem('auth_token', 'tok_a');
+    localStorage.setItem('auth_user', JSON.stringify(cachedUser));
+    setProgressSnapshotOwner(101);
+    saveLocalProgressSnapshot({
+      audioId: 55,
+      episodeId: 5502,
+      episodeNumber: 2,
+      positionSeconds: 1420,
+      duration: 14400,
+      progressPercent: 10,
+      updatedAt: Date.now(),
+    });
+    vi.spyOn(api, 'init').mockResolvedValue(true);
+    vi.spyOn(api.auth, 'getMe').mockRejectedValue(new Error('502 Bad Gateway'));
+
+    useAuthStore.setState({ user: null, token: null, isInitialized: false });
+    await useAuthStore.getState().initAuth();
+    expect(useAuthStore.getState().user?.id).toBe(101);
+    expect(localStorage.getItem('auth_token')).toBe('tok_a');
+    expect(readLocalProgressSnapshot(55)?.positionSeconds).toBe(1420);
+
+    // TC27: Stream pauses / drops currentTime to 0 -> pressing Play / Nghe tiếp seeks back to 1420 instead of resetting to 0
+    const audioEl = document.createElement('audio');
+    let readyStateVal = 4;
+    let currentTimeVal = 1420;
+    Object.defineProperty(audioEl, 'readyState', {
+      configurable: true,
+      get: () => readyStateVal,
+    });
+    Object.defineProperty(audioEl, 'currentTime', {
+      configurable: true,
+      get: () => currentTimeVal,
+      set: (v: number) => {
+        currentTimeVal = v;
+      },
+    });
+    Object.defineProperty(audioEl, 'duration', {
+      configurable: true,
+      get: () => 14400,
+    });
+    audioEl.load = vi.fn();
+    audioEl.play = vi.fn().mockResolvedValue(undefined);
+    audioEl.pause = vi.fn();
+
+    vi.spyOn(audioService, 'getStreamToken').mockResolvedValue({
+      streamToken: 'tok_55',
+      videoId: 'yt_vid_55',
+      streamPath: '/stream/yt_vid_55?st=tok_55',
+      streamUrl: 'https://cdn.example.com/55.mp3',
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    });
+
+    const track55 = makeAudio(55, 'Truyện Giữ Vị Trí');
+    usePlayerStore.setState({ activeEngine: 'stream' });
+    usePlayerStore.getState().setAudioElement(audioEl);
+    usePlayerStore.getState().play(track55, track55.episodes![0], 1420);
+    await vi.waitFor(() => {
+      expect(audioEl.src).toContain('55.mp3');
+    });
+    audioEl.dispatchEvent(new Event('loadedmetadata'));
+    audioEl.dispatchEvent(new Event('playing'));
+
+    // Pause, then simulate OS/browser reclaiming decoder and resetting audioEl.currentTime to 0
+    usePlayerStore.getState().pause();
+    expect(usePlayerStore.getState().currentTime).toBe(1420);
+    currentTimeVal = 0;
+
+    // User taps Play -> HtmlAudioEngine seeks back to 1420 BEFORE playing, and timeupdate(0) is ignored
+    usePlayerStore.getState().togglePlay();
+    expect(currentTimeVal).toBe(1420);
+    // Even if browser fires a spurious timeupdate at 0s, playerStore.currentTime stays 1420
+    currentTimeVal = 0;
+    audioEl.dispatchEvent(new Event('timeupdate'));
+    expect(usePlayerStore.getState().currentTime).toBe(1420);
+
+    // Same if stream errored (`playbackStatus: 'error'`) -> togglePlay retries at preserved 1420s
+    const retrySpy = vi.spyOn(usePlayerStore.getState(), 'retryPlayback');
+    act(() => {
+      usePlayerStore.setState({ isPlaying: false, playbackStatus: 'error', playbackError: 'Network lost' });
+    });
+    usePlayerStore.getState().togglePlay();
+    expect(retrySpy).toHaveBeenCalledTimes(1);
+    retrySpy.mockRestore();
+
+    // TC28: While document.hidden === true, fallbackToYouTube keeps activeEngine on 'stream' with exact position
+    const origHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    try {
+      readyStateVal = 4;
+      usePlayerStore.setState({ activeEngine: 'stream', currentTime: 1420, isPlaying: true, isExplicitlyPaused: false });
+      usePlayerStore.getState().fallbackToYouTube('Background stall');
+      expect(usePlayerStore.getState().activeEngine).toBe('stream');
+      expect(usePlayerStore.getState().currentTime).toBe(1420);
+      expect(usePlayerStore.getState().playbackStatus).toBe('error');
+    } finally {
+      if (origHidden) {
+        Object.defineProperty(document, 'hidden', origHidden);
+      } else {
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+      }
+    }
+  });
+
+  it('TC29-TC31: Episode switch preserves local progress, offline queue resists zero-overwrite & WS cleanup cancels reconnect timer', async () => {
+    setProgressSnapshotOwner(202);
+    localStorage.setItem('auth_token', 'tok_202');
+
+    // TC29: Lưu tiến độ Tập 2 (910s) rồi chuyển sang Tập 3 (180s) -> quay lại bấm Tập 2 trên UI phải khôi phục 910s chứ không reset 0s
+    saveLocalProgressSnapshot({
+      audioId: 77,
+      episodeId: 772,
+      episodeNumber: 2,
+      positionSeconds: 910,
+      duration: 14400,
+      progressPercent: 6,
+      updatedAt: Date.now() - 10_000,
+    });
+    saveLocalProgressSnapshot({
+      audioId: 77,
+      episodeId: 773,
+      episodeNumber: 3,
+      positionSeconds: 180,
+      duration: 14400,
+      progressPercent: 1,
+      updatedAt: Date.now(),
+    });
+
+    expect(readLocalEpisodeProgressSnapshot(77, 772)?.positionSeconds).toBe(910);
+    expect(readLocalEpisodeProgressSnapshot(77, 773)?.positionSeconds).toBe(180);
+
+    const staleAudio77 = makeAudio(77, 'Truyện Nhiều Tập Chống Reset', {
+      currentEpisodeId: 773,
+      currentEpisodeNumber: 3,
+      lastPositionSeconds: 0,
+      episodes: [
+        { id: 771, audioId: 77, episodeNumber: 1, title: 'Tập 1', startSeconds: 0, endSeconds: 14400, duration: 14400, positionSeconds: 0, progressPercent: 0, completed: false },
+        { id: 772, audioId: 77, episodeNumber: 2, title: 'Tập 2', startSeconds: 14400, endSeconds: 28800, duration: 14400, positionSeconds: 0, progressPercent: 0, completed: false },
+        { id: 773, audioId: 77, episodeNumber: 3, title: 'Tập 3', startSeconds: 28800, endSeconds: 43200, duration: 14400, positionSeconds: 0, progressPercent: 0, completed: false },
+      ],
+    });
+    vi.spyOn(audioService, 'getAudioById').mockResolvedValue(staleAudio77);
+    vi.spyOn(api.progress, 'updateProgress').mockResolvedValue(undefined);
+
+    usePlayerStore.setState({
+      currentAudio: null,
+      currentEpisode: null,
+      currentTime: 0,
+      isPlaying: false,
+      playbackStatus: 'idle',
+      playbackError: null,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/player/77']}>
+          <Routes>
+            <Route path="/player/:id" element={<PlayerPage initialAudio={staleAudio77} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const ep2Card = await screen.findByTestId('episode-card-2');
+    fireEvent.click(ep2Card);
+    expect(usePlayerStore.getState().currentEpisode?.id).toBe(772);
+    expect(usePlayerStore.getState().currentTime).toBe(910);
+
+    // Chuyển tập tiếp theo bằng prevEpisode / nextEpisode cũng không ghi đè mốc Tập 3 về 0s
+    usePlayerStore.getState().nextEpisode();
+    expect(usePlayerStore.getState().currentEpisode?.id).toBe(773);
+    expect(usePlayerStore.getState().currentTime).toBe(180);
+
+    // TC30: Offline queue không cho phép payload 0s ghi đè item > 15s và giữ lại item chưa sync được khi lỗi giữa chừng
+    progressService.enqueueOfflineProgress({
+      audioId: 88,
+      episodeId: 881,
+      positionSeconds: 650,
+      progressPercent: 10,
+      completed: false,
+    });
+    progressService.enqueueOfflineProgress({
+      audioId: 88,
+      episodeId: 881,
+      positionSeconds: 0,
+      progressPercent: 0,
+      completed: false,
+    });
+    progressService.enqueueOfflineProgress({
+      audioId: 89,
+      episodeId: 891,
+      positionSeconds: 320,
+      progressPercent: 5,
+      completed: false,
+    });
+
+    const queuedBefore = JSON.parse(localStorage.getItem('offline_progress_queue') || '[]');
+    expect(queuedBefore).toHaveLength(2);
+    expect(queuedBefore[0].positionSeconds).toBe(650);
+
+    const putSpy = vi
+      .spyOn(axiosClient, 'put')
+      .mockResolvedValueOnce({ data: {} })
+      .mockRejectedValueOnce(new Error('Network down'));
+
+    const synced = await progressService.syncOfflineQueue();
+    expect(synced).toBe(1);
+    const queuedAfter = JSON.parse(localStorage.getItem('offline_progress_queue') || '[]');
+    expect(queuedAfter).toHaveLength(1);
+    expect(queuedAfter[0].audioId).toBe(89);
+    putSpy.mockRestore();
+
+    // TC31: Cleanup WebSocket notification hủy timer reconnect 5s
+    vi.useFakeTimers();
+    const createdSockets: Array<{ onclose?: () => void; close: ReturnType<typeof vi.fn> }> = [];
+    const OriginalWS = window.WebSocket;
+    (window as unknown as { WebSocket: unknown }).WebSocket = vi.fn().mockImplementation(() => {
+      const sock = { readyState: 1, send: vi.fn(), close: vi.fn() };
+      createdSockets.push(sock);
+      return sock;
+    });
+    try {
+      const disconnect = notificationService.connectWebSocket(() => {});
+      expect(createdSockets).toHaveLength(1);
+      createdSockets[0].onclose?.();
+      disconnect();
+      vi.advanceTimersByTime(6000);
+      expect(createdSockets).toHaveLength(1);
+    } finally {
+      (window as unknown as { WebSocket: unknown }).WebSocket = OriginalWS;
+      vi.useRealTimers();
+    }
   });
 });

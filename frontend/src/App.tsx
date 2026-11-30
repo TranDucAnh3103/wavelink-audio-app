@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useLayoutEffect } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from '@/lib/queryClient';
@@ -11,7 +11,12 @@ import { initMobileBridge } from '@/lib/mobileBridge';
 import { registerPwaServiceWorker } from '@/lib/pwa';
 
 export const App: React.FC = () => {
-  const { initAuth } = useAuthStore();
+  const { initAuth, hydrateFromCache } = useAuthStore();
+
+  useLayoutEffect(() => {
+    // Restore cached user ownership before child MainLayout hydrates last playback session
+    hydrateFromCache();
+  }, [hydrateFromCache]);
 
   useEffect(() => {
     initAuth();

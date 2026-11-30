@@ -27,6 +27,7 @@ type UpdateProgressRequest struct {
 	PositionSeconds int     `json:"positionSeconds"`
 	ProgressPercent float64 `json:"progressPercent"`
 	Completed       bool    `json:"completed"`
+	ForceReset      bool    `json:"forceReset"`
 }
 
 type BatchProgressRequest struct {
@@ -67,6 +68,17 @@ func (h *Handler) UpdateProgress(c *gin.Context) {
 
 	// Tính toán qua Pure Function bảo đảm giới hạn và % chuẩn
 	calc := logic.CalculateProgress(req.PositionSeconds, dur)
+
+	// Bảo vệ chống request cũ/lỗi mạng ghi đè tiến trình hợp lệ xuống <= 5s khi không có cờ forceReset
+	var existing domain.ListeningProgress
+	if !req.ForceReset && calc.PositionSeconds <= 5 {
+		if err := h.db.Where("user_id = ? AND episode_id = ?", userID, req.EpisodeID).First(&existing).Error; err == nil {
+			if !existing.Completed && existing.PositionSeconds > 15 {
+				response.OK(c, existing, nil)
+				return
+			}
+		}
+	}
 
 	prog := domain.ListeningProgress{
 		UserID:          userID,
@@ -113,6 +125,18 @@ func (h *Handler) BatchUpdateProgress(c *gin.Context) {
 		return
 	}
 
+	episodeIDs := make([]uint, 0, len(req.Items))
+	for _, item := range req.Items {
+		episodeIDs = append(episodeIDs, item.EpisodeID)
+	}
+	existingByEp := make(map[uint]domain.ListeningProgress)
+	var existingRows []domain.ListeningProgress
+	if err := h.db.Where("user_id = ? AND episode_id IN ?", userID, episodeIDs).Find(&existingRows).Error; err == nil {
+		for _, row := range existingRows {
+			existingByEp[row.EpisodeID] = row
+		}
+	}
+
 	now := time.Now().UTC()
 	var progs []domain.ListeningProgress
 	for _, item := range req.Items {
@@ -123,6 +147,12 @@ func (h *Handler) BatchUpdateProgress(c *gin.Context) {
 		}
 
 		calc := logic.CalculateProgress(item.PositionSeconds, dur)
+		if !item.ForceReset && calc.PositionSeconds <= 5 {
+			if existing, ok := existingByEp[item.EpisodeID]; ok && !existing.Completed && existing.PositionSeconds > 15 {
+				continue
+			}
+		}
+
 		progs = append(progs, domain.ListeningProgress{
 			UserID:          userID,
 			AudioID:         item.AudioID,
@@ -133,6 +163,11 @@ func (h *Handler) BatchUpdateProgress(c *gin.Context) {
 			Completed:       calc.Completed || item.Completed,
 			UpdatedAt:       now,
 		})
+	}
+
+	if len(progs) == 0 {
+		response.OK(c, gin.H{"count": 0}, nil)
+		return
 	}
 
 	err := h.db.Clauses(clause.OnConflict{

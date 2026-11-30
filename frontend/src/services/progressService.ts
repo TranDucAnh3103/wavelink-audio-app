@@ -7,6 +7,24 @@ import { markLocalProgressServerSynced } from '@/lib/progressSnapshot';
 
 const OFFLINE_QUEUE_KEY = 'offline_progress_queue';
 
+// Giữ thứ tự tuần tự cho từng (audioId:episodeId) để tránh PUT /progress đến server sai thứ tự
+const trackRequestChains = new Map<string, Promise<void>>();
+let offlineSyncListenerBound = false;
+
+function runSerializedTrackUpdate(trackKey: string, task: () => Promise<void>): Promise<void> {
+  const prev = trackRequestChains.get(trackKey) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(task)
+    .finally(() => {
+      if (trackRequestChains.get(trackKey) === next) {
+        trackRequestChains.delete(trackKey);
+      }
+    });
+  trackRequestChains.set(trackKey, next);
+  return next;
+}
+
 export const progressService = {
   async updateProgress(payload: ProgressPayload, isLive = true): Promise<void> {
     const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
@@ -41,13 +59,16 @@ export const progressService = {
     }
 
     if (isLive && isOnline) {
-      try {
-        await axiosClient.put('/progress', payload);
-        markLocalProgressServerSynced(payload.audioId, payload.episodeId, payload.positionSeconds);
-      } catch (err) {
-        console.warn('updateProgress live API failed, saving to offline queue', err);
-        this.enqueueOfflineProgress(payload);
-      }
+      const trackKey = `${payload.audioId}:${payload.episodeId}`;
+      await runSerializedTrackUpdate(trackKey, async () => {
+        try {
+          await axiosClient.put('/progress', payload);
+          markLocalProgressServerSynced(payload.audioId, payload.episodeId, payload.positionSeconds);
+        } catch (err) {
+          console.warn('updateProgress live API failed, saving to offline queue', err);
+          this.enqueueOfflineProgress(payload);
+        }
+      });
     } else {
       this.enqueueOfflineProgress(payload);
     }
@@ -76,9 +97,18 @@ export const progressService = {
     if (typeof localStorage === 'undefined') return;
     try {
       const q: ProgressPayload[] = JSON.parse(localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
-      const idx = q.findIndex((item) => item.audioId === payload.audioId && item.episodeId === payload.episodeId);
+      const idx = q.findIndex(
+        (item) =>
+          String(item.audioId) === String(payload.audioId) &&
+          String(item.episodeId) === String(payload.episodeId)
+      );
       if (idx !== -1) {
-        q[idx] = payload;
+        const existing = q[idx];
+        const keepHigherExisting =
+          !payload.forceReset &&
+          payload.positionSeconds <= 5 &&
+          (existing.positionSeconds || 0) > 15;
+        q[idx] = keepHigherExisting ? existing : payload;
       } else {
         q.push(payload);
       }
@@ -97,11 +127,25 @@ export const progressService = {
       if (!Array.isArray(q) || q.length === 0) return 0;
 
       let syncedCount = 0;
-      for (const item of q) {
-        await axiosClient.put('/progress', item);
-        syncedCount++;
+      const remaining: ProgressPayload[] = [];
+      for (let i = 0; i < q.length; i++) {
+        const item = q[i];
+        try {
+          await axiosClient.put('/progress', item);
+          markLocalProgressServerSynced(item.audioId, item.episodeId, item.positionSeconds);
+          syncedCount++;
+        } catch (err) {
+          remaining.push(...q.slice(i));
+          console.warn('syncOfflineQueue partial failure, keeping remaining items:', err);
+          break;
+        }
       }
-      localStorage.removeItem(OFFLINE_QUEUE_KEY);
+
+      if (remaining.length === 0) {
+        localStorage.removeItem(OFFLINE_QUEUE_KEY);
+      } else {
+        localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remaining));
+      }
       return syncedCount;
     } catch (err) {
       console.warn('syncOfflineQueue failed, will retry later:', err);
@@ -111,11 +155,14 @@ export const progressService = {
 
   initOfflineSyncListener(): void {
     if (typeof window !== 'undefined') {
-      window.addEventListener('online', () => {
-        this.syncOfflineQueue();
-      });
+      if (!offlineSyncListenerBound) {
+        offlineSyncListenerBound = true;
+        window.addEventListener('online', () => {
+          void this.syncOfflineQueue();
+        });
+      }
       if (navigator.onLine) {
-        this.syncOfflineQueue();
+        void this.syncOfflineQueue();
       }
     }
   },

@@ -320,7 +320,7 @@ export const ProfilePage: React.FC = () => {
             e.episodeNumber === targetAudio.currentEpisodeNumber
         ) ||
         targetAudio.episodes?.[0];
-      play(targetAudio, targetEp, pos);
+      play(targetAudio, targetEp, pos > 0 ? pos : undefined);
       navigate(buildPlayerPath(targetAudio));
     }
   };

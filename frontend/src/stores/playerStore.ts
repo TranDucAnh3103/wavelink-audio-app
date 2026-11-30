@@ -23,6 +23,7 @@ import {
   markLocalProgressServerSynced,
   readCachedStreamUrl,
   readLastPlaybackSession,
+  readLocalEpisodeProgressSnapshot,
   readLocalProgressSnapshot,
   saveLastPlaybackSession,
   saveLocalProgressSnapshot,
@@ -67,6 +68,7 @@ let lastLocalSavedPos = -1;
 let lastServerSaveAt = 0;
 let lastServerSavedPos = -1;
 let lastStreamMediaSessionTs = 0;
+let lastResumeOrSeekAt = 0;
 let pendingHydratedStreamPreload: { videoId: string; autoplay: boolean } | null = null;
 let lastHtmlTimeUiUpdateAt = 0;
 let ytTrackSwitchUntil = 0;
@@ -763,6 +765,32 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     stopBackgroundAudio();
     stopMediaSessionKeeper();
 
+    // Never fall back to foreground-only YouTube iframe while the PWA/tab is backgrounded on mobile;
+    // preserve exact stream position & show recoverable error instead of letting OS kill the audio session.
+    const isBackground = typeof document !== 'undefined' && document.hidden;
+    if (isBackground && (shouldPreferDirectStream() || getAudioEngineMode() === 'stream')) {
+      set({
+        activeEngine: 'stream',
+        playbackStatus: 'error',
+        isPlaying: false,
+        isBuffering: false,
+        isSwappingToStream: false,
+        isRetrying: false,
+        retryAttempt: 0,
+        bufferingStartedAt: null,
+        playbackError: reason || 'Kết nối phát nền bị gián đoạn. Chạm Thử lại để tiếp tục đúng vị trí.',
+      });
+      updateMediaSession(
+        false,
+        state.currentAudio,
+        state.currentEpisode,
+        state.currentTime,
+        state.duration,
+        state.playbackRate
+      );
+      return;
+    }
+
     const canPlayYouTube = Boolean(state.currentAudio && ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function');
     set({
       activeEngine: 'youtube',
@@ -910,27 +938,45 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       posInEp = seekSeconds;
     } else {
       if (
+        prevAudio &&
+        prevEp &&
+        String(prevAudio.id) === String(audio.id) &&
+        String(prevEp.id) === String(targetEpisode.id) &&
+        prevTime > 0
+      ) {
+        posInEp = prevTime;
+      }
+      if (
+        posInEp <= 0 &&
         audio.lastPositionSeconds &&
         (audio.currentEpisodeNumber === targetEpisode.episodeNumber ||
           audio.currentEpisodeId === targetEpisode.id ||
           !audio.currentEpisodeNumber)
       ) {
         posInEp = audio.lastPositionSeconds;
-      } else if (targetEpisode.positionSeconds) {
+      } else if (posInEp <= 0 && targetEpisode.positionSeconds) {
         posInEp = targetEpisode.positionSeconds;
       }
 
-      const localSnap = readLocalProgressSnapshot(audio.id);
-      if (localSnap && localSnap.positionSeconds > 0) {
-        const matchesEpisode =
-          String(localSnap.episodeId) === String(targetEpisode.id) ||
-          (localSnap.episodeNumber !== undefined &&
-            localSnap.episodeNumber === targetEpisode.episodeNumber);
-        if (matchesEpisode && (posInEp <= 0 || localSnap.positionSeconds > posInEp + 3)) {
-          posInEp = localSnap.positionSeconds;
+      const localEpSnap = readLocalEpisodeProgressSnapshot(audio.id, targetEpisode.id);
+      if (localEpSnap && localEpSnap.positionSeconds > 0) {
+        if (posInEp <= 0 || localEpSnap.positionSeconds > posInEp + 3) {
+          posInEp = localEpSnap.positionSeconds;
+        }
+      } else {
+        const localSnap = readLocalProgressSnapshot(audio.id);
+        if (localSnap && localSnap.positionSeconds > 0) {
+          const matchesEpisode =
+            String(localSnap.episodeId) === String(targetEpisode.id) ||
+            (localSnap.episodeNumber !== undefined &&
+              localSnap.episodeNumber === targetEpisode.episodeNumber);
+          if (matchesEpisode && (posInEp <= 0 || localSnap.positionSeconds > posInEp + 3)) {
+            posInEp = localSnap.positionSeconds;
+          }
         }
       }
     }
+    lastResumeOrSeekAt = Date.now();
     const epWasCompleted =
       Boolean(targetEpisode.completed) || (targetEpisode.progressPercent || 0) >= 95;
     const isAtEpisodeEnd = posInEp >= Math.max(1, duration - 5);
@@ -1100,7 +1146,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       startPolling(); // Used for sleep timer check in stream mode
       startHeartbeat();
       startBackgroundAudio({ engine: 'stream' });
-      stopMediaSessionKeeper();
+      if (shouldPreferDirectStream()) {
+        startMediaSessionKeeper(onWorkerMediaTick);
+      } else {
+        stopMediaSessionKeeper();
+      }
     } else {
       rateCoordinator.onVideoLoaded(audio.youtubeVideoId);
 
@@ -1154,6 +1204,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     const nextPlaying = !isPlaying;
 
+    if (nextPlaying && (state.playbackError || state.playbackStatus === 'error')) {
+      get().retryPlayback();
+      return;
+    }
+
+    if (nextPlaying) {
+      lastResumeOrSeekAt = Date.now();
+    }
+
     if (isStreamEngineActive(state)) {
       if (nextPlaying) {
         const isCompletedAtEnd =
@@ -1168,7 +1227,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           get().play(currentAudio, state.currentEpisode, state.currentTime);
           return;
         }
-        void htmlAudioEngine.play();
+        const targetAbsPos =
+          (state.currentEpisode?.startSeconds || 0) + Math.max(0, state.currentTime || 0);
+        void htmlAudioEngine.play(targetAbsPos);
       } else {
         htmlAudioEngine.pause();
       }
@@ -1183,7 +1244,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         startPolling();
         startHeartbeat();
         startBackgroundAudio({ engine: 'stream' });
-        stopMediaSessionKeeper();
+        if (shouldPreferDirectStream()) {
+          startMediaSessionKeeper(onWorkerMediaTick);
+        } else {
+          stopMediaSessionKeeper();
+        }
       } else {
         saveCurrentProgress();
         stopPolling();
@@ -1212,10 +1277,22 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       const ytNeedsLoad =
         !ytPlayerInstance ||
         (loadedVid && loadedVid !== currentAudio.youtubeVideoId) ||
-        (!loadedVid && (ytState === undefined || ytState === -1 || ytState === 5));
+        ytState === undefined ||
+        ytState === -1 ||
+        ytState === 0 ||
+        (!loadedVid && ytState === 5);
       if (ytNeedsLoad) {
         get().play(currentAudio, state.currentEpisode, state.currentTime);
         return;
+      }
+      if (state.currentTime > 3 && typeof ytPlayerInstance.getCurrentTime === 'function') {
+        try {
+          const epStart = state.currentEpisode?.startSeconds || 0;
+          const ytCur = ytPlayerInstance.getCurrentTime();
+          if (typeof ytCur === 'number' && ytCur - epStart <= 2) {
+            ytPlayerInstance.seekTo?.(epStart + state.currentTime, true);
+          }
+        } catch {}
       }
     }
 
@@ -1317,6 +1394,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   resume: () => {
     const state = get();
+    if (state.currentAudio && (state.playbackError || state.playbackStatus === 'error')) {
+      get().retryPlayback();
+      return;
+    }
+    lastResumeOrSeekAt = Date.now();
     if (state.currentAudio) {
       const configuredMode = getAudioEngineMode();
       const canRecoverStream =
@@ -1338,7 +1420,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           get().play(state.currentAudio, state.currentEpisode, state.currentTime);
           return;
         }
-        void htmlAudioEngine.play();
+        const targetAbsPos =
+          (state.currentEpisode?.startSeconds || 0) + Math.max(0, state.currentTime || 0);
+        void htmlAudioEngine.play(targetAbsPos);
         set({
           isPlaying: true,
           playbackStatus: 'playing',
@@ -1348,7 +1432,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         startPolling();
         startHeartbeat();
         startBackgroundAudio({ engine: 'stream' });
-        stopMediaSessionKeeper();
+        if (shouldPreferDirectStream()) {
+          startMediaSessionKeeper(onWorkerMediaTick);
+        } else {
+          stopMediaSessionKeeper();
+        }
         updateMediaSession(true, state.currentAudio, state.currentEpisode, state.currentTime, state.duration, state.playbackRate);
         return;
       }
@@ -1366,10 +1454,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
             : undefined;
         const ytNeedsLoad =
           (loadedVid && state.currentAudio && loadedVid !== state.currentAudio.youtubeVideoId) ||
-          (!loadedVid && (ytState === undefined || ytState === -1 || ytState === 5));
+          ytState === undefined ||
+          ytState === -1 ||
+          ytState === 0 ||
+          (!loadedVid && ytState === 5);
         if (ytNeedsLoad && state.currentAudio) {
           get().play(state.currentAudio, state.currentEpisode, state.currentTime);
           return;
+        }
+        if (state.currentTime > 3 && typeof ytPlayerInstance.getCurrentTime === 'function') {
+          const epStart = state.currentEpisode?.startSeconds || 0;
+          const ytCur = ytPlayerInstance.getCurrentTime();
+          if (typeof ytCur === 'number' && ytCur - epStart <= 2) {
+            ytPlayerInstance.seekTo?.(epStart + state.currentTime, true);
+          }
         }
         ytPlayerInstance.playVideo();
         rateCoordinator.applyRate('resume_playback');
@@ -1394,11 +1492,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     clearVideoStreamFailed(currentAudio.youtubeVideoId);
 
     const ep = currentEpisode || currentAudio.episodes?.[0] || null;
-    const livePos = getLivePlaybackPositionSeconds();
+    let livePos = getLivePlaybackPositionSeconds();
+    if (livePos <= 0 && ep) {
+      const snap = readLocalProgressSnapshot(currentAudio.id);
+      if (
+        snap &&
+        snap.positionSeconds > 0 &&
+        (String(snap.episodeId) === String(ep.id) ||
+          (snap.episodeNumber !== undefined && snap.episodeNumber === ep.episodeNumber))
+      ) {
+        livePos = snap.positionSeconds;
+      }
+    }
+    lastResumeOrSeekAt = Date.now();
     const absStart = (ep?.startSeconds || 0) + Math.max(0, livePos);
     const rate = state.playbackRate || getStoredPlaybackRate() || 1.0;
 
     set({
+      currentTime: livePos,
       isPlaying: true,
       isBuffering: true,
       playbackStatus: 'loading',
@@ -1435,7 +1546,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       startPolling();
       startHeartbeat();
       startBackgroundAudio({ engine: 'stream' });
-      stopMediaSessionKeeper();
+      if (shouldPreferDirectStream()) {
+        startMediaSessionKeeper(onWorkerMediaTick);
+      } else {
+        stopMediaSessionKeeper();
+      }
     } else if (ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function') {
       htmlAudioEngine.stop();
       set({ activeEngine: 'youtube', isSwappingToStream: false });
@@ -1549,6 +1664,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
 
     const clamped = Math.max(0, Math.min(seconds, maxAllowed));
+    lastResumeOrSeekAt = Date.now();
     set({ currentTime: clamped, isSeeking: true });
 
     if (seekDebounceTimer) clearTimeout(seekDebounceTimer);
@@ -1599,7 +1715,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         toast.error('Tập tiếp theo chỉ dành riêng cho thành viên VIP. Vui lòng nâng cấp gói!');
         return;
       }
-      get().play(currentAudio, nextEp, 0);
+      get().play(currentAudio, nextEp, undefined);
     }
   },
 
@@ -1612,7 +1728,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const eps = currentAudio.episodes;
     const currentIndex = eps.findIndex((e) => e.id === currentEpisode?.id);
     if (currentIndex > 0) {
-      get().play(currentAudio, eps[currentIndex - 1], 0);
+      get().play(currentAudio, eps[currentIndex - 1], undefined);
     } else {
       get().seekTo(0);
     }
@@ -2008,8 +2124,20 @@ htmlAudioEngine.on('time', (absTime, mediaDur) => {
 
   if (!store.isSeeking) {
     const epPos = Math.max(0, Math.round(absTime - startSec));
-    if (epPos === 0 && store.currentTime > 5 && (store.isBuffering || htmlAudioEngine.isLoading())) {
-      return;
+    if (epPos <= 2 && store.currentTime > 5) {
+      const expectedAbs = startSec + store.currentTime;
+      const enginePending = htmlAudioEngine.getPendingStartSeconds();
+      if (
+        store.isBuffering ||
+        htmlAudioEngine.isLoading() ||
+        enginePending > startSec + 3 ||
+        Date.now() - lastResumeOrSeekAt < 6000
+      ) {
+        if (!htmlAudioEngine.isLoading() && Math.abs(absTime - expectedAbs) > 4) {
+          htmlAudioEngine.seek(expectedAbs);
+        }
+        return;
+      }
     }
     const now = Date.now();
     const isTabHidden = typeof document !== 'undefined' && document.hidden;
@@ -2193,7 +2321,7 @@ function getLivePlaybackPositionSeconds(): number {
     const absTime = htmlAudioEngine.getTime();
     if (absTime > 0 || (startSec === 0 && storedTime <= 2)) {
       const epPos = Math.round(absTime - startSec);
-      if (epPos >= 0 && !(epPos === 0 && storedTime > 2)) {
+      if (epPos >= 0 && !(epPos <= 2 && storedTime > 3)) {
         return Math.min(epPos, maxDur);
       }
     }
@@ -2214,7 +2342,7 @@ function getLivePlaybackPositionSeconds(): number {
           (absTime > 0 || (startSec === 0 && storedTime <= 2 && ytState === 1))
         ) {
           const epPos = Math.round(absTime - startSec);
-          if (epPos >= 0 && !(epPos === 0 && storedTime > 2)) {
+          if (epPos >= 0 && !(epPos <= 2 && storedTime > 3)) {
             return Math.min(epPos, maxDur);
           }
         }
@@ -2388,7 +2516,9 @@ function pollIntervalHandler() {
 
       const epPos = Math.round(absTime - startSec);
       const isTransientZero =
-        epPos === 0 && store.currentTime > 3 && (store.isBuffering || ytStateForPos !== 1);
+        epPos <= 2 &&
+        store.currentTime > 3 &&
+        (store.isBuffering || ytStateForPos !== 1 || Date.now() - lastResumeOrSeekAt < 6000);
       if (epPos >= 0 && !isTransientZero) {
         usePlayerStore.setState({ currentTime: epPos });
         const nowYt = Date.now();
@@ -2632,6 +2762,10 @@ function saveProgressFor(
   if (!audio || !episode) return;
 
   if (currentTime <= 0 && !options?.allowResetToZero) {
+    const existingEp = readLocalEpisodeProgressSnapshot(audio.id, episode.id);
+    if (existingEp && existingEp.positionSeconds > 5) {
+      return;
+    }
     const existing = readLocalProgressSnapshot(audio.id);
     if (
       existing &&
@@ -2685,6 +2819,7 @@ function saveProgressFor(
     positionSeconds: currentTime,
     progressPercent: percent,
     completed: isCompleted,
+    ...(options?.allowResetToZero ? { forceReset: true } : {}),
   });
 
   const trackKey = `${audio.id}:${episode.id}`;
@@ -2748,6 +2883,10 @@ function flushProgressWithKeepalive() {
   if (!currentAudio || !currentEpisode) return;
   const livePos = getLivePlaybackPositionSeconds();
   if (livePos <= 0) {
+    const existingEp = readLocalEpisodeProgressSnapshot(currentAudio.id, currentEpisode.id);
+    if (existingEp && existingEp.positionSeconds > 5) {
+      return;
+    }
     const existing = readLocalProgressSnapshot(currentAudio.id);
     if (
       existing &&
