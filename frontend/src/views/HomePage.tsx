@@ -49,7 +49,8 @@ const HERO_DRAG_ACTIVATE_PX = 10;
 
 const GREETING_DISMISSED_SESSION_KEY = 'wavelink_hide_greeting_banner';
 const SERIES_BATCH_SIZE = 10;
-const HOME_AUDIO_BATCH_STEP = 36;
+const HOME_AUDIO_BATCH_STEP = 35;
+const HOME_RECENT_HISTORY_DEFAULT = 6;
 
 export interface HomePageProps {
   initialAudios?: AudioItem[];
@@ -1341,7 +1342,7 @@ export const HomePage: React.FC<HomePageProps> = ({
         </section>
       )}
 
-      {/* 9. VỪA CÀY GẦN ĐÂY (Mặc định hiển thị 3 mục gần nhất, có nút Xem tất cả toàn bộ lịch sử) */}
+      {/* 9. VỪA CÀY GẦN ĐÂY (Mặc định hiển thị 6 mục gần nhất, có nút Xem tất cả toàn bộ lịch sử) */}
       <section className="flex flex-col gap-3 content-visibility-auto">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5">
@@ -1356,7 +1357,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             )}
           </div>
           <div className="flex items-center gap-3 shrink-0">
-            {history.length > 3 && (
+            {history.length > HOME_RECENT_HISTORY_DEFAULT && (
               <button
                 type="button"
                 data-testid="home-toggle-all-history-btn"
@@ -1371,7 +1372,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               aria-label="Xem hồ sơ và lịch sử nghe"
               className="text-xs font-extrabold text-[#3A86FF] hover:underline flex items-center gap-0.5 cursor-pointer"
             >
-              <span>{history.length > 3 ? 'Hồ sơ' : 'Xem thêm'}</span>
+              <span>{history.length > HOME_RECENT_HISTORY_DEFAULT ? 'Hồ sơ' : 'Xem thêm'}</span>
               <ChevronRight className="w-4 h-4" />
             </Link>
           </div>
@@ -1379,7 +1380,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
         {history && history.length > 0 ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
-            {(showAllHistory ? history : history.slice(0, 3)).map((item) => (
+            {(showAllHistory ? history : history.slice(0, HOME_RECENT_HISTORY_DEFAULT)).map((item) => (
               <Link
                 key={`${item.audioId}-${item.episodeId}`}
                 to={buildPlayerPath({ id: item.audioId, title: item.title })}

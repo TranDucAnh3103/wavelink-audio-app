@@ -77,8 +77,8 @@ describe('Listening History Full Display & Xem tất cả Toggle', () => {
     });
   });
 
-  it('HomePage shows 3 items by default and expands to all 6 items when clicking Xem tất cả', () => {
-    mockHistoryList = makeHistoryItems(6);
+  it('HomePage shows 6 items by default and expands to all 10 items when clicking Xem tất cả', () => {
+    mockHistoryList = makeHistoryItems(10);
     const qc = createTestClient();
 
     render(
@@ -92,21 +92,21 @@ describe('Listening History Full Display & Xem tất cả Toggle', () => {
       </QueryClientProvider>
     );
 
-    expect(screen.getByText('6 bộ')).toBeInTheDocument();
+    expect(screen.getByText('10 bộ')).toBeInTheDocument();
     expect(screen.getByText('Truyện Lịch Sử Số 1')).toBeInTheDocument();
-    expect(screen.getByText('Truyện Lịch Sử Số 3')).toBeInTheDocument();
-    expect(screen.queryByText('Truyện Lịch Sử Số 4')).not.toBeInTheDocument();
+    expect(screen.getByText('Truyện Lịch Sử Số 6')).toBeInTheDocument();
+    expect(screen.queryByText('Truyện Lịch Sử Số 7')).not.toBeInTheDocument();
 
     const toggleBtn = screen.getByTestId('home-toggle-all-history-btn');
     expect(toggleBtn).toHaveTextContent('Xem tất cả');
 
     fireEvent.click(toggleBtn);
-    expect(screen.getByText('Truyện Lịch Sử Số 4')).toBeInTheDocument();
-    expect(screen.getByText('Truyện Lịch Sử Số 6')).toBeInTheDocument();
+    expect(screen.getByText('Truyện Lịch Sử Số 7')).toBeInTheDocument();
+    expect(screen.getByText('Truyện Lịch Sử Số 10')).toBeInTheDocument();
     expect(toggleBtn).toHaveTextContent('Thu gọn');
 
     fireEvent.click(toggleBtn);
-    expect(screen.queryByText('Truyện Lịch Sử Số 4')).not.toBeInTheDocument();
+    expect(screen.queryByText('Truyện Lịch Sử Số 7')).not.toBeInTheDocument();
   });
 
   it('ProfilePage displays all 15 history items beyond page size when clicking Xem tất cả', () => {
