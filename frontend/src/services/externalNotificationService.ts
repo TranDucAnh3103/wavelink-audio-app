@@ -18,6 +18,7 @@ class ExternalNotificationService {
   private swRegistration: ServiceWorkerRegistration | null = null;
   private isWatcherStarted = false;
   private watcherIntervalId: number | null = null;
+  private initialTimeoutId: number | null = null;
 
   isSupported(): boolean {
     return typeof window !== 'undefined' && 'Notification' in window && 'serviceWorker' in navigator;
@@ -175,11 +176,18 @@ class ExternalNotificationService {
       }
     };
 
-    setTimeout(checkNewAudio, 20000);
+    this.initialTimeoutId = window.setTimeout(() => {
+      this.initialTimeoutId = null;
+      void checkNewAudio();
+    }, 20000);
     this.watcherIntervalId = window.setInterval(checkNewAudio, 300000);
   }
 
   destroy() {
+    if (this.initialTimeoutId) {
+      clearTimeout(this.initialTimeoutId);
+      this.initialTimeoutId = null;
+    }
     if (this.watcherIntervalId) {
       clearInterval(this.watcherIntervalId);
       this.watcherIntervalId = null;

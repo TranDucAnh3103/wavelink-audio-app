@@ -132,8 +132,12 @@ export class HtmlAudioEngine implements AudioEngine {
     return true;
   }
 
+  getPendingStartSeconds(): number {
+    return this.pendingStartSeconds || 0;
+  }
+
   getLoadedVideoId(): string | null {
-    if (this.loadingNewStream || !this.metadataApplied || this.stopped) return null;
+    if (this.loadingNewStream || !this.metadataApplied || this.stopped || this.el?.error) return null;
     return this.loadedVideoId;
   }
 
@@ -238,10 +242,22 @@ export class HtmlAudioEngine implements AudioEngine {
           return;
         }
       }
-      this.lastProgressTime = el.currentTime || 0;
+      const cur = el.currentTime || 0;
+      // Guard against browser media decoder eviction resetting currentTime back to ~0 after pause/stall
+      if (cur <= 2 && this.pendingStartSeconds > 5) {
+        this.initialSeekTarget = this.pendingStartSeconds;
+        this.initialSeekApplied = false;
+        this.initialSeekAttempts = 0;
+        this.enforceInitialSeek(el);
+        return;
+      }
+      if (cur > 0) {
+        this.pendingStartSeconds = cur;
+      }
+      this.lastProgressTime = cur;
       this.lastProgressAt = Date.now();
       const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-      this.emit('time', el.currentTime || 0, dur);
+      this.emit('time', cur, dur);
     };
 
     const onLoadedMetadata = () => {
@@ -717,7 +733,7 @@ export class HtmlAudioEngine implements AudioEngine {
     }
   }
 
-  async play(): Promise<void> {
+  async play(expectedAbsSeconds?: number): Promise<void> {
     if (!this.el) return;
     this.stopped = false;
     this.silentPreload = false;
@@ -727,6 +743,39 @@ export class HtmlAudioEngine implements AudioEngine {
     try {
       this.el.playbackRate = this.pendingRate || 1.0;
     } catch {}
+
+    if (
+      typeof expectedAbsSeconds === 'number' &&
+      Number.isFinite(expectedAbsSeconds) &&
+      expectedAbsSeconds > 0
+    ) {
+      this.pendingStartSeconds = expectedAbsSeconds;
+    }
+
+    // Reload cleanly if element lost its source or encountered a MediaError while paused/backgrounded
+    if ((this.el.error || (!this.el.currentSrc && !this.el.src)) && this.currentOpts) {
+      const targetSec =
+        this.el.currentTime && Number.isFinite(this.el.currentTime) && this.el.currentTime > 2
+          ? this.el.currentTime
+          : this.pendingStartSeconds;
+      await this.load({
+        ...this.currentOpts,
+        startSeconds: Math.max(0, targetSec),
+        autoplay: true,
+        silentPreload: false,
+        forceReload: Boolean(this.el.error),
+      });
+      return;
+    }
+
+    // Re-seek back to saved timestamp if mobile browser cleared buffer to 0 while paused
+    if (this.pendingStartSeconds > 3 && (this.el.currentTime || 0) <= 2) {
+      this.initialSeekTarget = this.pendingStartSeconds;
+      this.initialSeekApplied = false;
+      this.initialSeekAttempts = 0;
+      this.enforceInitialSeek(this.el);
+    }
+
     try {
       await this.el.play();
       this.lastProgressAt = Date.now();
@@ -736,6 +785,12 @@ export class HtmlAudioEngine implements AudioEngine {
   }
 
   pause(): void {
+    if (this.el && this.metadataApplied && !this.loadingNewStream) {
+      const cur = Number.isFinite(this.el.currentTime) ? this.el.currentTime : 0;
+      if (cur > 0) {
+        this.pendingStartSeconds = cur;
+      }
+    }
     this.pendingAutoplay = false;
     this.shouldBePlaying = false;
     this.clearRetryTimer();
@@ -823,8 +878,13 @@ export class HtmlAudioEngine implements AudioEngine {
 
   getTime(): number {
     if (!this.el) return this.pendingStartSeconds || 0;
-    if (this.loadingNewStream || !this.metadataApplied) return this.pendingStartSeconds;
+    if (this.loadingNewStream || !this.metadataApplied || this.el.error || this.el.readyState === 0) {
+      return this.pendingStartSeconds;
+    }
     const cur = Number.isFinite(this.el.currentTime) ? this.el.currentTime : 0;
+    if (cur <= 2 && this.pendingStartSeconds > 5) {
+      return this.pendingStartSeconds;
+    }
     if (!this.initialSeekApplied && this.initialSeekTarget !== null && cur < 2) {
       return this.initialSeekTarget ?? this.pendingStartSeconds;
     }
@@ -1003,6 +1063,9 @@ export class HtmlAudioEngine implements AudioEngine {
         );
         const sep = baseStreamUrl.includes('?') ? '&' : '?';
         this.pendingStartSeconds = lastTime;
+        this.initialSeekTarget = lastTime > 1 ? lastTime : null;
+        this.initialSeekApplied = this.initialSeekTarget === null;
+        this.initialSeekAttempts = 0;
         this.pendingAutoplay = true;
         this.shouldBePlaying = true;
         this.metadataApplied = false;
@@ -1018,6 +1081,8 @@ export class HtmlAudioEngine implements AudioEngine {
           this.loadingNewStream = false;
           this.shouldBePlaying = false;
           this.pendingAutoplay = false;
+          this.loadedVideoId = null;
+          this.metadataApplied = false;
           this.clearRetryTimer();
           this.emitError({
             message: apiErr?.message || 'Nguồn âm thanh không khả dụng.',
@@ -1074,11 +1139,18 @@ export class HtmlAudioEngine implements AudioEngine {
 
     this.loadingNewStream = false;
     this.shouldBePlaying = false;
-    markVideoStreamFailed(opts.videoId);
+    this.loadedVideoId = null;
+    this.metadataApplied = false;
+    const isBackground = typeof document !== 'undefined' && document.hidden;
+    if (!isBackground) {
+      markVideoStreamFailed(opts.videoId);
+    }
     this.emitError({
-      message: 'Luồng âm thanh trực tiếp gặp sự cố, đang chuyển sang trình phát dự phòng.',
+      message: isBackground
+        ? 'Kết nối phát nền bị gián đoạn. Chạm Thử lại để tiếp tục phát đúng vị trí.'
+        : 'Luồng âm thanh trực tiếp gặp sự cố, đang chuyển sang trình phát dự phòng.',
       fatal: true,
-      shouldFallbackToYouTube: true,
+      shouldFallbackToYouTube: !isBackground,
       code: 'STREAM_FAILED',
     });
   }

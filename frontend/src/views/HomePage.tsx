@@ -58,6 +58,252 @@ export interface HomePageProps {
   initialStats?: SystemStats | null;
 }
 
+type ResolvePlaybackInput = Parameters<typeof resolveAudioPlaybackContext>[0];
+
+interface HeroSlideCardProps {
+  rawAudio: AudioItem;
+  idx: number;
+  fullAudio: ResolvePlaybackInput['fullAudio'];
+  historyItem: ResolvePlaybackInput['historyItem'];
+  playingAudio: NonNullable<ResolvePlaybackInput['livePlayer']>['currentAudio'];
+  playingEpisode: NonNullable<ResolvePlaybackInput['livePlayer']>['currentEpisode'];
+  playerDuration: number;
+  isPlaying: boolean;
+  isBuffering: boolean;
+  playbackError: string | null | undefined;
+  playbackStatus: NonNullable<ResolvePlaybackInput['livePlayer']>['playbackStatus'];
+  isVipOrAdmin: boolean;
+  play: (audio: AudioItem, ep?: AudioItem['episodes'] extends (infer E)[] | undefined ? E : never, seekSeconds?: number) => void;
+  togglePlay: () => void;
+  retryPlayback: () => void;
+  onRequireVip: () => void;
+}
+
+const HeroSlideCard: React.FC<HeroSlideCardProps> = React.memo(
+  ({
+    rawAudio,
+    idx,
+    fullAudio,
+    historyItem,
+    playingAudio,
+    playingEpisode,
+    playerDuration,
+    isPlaying,
+    isBuffering,
+    playbackError,
+    playbackStatus,
+    isVipOrAdmin,
+    play,
+    togglePlay,
+    retryPlayback,
+    onRequireVip,
+  }) => {
+    // Chỉ subscribe currentTime khi slide này là audio đang phát để tránh re-render toàn HomePage mỗi giây
+    const liveSlideCurrentTime = usePlayerStore((s) =>
+      s.currentAudio && String(s.currentAudio.id) === String(rawAudio.id)
+        ? Math.floor(s.currentTime)
+        : 0
+    );
+
+    const localSnapshot = readLocalProgressSnapshot(rawAudio.id);
+
+    const ctx = resolveAudioPlaybackContext({
+      audio: rawAudio,
+      fullAudio,
+      historyItem,
+      localSnapshot,
+      livePlayer: {
+        currentAudio: playingAudio,
+        currentEpisode: playingEpisode,
+        currentTime: liveSlideCurrentTime,
+        duration: playerDuration,
+        isPlaying,
+        isBuffering,
+        playbackError,
+        playbackStatus,
+      },
+    });
+
+    const audio = ctx.audio;
+    const activeEp = ctx.episode;
+    const episodeDuration = ctx.durationSeconds;
+    const currentPosition = ctx.positionSeconds;
+    const progressPercent = ctx.progressPercent;
+    const isThisLoaded = ctx.isCurrentTrack;
+    const isThisPlaying = isThisLoaded && ctx.isPlaying;
+    const isThisBuffering = isThisLoaded && ctx.isBuffering;
+    const isThisError = isThisLoaded && ctx.hasError;
+
+    const formattedPos = formatTime(currentPosition);
+    const formattedEpDuration = formatTime(episodeDuration);
+
+    const handlePlay = (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (isThisLoaded) {
+        if (isThisError) {
+          retryPlayback();
+          return;
+        }
+        togglePlay();
+      } else {
+        const isVipAudio = Boolean(audio.isVIPOnly || audio.isVipOnly);
+        const totalEps = audio.totalEpisodes || audio.episodes?.length || 1;
+        if (isVipAudio && !isVipOrAdmin && (totalEps <= 1 || (activeEp && activeEp.episodeNumber > 1))) {
+          onRequireVip();
+          return;
+        }
+        htmlAudioEngine.primeUserGesture();
+        play(audio, activeEp, currentPosition > 0 ? currentPosition : undefined);
+      }
+    };
+
+    return (
+      <div
+        data-testid={`hero-slide-${idx}`}
+        className="w-full shrink-0 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0"
+      >
+        <Link
+          to={buildPlayerPath(audio)}
+          draggable={false}
+          className="relative block w-full aspect-[16/9] sm:aspect-[21/9] rounded-xl border-2 border-[var(--border-ink)] overflow-hidden bg-[#111113] shadow-comic-sm cursor-pointer group"
+          aria-label={`Nghe ${audio.title}`}
+        >
+          <img
+            src={getOptimizedThumbnailUrl(audio.thumbnailUrl, 'hero')}
+            alt={audio.title}
+            width={1280}
+            height={720}
+            draggable={false}
+            loading={idx === 0 ? 'eager' : 'lazy'}
+            decoding={idx === 0 ? 'sync' : 'async'}
+            onError={(e) => handleImageFallback(e, audio.thumbnailUrl)}
+            {...(idx === 0 ? ({ fetchpriority: 'high' } as Record<string, string>) : {})}
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
+
+          <span
+            className={`absolute top-2 left-2 badge-comic ${
+              idx === 0 ? 'badge-comic-yellow' : idx === 1 ? 'badge-comic-blue' : 'badge-comic-red'
+            } text-[10px] py-0.5 px-2 font-black`}
+          >
+            TOP #{idx + 1}
+          </span>
+
+          <div className="absolute top-2 right-2 flex items-center gap-1.5">
+            <span className="badge-comic badge-comic-purple text-[9px] py-0.5 px-2 font-bold flex items-center gap-1">
+              <Eye className="w-2.5 h-2.5" strokeWidth={2.5} />
+              {(audio.viewCount || 0).toLocaleString()} lượt nghe
+            </span>
+            {(audio.isVIPOnly || audio.isVipOnly) && (
+              <span className="badge-comic badge-comic-red text-[9px] py-0.5 px-2 font-bold">VIP</span>
+            )}
+          </div>
+
+          <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2">
+            <span className="badge-comic badge-comic-blue text-[9px] py-0.5 px-2 font-bold">
+              {audio.categoryName || 'Chung'}
+            </span>
+            <span
+              data-testid={`hero-episode-badge-${audio.id}`}
+              className="badge-comic badge-comic-white text-[9px] py-0.5 px-2 font-black"
+            >
+              TẬP {String(activeEp?.episodeNumber || 1).padStart(2, '0')}
+            </span>
+          </div>
+        </Link>
+
+        <div className="flex flex-col gap-1.5 min-w-0">
+          <Link to={buildPlayerPath(audio)} draggable={false} className="group">
+            <h3 className="font-extrabold text-sm sm:text-base text-[var(--ink-primary)] line-clamp-2 group-hover:text-[#3A86FF] transition-colors leading-snug">
+              {audio.title}
+            </h3>
+          </Link>
+
+          <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
+            <span className="font-semibold truncate">
+              Tác giả: {audio.author || 'Đang cập nhật'}
+            </span>
+            <div className="flex items-center gap-2 font-mono font-bold shrink-0">
+              <span>{progressPercent > 0 || currentPosition > 0 ? formattedPos : 'Khởi đầu'}</span>
+              {(progressPercent > 0 || currentPosition > 0) && (
+                <span className="badge-comic badge-comic-yellow text-[9px] py-0 px-1.5 font-mono">
+                  TẬP {String(activeEp.episodeNumber || 1).padStart(2, '0')}: {progressPercent}%
+                </span>
+              )}
+              <span className="text-[var(--ink-primary)] font-extrabold">
+                {progressPercent > 0 || currentPosition > 0
+                  ? formattedEpDuration
+                  : audio.formattedDuration || '04:00:00'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {(progressPercent > 0 || currentPosition > 0) && (
+          <div className="w-full bg-[var(--surface-muted)] h-2.5 rounded-full border-2 border-[var(--border-ink)] overflow-hidden relative">
+            <div
+              className="h-full bg-[#FFE600] transition-all duration-300"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2 pt-2 border-t-2 border-[var(--border-ink)]/30">
+          <Link
+            to={buildPlayerPath(audio)}
+            draggable={false}
+            aria-label={`Danh sách tập - ${audio.title}`}
+            className="btn-comic text-xs h-9 px-3 whitespace-nowrap"
+          >
+            <ListMusic className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+            <span>Danh sách tập</span>
+          </Link>
+          <button
+            type="button"
+            onClick={handlePlay}
+            aria-busy={Boolean(isThisBuffering)}
+            className={`btn-comic ${
+              isThisError
+                ? 'btn-comic-red'
+                : isThisPlaying
+                  ? 'btn-comic-yellow'
+                  : 'btn-comic-primary'
+            } text-xs h-9 px-4 font-black whitespace-nowrap`}
+          >
+            {isThisBuffering ? (
+              <PlaybackSpinner
+                size={16}
+                thickness={2.5}
+                color="#111113"
+                trackColor="rgba(17, 17, 19, 0.2)"
+              />
+            ) : isThisError ? (
+              <RefreshCw className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+            ) : isThisPlaying ? (
+              <Pause className="w-4 h-4 fill-current shrink-0" strokeWidth={2.5} />
+            ) : (
+              <Play className="w-4 h-4 fill-current shrink-0" strokeWidth={2.5} />
+            )}
+            <span>
+              {isThisBuffering
+                ? 'Đang tải...'
+                : isThisError
+                  ? 'Thử lại'
+                  : isThisPlaying
+                    ? 'Tạm Dừng'
+                    : progressPercent > 0 || currentPosition > 0
+                      ? 'Cày Tiếp'
+                      : 'Nghe Ngay'}
+            </span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+);
+HeroSlideCard.displayName = 'HeroSlideCard';
+
 export const HomePage: React.FC<HomePageProps> = ({
   initialAudios,
   initialCatalogAudios,
@@ -69,7 +315,6 @@ export const HomePage: React.FC<HomePageProps> = ({
   const {
     currentAudio: playingAudio,
     currentEpisode: playingEpisode,
-    currentTime: playerCurrentTime,
     duration: playerDuration,
     isPlaying,
     isBuffering,
@@ -82,7 +327,6 @@ export const HomePage: React.FC<HomePageProps> = ({
     useShallow((s) => ({
       currentAudio: s.currentAudio,
       currentEpisode: s.currentEpisode,
-      currentTime: Math.floor(s.currentTime),
       duration: s.duration,
       isPlaying: s.isPlaying,
       isBuffering: s.isBuffering,
@@ -609,224 +853,34 @@ export const HomePage: React.FC<HomePageProps> = ({
                       : `translateX(-${heroIndex * 100}%)`,
                 }}
               >
-                {top3Audios.map((rawAudio, idx) => {
-                  const fullAudio = audiosById.get(String(rawAudio.id)) || null;
-                  const historyItem = historyByAudioId.get(String(rawAudio.id)) || null;
-                  const localSnapshot = readLocalProgressSnapshot(rawAudio.id);
-
-                  const ctx = resolveAudioPlaybackContext({
-                    audio: rawAudio,
-                    fullAudio,
-                    historyItem,
-                    localSnapshot,
-                    livePlayer: {
-                      currentAudio: playingAudio,
-                      currentEpisode: playingEpisode,
-                      currentTime: playerCurrentTime,
-                      duration: playerDuration,
-                      isPlaying,
-                      isBuffering,
-                      playbackError,
-                      playbackStatus,
-                    },
-                  });
-
-                  const audio = ctx.audio;
-                  const activeEp = ctx.episode;
-                  const episodeDuration = ctx.durationSeconds;
-                  const currentPosition = ctx.positionSeconds;
-                  const progressPercent = ctx.progressPercent;
-                  const isThisLoaded = ctx.isCurrentTrack;
-                  const isThisPlaying = isThisLoaded && ctx.isPlaying;
-                  const isThisBuffering = isThisLoaded && ctx.isBuffering;
-                  const isThisError = isThisLoaded && ctx.hasError;
-
-                  const formattedPos = formatTime(currentPosition);
-                  const formattedEpDuration = formatTime(episodeDuration);
-
-                  const handlePlay = (e: React.MouseEvent) => {
-                    e.stopPropagation();
-                    if (isThisLoaded) {
-                      if (isThisError) {
-                        retryPlayback();
-                        return;
-                      }
-                      togglePlay();
-                    } else {
-                      const isVipOrAdmin =
-                        user?.role === 'VIP' || user?.role === 'ADMIN' || user?.membership === 'VIP';
-                      const isVipAudio = Boolean(audio.isVIPOnly || audio.isVipOnly);
-                      const totalEps = audio.totalEpisodes || audio.episodes?.length || 1;
-                      if (
-                        isVipAudio &&
-                        !isVipOrAdmin &&
-                        (totalEps <= 1 || (activeEp && activeEp.episodeNumber > 1))
-                      ) {
-                        toast.error(
-                          'Nội dung này độc quyền dành riêng cho thành viên VIP. Vui lòng nâng cấp gói!'
-                        );
-                        navigate('/membership');
-                        return;
-                      }
-                      // Prime HTML5 audio element synchronously inside user click gesture
-                      htmlAudioEngine.primeUserGesture();
-                      play(audio, activeEp, currentPosition);
+                {top3Audios.map((rawAudio, idx) => (
+                  <HeroSlideCard
+                    key={rawAudio.id}
+                    rawAudio={rawAudio}
+                    idx={idx}
+                    fullAudio={audiosById.get(String(rawAudio.id)) || null}
+                    historyItem={historyByAudioId.get(String(rawAudio.id)) || null}
+                    playingAudio={playingAudio}
+                    playingEpisode={playingEpisode}
+                    playerDuration={playerDuration}
+                    isPlaying={isPlaying}
+                    isBuffering={isBuffering}
+                    playbackError={playbackError}
+                    playbackStatus={playbackStatus}
+                    isVipOrAdmin={
+                      user?.role === 'VIP' || user?.role === 'ADMIN' || user?.membership === 'VIP'
                     }
-                  };
-
-                  return (
-                    <div
-                      key={audio.id}
-                      data-testid={`hero-slide-${idx}`}
-                      className="w-full shrink-0 p-3.5 sm:p-4 flex flex-col gap-3 min-w-0"
-                    >
-                      <Link
-                        to={buildPlayerPath(audio)}
-                        draggable={false}
-                        className="relative block w-full aspect-[16/9] sm:aspect-[21/9] rounded-xl border-2 border-[var(--border-ink)] overflow-hidden bg-[#111113] shadow-comic-sm cursor-pointer group"
-                        aria-label={`Nghe ${audio.title}`}
-                      >
-                        <img
-                          src={getOptimizedThumbnailUrl(audio.thumbnailUrl, 'hero')}
-                          alt={audio.title}
-                          width={1280}
-                          height={720}
-                          draggable={false}
-                          loading={idx === 0 ? 'eager' : 'lazy'}
-                          decoding={idx === 0 ? 'sync' : 'async'}
-                          onError={(e) => handleImageFallback(e, audio.thumbnailUrl)}
-                          {...(idx === 0 ? ({ fetchpriority: 'high' } as Record<string, string>) : {})}
-                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                        />
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
-
-                        <span
-                          className={`absolute top-2 left-2 badge-comic ${
-                            idx === 0
-                              ? 'badge-comic-yellow'
-                              : idx === 1
-                                ? 'badge-comic-blue'
-                                : 'badge-comic-red'
-                          } text-[10px] py-0.5 px-2 font-black`}
-                        >
-                          TOP #{idx + 1}
-                        </span>
-
-                        <div className="absolute top-2 right-2 flex items-center gap-1.5">
-                          <span className="badge-comic badge-comic-purple text-[9px] py-0.5 px-2 font-bold flex items-center gap-1">
-                            <Eye className="w-2.5 h-2.5" strokeWidth={2.5} />
-                            {(audio.viewCount || 0).toLocaleString()} lượt nghe
-                          </span>
-                          {(audio.isVIPOnly || audio.isVipOnly) && (
-                            <span className="badge-comic badge-comic-red text-[9px] py-0.5 px-2 font-bold">
-                              VIP
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2">
-                          <span className="badge-comic badge-comic-blue text-[9px] py-0.5 px-2 font-bold">
-                            {audio.categoryName || 'Chung'}
-                          </span>
-                          <span
-                            data-testid={`hero-episode-badge-${audio.id}`}
-                            className="badge-comic badge-comic-white text-[9px] py-0.5 px-2 font-black"
-                          >
-                            TẬP {String(activeEp?.episodeNumber || 1).padStart(2, '0')}
-                          </span>
-                        </div>
-                      </Link>
-
-                      <div className="flex flex-col gap-1.5 min-w-0">
-                        <Link
-                          to={buildPlayerPath(audio)}
-                          draggable={false}
-                          className="group"
-                        >
-                          <h3 className="font-extrabold text-sm sm:text-base text-[var(--ink-primary)] line-clamp-2 group-hover:text-[#3A86FF] transition-colors leading-snug">
-                            {audio.title}
-                          </h3>
-                        </Link>
-
-                        <div className="flex items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
-                          <span className="font-semibold truncate">
-                            Tác giả: {audio.author || 'Đang cập nhật'}
-                          </span>
-                          <div className="flex items-center gap-2 font-mono font-bold shrink-0">
-                            <span>{progressPercent > 0 || currentPosition > 0 ? formattedPos : 'Khởi đầu'}</span>
-                            {(progressPercent > 0 || currentPosition > 0) && (
-                              <span className="badge-comic badge-comic-yellow text-[9px] py-0 px-1.5 font-mono">
-                                TẬP {String(activeEp.episodeNumber || 1).padStart(2, '0')}: {progressPercent}%
-                              </span>
-                            )}
-                            <span className="text-[var(--ink-primary)] font-extrabold">
-                              {progressPercent > 0 || currentPosition > 0 ? formattedEpDuration : audio.formattedDuration || '04:00:00'}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      {(progressPercent > 0 || currentPosition > 0) && (
-                        <div className="w-full bg-[var(--surface-muted)] h-2.5 rounded-full border-2 border-[var(--border-ink)] overflow-hidden relative">
-                          <div
-                            className="h-full bg-[#FFE600] transition-all duration-300"
-                            style={{ width: `${progressPercent}%` }}
-                          />
-                        </div>
-                      )}
-
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t-2 border-[var(--border-ink)]/30">
-                        <Link
-                          to={buildPlayerPath(audio)}
-                          draggable={false}
-                          aria-label={`Danh sách tập - ${audio.title}`}
-                          className="btn-comic text-xs h-9 px-3 whitespace-nowrap"
-                        >
-                          <ListMusic className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
-                          <span>Danh sách tập</span>
-                        </Link>
-                        <button
-                          type="button"
-                          onClick={handlePlay}
-                          aria-busy={Boolean(isThisBuffering)}
-                          className={`btn-comic ${
-                            isThisError
-                              ? 'btn-comic-red'
-                              : isThisPlaying
-                                ? 'btn-comic-yellow'
-                                : 'btn-comic-primary'
-                          } text-xs h-9 px-4 font-black whitespace-nowrap`}
-                        >
-                          {isThisBuffering ? (
-                            <PlaybackSpinner
-                              size={16}
-                              thickness={2.5}
-                              color="#111113"
-                              trackColor="rgba(17, 17, 19, 0.2)"
-                            />
-                          ) : isThisError ? (
-                            <RefreshCw className="w-4 h-4 shrink-0" strokeWidth={2.5} />
-                          ) : isThisPlaying ? (
-                            <Pause className="w-4 h-4 fill-current shrink-0" strokeWidth={2.5} />
-                          ) : (
-                            <Play className="w-4 h-4 fill-current shrink-0" strokeWidth={2.5} />
-                          )}
-                          <span>
-                            {isThisBuffering
-                              ? 'Đang tải...'
-                              : isThisError
-                                ? 'Thử lại'
-                                : isThisPlaying
-                                  ? 'Tạm Dừng'
-                                  : progressPercent > 0 || currentPosition > 0
-                                    ? 'Cày Tiếp'
-                                    : 'Nghe Ngay'}
-                          </span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                    play={play}
+                    togglePlay={togglePlay}
+                    retryPlayback={retryPlayback}
+                    onRequireVip={() => {
+                      toast.error(
+                        'Nội dung này độc quyền dành riêng cho thành viên VIP. Vui lòng nâng cấp gói!'
+                      );
+                      navigate('/membership');
+                    }}
+                  />
+                ))}
               </div>
             </div>
           </section>

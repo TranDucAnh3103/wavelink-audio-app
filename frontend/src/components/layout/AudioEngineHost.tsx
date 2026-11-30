@@ -34,7 +34,16 @@ export const AudioEngineHost: React.FC = () => {
         id="wavelink-html-audio"
         preload="metadata"
         playsInline
-        style={{ display: 'none' }}
+        aria-hidden="true"
+        style={{
+          position: 'fixed',
+          top: -9999,
+          left: -9999,
+          width: 1,
+          height: 1,
+          opacity: 0.001,
+          pointerEvents: 'none',
+        }}
       />
       {(activeEngine === 'youtube' || hasCurrentAudio) && <YouTubeEngineHost />}
     </>

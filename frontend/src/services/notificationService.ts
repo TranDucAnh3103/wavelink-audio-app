@@ -207,9 +207,11 @@ export const notificationService = {
 
     let socket: WebSocket | null = null;
     let pingInterval: ReturnType<typeof setInterval> | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let closed = false;
 
     const connect = () => {
+      if (closed) return;
       try {
         let protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         let host = window.location.host;
@@ -227,6 +229,10 @@ export const notificationService = {
         socket = new WebSocket(wsUrl);
 
         socket.onopen = () => {
+          if (pingInterval) {
+            clearInterval(pingInterval);
+            pingInterval = null;
+          }
           pingInterval = setInterval(() => {
             if (socket && socket.readyState === WebSocket.OPEN) {
               socket.send(JSON.stringify({ type: 'ping' }));
@@ -248,9 +254,16 @@ export const notificationService = {
         };
 
         socket.onclose = () => {
-          if (pingInterval) clearInterval(pingInterval);
+          if (pingInterval) {
+            clearInterval(pingInterval);
+            pingInterval = null;
+          }
           if (!closed) {
-            setTimeout(() => !closed && connect(), 5000);
+            if (reconnectTimer) clearTimeout(reconnectTimer);
+            reconnectTimer = setTimeout(() => {
+              reconnectTimer = null;
+              if (!closed) connect();
+            }, 5000);
           }
         };
 
@@ -264,7 +277,14 @@ export const notificationService = {
 
     return () => {
       closed = true;
-      if (pingInterval) clearInterval(pingInterval);
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (pingInterval) {
+        clearInterval(pingInterval);
+        pingInterval = null;
+      }
       socket?.close();
     };
   },

@@ -112,18 +112,35 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
 
       if (storedToken && isLive) {
-        const user = await api.auth.getMe();
-        if (user) {
-          const prevUser = get().user;
-          set({ user, token: storedToken, isInitialized: true });
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem('auth_user', JSON.stringify(user));
+        try {
+          const user = await api.auth.getMe();
+          if (user) {
+            const prevUser = get().user;
+            set({ user, token: storedToken, isInitialized: true });
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem('auth_user', JSON.stringify(user));
+            }
+            isolateAccountSession(prevUser, user.id);
+            return;
           }
-          isolateAccountSession(prevUser, user.id);
-          return;
+          // Only clear session if /auth/me succeeded cleanly with no user
+          localStorage.removeItem('auth_token');
+          localStorage.removeItem('auth_user');
+        } catch (meErr: unknown) {
+          const status = (meErr as { status?: number; response?: { status?: number } })?.status ??
+            (meErr as { response?: { status?: number } })?.response?.status;
+          if (status === 401) {
+            localStorage.removeItem('auth_token');
+            localStorage.removeItem('auth_user');
+          } else {
+            // Preserve cached authenticated user & playback session on transient network/5xx errors
+            const existingUser = get().user;
+            if (existingUser && !existingUser.isGuest && existingUser.id) {
+              set({ isInitialized: true });
+              return;
+            }
+          }
         }
-        localStorage.removeItem('auth_token');
-        localStorage.removeItem('auth_user');
       }
 
       // Check offline cached user

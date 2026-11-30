@@ -40,6 +40,7 @@ import {
 import { useAudio, useToggleFavorite } from '@/hooks/useAudio';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
+import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore } from '@/stores/authStore';
 import { PlayerSkeleton } from '@/components/common/Skeletons';
 import { Modal } from '@/components/ui/Modal';
@@ -48,6 +49,7 @@ import { Equalizer } from '@/components/ui/Equalizer';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
 import { formatTime } from '@/lib/utils';
 import { formatEpisodeListTitle } from '@/lib/playbackContext';
+import { readLocalProgressSnapshot } from '@/lib/progressSnapshot';
 import { toast } from '@/components/ui/Toast';
 import { Pagination } from '@/components/ui/Pagination';
 import { DEFAULT_PAGE_SIZE } from '@/config/pagination';
@@ -68,11 +70,295 @@ import { resumeAudioContextOnGesture } from '@/lib/backgroundAudioKeeper';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
 import { buildAudioSlug, buildPlayerPath, extractAudioIdFromSlug } from '@/lib/slug';
 import { syncDocumentCanonicalUrl } from '@/lib/siteConfig';
-import { AudioItem } from '@/types';
+import { AudioItem, Episode } from '@/types';
 
 export interface PlayerPageProps {
   initialAudio?: AudioItem | null;
 }
+
+function useLiveEpisodePosition(isTargetAudioPlaying: boolean, fallbackSeconds: number): number {
+  const liveFloor = usePlayerStore((s) =>
+    isTargetAudioPlaying ? Math.floor(s.currentTime) : -1
+  );
+  return isTargetAudioPlaying && liveFloor >= 0 ? liveFloor : fallbackSeconds;
+}
+
+const CoverProgressBadge: React.FC<{
+  episodeNumber: number;
+  episodeDuration: number;
+  isTargetAudioPlaying: boolean;
+  fallbackPosition: number;
+}> = ({ episodeNumber, episodeDuration, isTargetAudioPlaying, fallbackPosition }) => {
+  const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
+  const pct = Math.min(100, Math.round((pos / Math.max(1, episodeDuration)) * 100));
+  return (
+    <span className="px-2 py-0.5 rounded-md bg-[#FFE600] text-[#111113] font-mono text-[10px] font-black shadow-sm">
+      TẬP {String(episodeNumber || 1).padStart(2, '0')} · {pct}%
+    </span>
+  );
+};
+
+const PlayerYouTubeBadgeLink: React.FC<{
+  youtubeVideoId: string;
+  activeEp: Episode;
+  isTargetAudioPlaying: boolean;
+  fallbackPosition: number;
+  mutedBtnClass: string;
+  onSyncAndPause: (livePos: number, pct: number) => void;
+}> = ({
+  youtubeVideoId,
+  activeEp,
+  isTargetAudioPlaying,
+  fallbackPosition,
+  mutedBtnClass,
+  onSyncAndPause,
+}) => {
+  const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
+  const epDur = activeEp.duration || activeEp.endSeconds - activeEp.startSeconds || 14400;
+  const pct = Math.min(100, Math.round((pos / Math.max(1, epDur)) * 100));
+  const absSec = getAbsoluteYouTubeSeconds(activeEp, pos);
+  const formattedAbs = formatTime(absSec, absSec >= 3600);
+  const url = buildYouTubeUrlAtTimestamp(youtubeVideoId, absSec);
+
+  return (
+    <a
+      data-testid="open-youtube-synced-link"
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={() => onSyncAndPause(pos, pct)}
+      className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold hover:text-[#E63946] whitespace-nowrap ${mutedBtnClass}`}
+      title={
+        absSec > 0
+          ? `Mở trên YouTube tại ${formattedAbs} (tự động đồng bộ mốc nghe)`
+          : 'Mở video gốc trên YouTube'
+      }
+    >
+      <Youtube className="w-3.5 h-3.5 shrink-0 text-[#E63946]" strokeWidth={2.25} />
+      <span>YouTube{absSec > 0 ? ` · ${formattedAbs}` : ''}</span>
+    </a>
+  );
+};
+
+const PlayerScrubBarSection: React.FC<{
+  audio: AudioItem;
+  activeEp: Episode;
+  episodeDuration: number;
+  isTargetAudioPlaying: boolean;
+  fallbackPosition: number;
+  isSeekLocked: boolean;
+  seekTo: (seconds: number) => void;
+  play: (audio: AudioItem, ep?: Episode, seekSeconds?: number) => void;
+}> = ({
+  audio,
+  activeEp,
+  episodeDuration,
+  isTargetAudioPlaying,
+  fallbackPosition,
+  isSeekLocked,
+  seekTo,
+  play,
+}) => {
+  const [scrubPercent, setScrubPercent] = useState<number | null>(null);
+  const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
+  const rawPercent = Math.min(100, Math.round((pos / Math.max(1, episodeDuration)) * 100));
+  const currentPercent = scrubPercent !== null ? scrubPercent : rawPercent;
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div
+        className="w-full"
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        onTouchEnd={(e) => e.stopPropagation()}
+      >
+        <Slider
+          disabled={isSeekLocked}
+          value={currentPercent}
+          min={0}
+          max={100}
+          onChange={(e) => {
+            if (isSeekLocked) return;
+            const val = parseFloat(e.target.value);
+            setScrubPercent(val);
+            const targetSec = Math.round((val / 100) * episodeDuration);
+            if (isTargetAudioPlaying) {
+              seekTo(targetSec);
+            } else {
+              play(audio, activeEp, targetSec);
+            }
+          }}
+          onPointerUp={() => setScrubPercent(null)}
+          onTouchEnd={() => setScrubPercent(null)}
+          onMouseUp={() => setScrubPercent(null)}
+          className={isSeekLocked ? 'cursor-not-allowed opacity-50' : ''}
+        />
+      </div>
+      <div className="flex items-center justify-between font-mono text-xs font-bold text-[var(--ink-secondary)]">
+        <span>{formatTime(pos)}</span>
+        <span
+          className={`text-[10px] font-mono font-extrabold ${
+            isSeekLocked ? 'text-[#E63946]' : 'text-[var(--ink-muted)]'
+          }`}
+        >
+          {isSeekLocked ? 'ĐÃ KHÓA TUA' : `${currentPercent}%`}
+        </span>
+        <span>{formatTime(episodeDuration)}</span>
+      </div>
+    </div>
+  );
+};
+
+const LatestTimestampMeta: React.FC<{
+  audio: AudioItem;
+  activeEp: Episode;
+  episodeDuration: number;
+  currentEpisode: Episode | null;
+  isTargetAudioPlaying: boolean;
+  fallbackPosition: number;
+  ytSyncedInfo: { position: string; epNumber: number } | null;
+}> = ({
+  audio,
+  activeEp,
+  episodeDuration,
+  currentEpisode,
+  isTargetAudioPlaying,
+  fallbackPosition,
+  ytSyncedInfo,
+}) => {
+  const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
+  const pct = Math.min(100, Math.round((pos / Math.max(1, episodeDuration)) * 100));
+  const absYtSec = getAbsoluteYouTubeSeconds(activeEp, pos);
+  const formattedAbsYt = formatTime(absYtSec, absYtSec >= 3600);
+
+  return (
+    <span className="text-xs sm:text-sm font-extrabold text-[var(--ink-primary)] truncate">
+      {isTargetAudioPlaying && pos > 0
+        ? formatTime(pos)
+        : ytSyncedInfo?.position || audio.formattedPosition || '00:00:00'}{' '}
+      · Tập{' '}
+      {isTargetAudioPlaying && currentEpisode
+        ? currentEpisode.episodeNumber
+        : ytSyncedInfo?.epNumber || audio.currentEpisodeNumber || 1}{' '}
+      <span className="text-[11px] font-mono font-bold text-[var(--ink-secondary)]">
+        ({pct}%{absYtSec > 0 ? ` · YT ${formattedAbsYt}` : ''})
+      </span>
+    </span>
+  );
+};
+
+const ActiveEpisodePercentText: React.FC<{
+  epDuration: number;
+  fallbackPosition: number;
+}> = ({ epDuration, fallbackPosition }) => {
+  const pos = useLiveEpisodePosition(true, fallbackPosition);
+  const pct = Math.min(100, Math.round((pos / Math.max(1, epDuration)) * 100));
+  return <>{pct}%</>;
+};
+
+const EpisodeBottomProgressBar: React.FC<{
+  isThisEpActive: boolean;
+  isCompleted: boolean;
+  epDuration: number;
+  staticPercent: number;
+  fallbackPosition: number;
+}> = ({ isThisEpActive, isCompleted, epDuration, staticPercent, fallbackPosition }) => {
+  const pos = useLiveEpisodePosition(isThisEpActive, fallbackPosition);
+  const pct = isThisEpActive
+    ? Math.min(100, Math.round((pos / Math.max(1, epDuration)) * 100))
+    : staticPercent;
+  if (pct <= 0) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute bottom-0 inset-x-0 h-[3px] bg-[var(--surface-muted)]"
+    >
+      <div
+        className={`h-full transition-all duration-300 ${
+          isCompleted ? 'bg-[#2A9D8F]' : 'bg-[#3A86FF]'
+        }`}
+        style={{ width: `${pct}%` }}
+      />
+    </div>
+  );
+};
+
+const SleepEndCountdownText: React.FC<{
+  episodeDuration: number;
+  isTargetAudioPlaying: boolean;
+  fallbackPosition: number;
+  activePlaybackRate: number;
+  variant: 'countdown' | 'button';
+  episodeNumber: number;
+}> = ({
+  episodeDuration,
+  isTargetAudioPlaying,
+  fallbackPosition,
+  activePlaybackRate,
+  variant,
+  episodeNumber,
+}) => {
+  const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
+  const audioSec = Math.max(0, Math.round(episodeDuration - pos));
+  const wallSec = Math.max(0, Math.round(audioSec / Math.max(0.25, activePlaybackRate)));
+  const audioLabel = formatTime(audioSec, audioSec >= 3600);
+  const wallLabel = formatTime(wallSec, wallSec >= 3600);
+
+  if (variant === 'button') {
+    return (
+      <>
+        Hết tập hiện tại (Tập {episodeNumber} · {audioLabel}
+        {activePlaybackRate !== 1 ? ` · ~${wallLabel} ở ${activePlaybackRate}x` : ''})
+      </>
+    );
+  }
+
+  return (
+    <div className="text-right">
+      <strong className="font-mono text-sm text-[#E63946]">{audioLabel}</strong>
+      {activePlaybackRate !== 1 && (
+        <div className="text-[10px] font-semibold text-[var(--ink-secondary)] font-mono">
+          ~{wallLabel} ở {activePlaybackRate}x
+        </div>
+      )}
+    </div>
+  );
+};
+
+const YtSyncCurrentPositionBox: React.FC<{
+  activeEp: Episode;
+  youtubeVideoId?: string;
+  isTargetAudioPlaying: boolean;
+  fallbackPosition: number;
+  onCopy: () => void;
+}> = ({ activeEp, youtubeVideoId, isTargetAudioPlaying, fallbackPosition, onCopy }) => {
+  const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
+  const absSec = getAbsoluteYouTubeSeconds(activeEp, pos);
+  const formattedAbs = formatTime(absSec, absSec >= 3600);
+  const hasUrl = Boolean(youtubeVideoId && buildYouTubeUrlAtTimestamp(youtubeVideoId, absSec));
+
+  return (
+    <div className="card-comic-sm p-3 bg-[var(--surface-accent-soft)] flex flex-col gap-2">
+      <span className="text-[11px] font-extrabold uppercase text-[var(--ink-secondary)]">
+        Mốc đang nghe trên app
+      </span>
+      <div className="text-xs font-bold text-[var(--ink-primary)]">
+        Tập {activeEp.episodeNumber} · {formatTime(pos)} = Tổng YouTube:{' '}
+        <span className="font-mono text-[#E63946]">{formattedAbs}</span>
+      </div>
+      {hasUrl && (
+        <button
+          type="button"
+          onClick={onCopy}
+          className="btn-comic btn-comic-yellow text-[11px] py-1.5 px-2.5 self-start font-extrabold"
+        >
+          <Copy className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+          <span>Sao chép link YT tại mốc này</span>
+        </button>
+      )}
+    </div>
+  );
+};
 
 const MUTED_CONTROL_BTN_CLASS =
   'border border-black/15 dark:border-white/15 bg-[var(--surface-muted)]/75 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-muted)] hover:border-black/25 dark:hover:border-white/25 transition-colors cursor-pointer';
@@ -98,7 +384,6 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     playbackError,
     playbackStatus,
     bufferingStartedAt,
-    currentTime,
     duration,
     playbackRate,
     sleepTimerMode,
@@ -107,6 +392,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     isSeekLocked,
     play,
     pause,
+    resume,
     togglePlay,
     retryPlayback,
     seekTo,
@@ -117,7 +403,38 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     setSleepTimer,
     setSleepTimerEndOfEpisode,
     toggleSeekLock,
-  } = usePlayerStore();
+  } = usePlayerStore(
+    useShallow((s) => ({
+      currentAudio: s.currentAudio,
+      currentEpisode: s.currentEpisode,
+      isPlaying: s.isPlaying,
+      isBuffering: s.isBuffering,
+      isRetrying: s.isRetrying,
+      retryAttempt: s.retryAttempt,
+      playbackError: s.playbackError,
+      playbackStatus: s.playbackStatus,
+      bufferingStartedAt: s.bufferingStartedAt,
+      duration: s.duration,
+      playbackRate: s.playbackRate,
+      sleepTimerMode: s.sleepTimerMode,
+      sleepTimerMinutes: s.sleepTimerMinutes,
+      sleepTimerEndTimestamp: s.sleepTimerEndTimestamp,
+      isSeekLocked: s.isSeekLocked,
+      play: s.play,
+      pause: s.pause,
+      resume: s.resume,
+      togglePlay: s.togglePlay,
+      retryPlayback: s.retryPlayback,
+      seekTo: s.seekTo,
+      skipSeconds: s.skipSeconds,
+      prevEpisode: s.prevEpisode,
+      nextEpisode: s.nextEpisode,
+      setPlaybackRate: s.setPlaybackRate,
+      setSleepTimer: s.setSleepTimer,
+      setSleepTimerEndOfEpisode: s.setSleepTimerEndOfEpisode,
+      toggleSeekLock: s.toggleSeekLock,
+    }))
+  );
 
   const playingFallbackAudio =
     currentAudio && id && String(currentAudio.id) === String(id) ? currentAudio : null;
@@ -174,7 +491,6 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
   const [isSleepModalOpen, setIsSleepModalOpen] = useState(false);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [scrubPercent, setScrubPercent] = useState<number | null>(null);
   const [episodePage, setEpisodePage] = useState(1);
   const [ytSyncedInfo, setYtSyncedInfo] = useState<{ position: string; epNumber: number } | null>(null);
   const [optimisticFavorite, setOptimisticFavorite] = useState<boolean | null>(null);
@@ -282,8 +598,6 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     return () => clearTimeout(timer);
   }, [isTargetAudioBuffering, isRetrying, bufferingStartedAt]);
 
-  const currentTimeRef = React.useRef(currentTime);
-  currentTimeRef.current = currentTime;
   const currentEpisodeRef = React.useRef(currentEpisode);
   currentEpisodeRef.current = currentEpisode;
 
@@ -544,17 +858,22 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
 
   const episodeDuration =
     activeEp.duration || activeEp.endSeconds - activeEp.startSeconds || 14400;
-  const currentPosition = isTargetAudioPlaying ? currentTime : audio.lastPositionSeconds || 0;
-  const rawPercent = Math.min(100, Math.round((currentPosition / episodeDuration) * 100));
-  const currentPercent = scrubPercent !== null ? scrubPercent : rawPercent;
+  const fallbackPosition = audio.lastPositionSeconds || 0;
+  const getCurrentPositionForAction = () =>
+    isTargetAudioPlaying ? usePlayerStore.getState().currentTime : fallbackPosition;
 
   const isEndOfEpisodeSleep = sleepTimerMode === 'end_of_episode';
   const hasActiveSleepTimer = isEndOfEpisodeSleep || Boolean(sleepTimerMinutes);
-  const epRemainingAudioSec = Math.max(0, Math.round(episodeDuration - currentPosition));
   const activePlaybackRate = Math.max(0.25, playbackRate || 1);
-  const epRemainingWallSec = Math.max(0, Math.round(epRemainingAudioSec / activePlaybackRate));
-  const epRemainingAudioLabel = formatTime(epRemainingAudioSec, epRemainingAudioSec >= 3600);
-  const epRemainingWallLabel = formatTime(epRemainingWallSec, epRemainingWallSec >= 3600);
+  const getEndOfEpisodeRemainingLabels = () => {
+    const posNow = getCurrentPositionForAction();
+    const audioSec = Math.max(0, Math.round(episodeDuration - posNow));
+    const wallSec = Math.max(0, Math.round(audioSec / activePlaybackRate));
+    return {
+      audioLabel: formatTime(audioSec, audioSec >= 3600),
+      wallLabel: formatTime(wallSec, wallSec >= 3600),
+    };
+  };
 
   const handleMasterPlay = () => {
     resumeAudioContextOnGesture();
@@ -570,13 +889,30 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       togglePlay();
     } else {
       htmlAudioEngine.primeUserGesture();
-      play(audio, activeEp, currentPosition > 0 ? currentPosition : undefined);
+      play(audio, activeEp, fallbackPosition > 0 ? fallbackPosition : undefined);
     }
   };
 
   const handleResumeShortcut = () => {
-    const epId = audio.currentEpisodeId;
-    const epNum = audio.currentEpisodeNumber || 1;
+    if (isTargetAudioPlaying && currentEpisode) {
+      if (isEpLocked(currentEpisode)) {
+        handleLockedEpisodeAction('Tập cần nghe tiếp chỉ dành riêng cho thành viên VIP.');
+        return;
+      }
+      if (isTargetAudioBuffering || Boolean(playbackError) || playbackStatus === 'error') {
+        retryPlayback();
+        return;
+      }
+      if (!isPlaying) {
+        htmlAudioEngine.primeUserGesture();
+        resume();
+      }
+      return;
+    }
+
+    const snap = readLocalProgressSnapshot(audio.id);
+    const epId = snap?.episodeId || audio.currentEpisodeId;
+    const epNum = snap?.episodeNumber || audio.currentEpisodeNumber || 1;
     const targetEp =
       audio.episodes?.find((e) => (epId && e.id === epId) || e.episodeNumber === epNum) ||
       audio.episodes?.[0];
@@ -584,24 +920,15 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       handleLockedEpisodeAction('Tập cần nghe tiếp chỉ dành riêng cho thành viên VIP.');
       return;
     }
-    if (
-      targetEp &&
-      isTargetAudioPlaying &&
-      currentEpisode?.id === targetEp.id &&
-      (isTargetAudioBuffering || Boolean(playbackError))
-    ) {
-      retryPlayback();
-      return;
-    }
     if (targetEp) {
       htmlAudioEngine.primeUserGesture();
-      play(
-        audio,
-        targetEp,
-        audio.lastPositionSeconds && audio.lastPositionSeconds > 0
-          ? audio.lastPositionSeconds
-          : undefined
-      );
+      const snapPos =
+        snap &&
+        (String(snap.episodeId) === String(targetEp.id) || snap.episodeNumber === targetEp.episodeNumber)
+          ? snap.positionSeconds
+          : 0;
+      const bestPos = Math.max(audio.lastPositionSeconds || 0, targetEp.positionSeconds || 0, snapPos);
+      play(audio, targetEp, bestPos > 0 ? bestPos : undefined);
     }
   };
 
@@ -626,15 +953,6 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
   const descriptionText = audio.description || '';
   const shouldCollapseDescription =
     descriptionText.length > 160 || descriptionText.split(/\r?\n/).length > 3;
-
-  const absoluteYouTubeSeconds = getAbsoluteYouTubeSeconds(activeEp, currentPosition);
-  const formattedAbsoluteYouTube = formatTime(
-    absoluteYouTubeSeconds,
-    absoluteYouTubeSeconds >= 3600
-  );
-  const youtubeSyncedUrl = audio.youtubeVideoId
-    ? buildYouTubeUrlAtTimestamp(audio.youtubeVideoId, absoluteYouTubeSeconds)
-    : '';
 
   const hasManualHms =
     ytSyncHours.trim() !== '' || ytSyncMinutes.trim() !== '' || ytSyncSeconds.trim() !== '';
@@ -681,16 +999,19 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     }
   };
 
-  const handleOpenYouTubeSynced = () => {
+  const handleOpenYouTubeSynced = (livePos?: number, pct?: number) => {
     if (activeEp?.id) {
+      const posToSave = livePos ?? getCurrentPositionForAction();
+      const pctToSave =
+        pct ?? Math.min(100, Math.round((posToSave / Math.max(1, episodeDuration)) * 100));
       Promise.resolve(
         api.progress.updateProgress(
           {
             audioId: audio.id,
             episodeId: activeEp.id,
-            positionSeconds: Math.round(currentPosition),
-            progressPercent: rawPercent,
-            completed: rawPercent >= 95,
+            positionSeconds: Math.round(posToSave),
+            progressPercent: pctToSave,
+            completed: pctToSave >= 95,
           },
           isLive
         )
@@ -703,10 +1024,15 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
   };
 
   const handleCopySyncedYouTubeUrl = async () => {
-    if (!youtubeSyncedUrl) return;
+    if (!audio.youtubeVideoId) return;
+    const posNow = getCurrentPositionForAction();
+    const absSec = getAbsoluteYouTubeSeconds(activeEp, posNow);
+    const formattedAbs = formatTime(absSec, absSec >= 3600);
+    const url = buildYouTubeUrlAtTimestamp(audio.youtubeVideoId, absSec);
+    if (!url) return;
     try {
-      await navigator.clipboard.writeText(youtubeSyncedUrl);
-      toast.success(`Đã sao chép link YouTube tại ${formattedAbsoluteYouTube}`);
+      await navigator.clipboard.writeText(url);
+      toast.success(`Đã sao chép link YouTube tại ${formattedAbs}`);
     } catch {
       toast.error('Không sao chép được vào clipboard');
     }
@@ -897,9 +1223,12 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
               </div>
 
               <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between text-white z-10">
-                <span className="px-2 py-0.5 rounded-md bg-[#FFE600] text-[#111113] font-mono text-[10px] font-black shadow-sm">
-                  TẬP {String(activeEp.episodeNumber || 1).padStart(2, '0')} · {currentPercent}%
-                </span>
+                <CoverProgressBadge
+                  episodeNumber={activeEp.episodeNumber || 1}
+                  episodeDuration={episodeDuration}
+                  isTargetAudioPlaying={isTargetAudioPlaying}
+                  fallbackPosition={fallbackPosition}
+                />
                 {(audio.isVIPOnly || audio.isVipOnly) && (
                   <span className="px-2 py-0.5 rounded-md bg-[#8338EC] text-white text-[10px] font-black inline-flex items-center gap-1">
                     <Crown className="w-3 h-3" strokeWidth={2.5} /> VIP
@@ -951,24 +1280,14 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                     <span>Đồng bộ YT</span>
                   </button>
                   {audio.youtubeVideoId && (
-                    <a
-                      data-testid="open-youtube-synced-link"
-                      href={youtubeSyncedUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={handleOpenYouTubeSynced}
-                      className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold hover:text-[#E63946] whitespace-nowrap ${MUTED_CONTROL_BTN_CLASS}`}
-                      title={
-                        absoluteYouTubeSeconds > 0
-                          ? `Mở trên YouTube tại ${formattedAbsoluteYouTube} (tự động đồng bộ mốc nghe)`
-                          : 'Mở video gốc trên YouTube'
-                      }
-                    >
-                      <Youtube className="w-3.5 h-3.5 shrink-0 text-[#E63946]" strokeWidth={2.25} />
-                      <span>
-                        YouTube{absoluteYouTubeSeconds > 0 ? ` · ${formattedAbsoluteYouTube}` : ''}
-                      </span>
-                    </a>
+                    <PlayerYouTubeBadgeLink
+                      youtubeVideoId={audio.youtubeVideoId}
+                      activeEp={activeEp}
+                      isTargetAudioPlaying={isTargetAudioPlaying}
+                      fallbackPosition={fallbackPosition}
+                      mutedBtnClass={MUTED_CONTROL_BTN_CLASS}
+                      onSyncAndPause={(posNow, pctNow) => handleOpenYouTubeSynced(posNow, pctNow)}
+                    />
                   )}
                 </div>
               </div>
@@ -985,47 +1304,16 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             </div>
 
             {/* Scrub Bar */}
-            <div className="flex flex-col gap-1.5">
-              <div
-                className="w-full"
-                onTouchStart={(e) => e.stopPropagation()}
-                onTouchMove={(e) => e.stopPropagation()}
-                onTouchEnd={(e) => e.stopPropagation()}
-              >
-                <Slider
-                  disabled={isSeekLocked}
-                  value={currentPercent}
-                  min={0}
-                  max={100}
-                  onChange={(e) => {
-                    if (isSeekLocked) return;
-                    const val = parseFloat(e.target.value);
-                    setScrubPercent(val);
-                    const targetSec = Math.round((val / 100) * episodeDuration);
-                    if (isTargetAudioPlaying) {
-                      seekTo(targetSec);
-                    } else {
-                      play(audio, activeEp, targetSec);
-                    }
-                  }}
-                  onPointerUp={() => setScrubPercent(null)}
-                  onTouchEnd={() => setScrubPercent(null)}
-                  onMouseUp={() => setScrubPercent(null)}
-                  className={isSeekLocked ? 'cursor-not-allowed opacity-50' : ''}
-                />
-              </div>
-              <div className="flex items-center justify-between font-mono text-xs font-bold text-[var(--ink-secondary)]">
-                <span>{formatTime(currentPosition)}</span>
-                <span
-                  className={`text-[10px] font-mono font-extrabold ${
-                    isSeekLocked ? 'text-[#E63946]' : 'text-[var(--ink-muted)]'
-                  }`}
-                >
-                  {isSeekLocked ? 'ĐÃ KHÓA TUA' : `${currentPercent}%`}
-                </span>
-                <span>{formatTime(episodeDuration)}</span>
-              </div>
-            </div>
+            <PlayerScrubBarSection
+              audio={audio}
+              activeEp={activeEp}
+              episodeDuration={episodeDuration}
+              isTargetAudioPlaying={isTargetAudioPlaying}
+              fallbackPosition={fallbackPosition}
+              isSeekLocked={isSeekLocked}
+              seekTo={seekTo}
+              play={play}
+            />
 
             {/* Hàng 3 nút chính nổi bật: Hẹn giờ ngủ, PLAY CHÍNH, Khóa màn hình */}
             <div
@@ -1042,11 +1330,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 }`}
                 title={
                   isEndOfEpisodeSleep
-                    ? `Hẹn giờ tắt: hết Tập ${activeEp.episodeNumber} (còn ${epRemainingAudioLabel} audio${
-                        activePlaybackRate !== 1
-                          ? `, ~${epRemainingWallLabel} ở ${activePlaybackRate}x`
-                          : ''
-                      })`
+                    ? `Hẹn giờ tắt: hết Tập ${activeEp.episodeNumber}`
                     : sleepRemainingSec > 0
                       ? `Hẹn giờ tắt: còn ${formatTime(sleepRemainingSec, sleepRemainingSec >= 3600)}`
                       : 'Hẹn giờ tắt'
@@ -1166,7 +1450,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                     type="button"
                     onClick={() => {
                       if (isTargetAudioPlaying) skipSeconds(-10);
-                      else play(audio, activeEp, Math.max(0, currentPosition - 10));
+                      else play(audio, activeEp, Math.max(0, getCurrentPositionForAction() - 10));
                     }}
                     className={`h-9 px-2 rounded-lg text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 whitespace-nowrap ${MUTED_CONTROL_BTN_CLASS}`}
                     title="Tua lùi 10s"
@@ -1179,7 +1463,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                     type="button"
                     onClick={() => {
                       if (isTargetAudioPlaying) skipSeconds(10);
-                      else play(audio, activeEp, currentPosition + 10);
+                      else play(audio, activeEp, getCurrentPositionForAction() + 10);
                     }}
                     className={`h-9 px-2 rounded-lg text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 whitespace-nowrap ${MUTED_CONTROL_BTN_CLASS}`}
                     title="Tua tới 10s"
@@ -1203,7 +1487,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                       if (isTargetAudioPlaying) {
                         nextEpisode();
                       } else {
-                        play(audio, upcomingEp, 0);
+                        play(audio, upcomingEp, undefined);
                       }
                     }}
                     className={`h-9 px-2 rounded-lg text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${MUTED_CONTROL_BTN_CLASS}`}
@@ -1252,18 +1536,15 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 <span className="text-[10px] font-black uppercase tracking-wider text-[var(--ink-muted)]">
                   Mốc nghe gần nhất
                 </span>
-                <span className="text-xs sm:text-sm font-extrabold text-[var(--ink-primary)] truncate">
-                  {isTargetAudioPlaying && currentTime > 0
-                    ? formatTime(currentTime)
-                    : ytSyncedInfo?.position || audio.formattedPosition || '00:00:00'}{' '}
-                  · Tập{' '}
-                  {isTargetAudioPlaying && currentEpisode
-                    ? currentEpisode.episodeNumber
-                    : ytSyncedInfo?.epNumber || audio.currentEpisodeNumber || 1}{' '}
-                  <span className="text-[11px] font-mono font-bold text-[var(--ink-secondary)]">
-                    ({currentPercent}%{absoluteYouTubeSeconds > 0 ? ` · YT ${formattedAbsoluteYouTube}` : ''})
-                  </span>
-                </span>
+                <LatestTimestampMeta
+                  audio={audio}
+                  activeEp={activeEp}
+                  episodeDuration={episodeDuration}
+                  currentEpisode={currentEpisode}
+                  isTargetAudioPlaying={isTargetAudioPlaying}
+                  fallbackPosition={fallbackPosition}
+                  ytSyncedInfo={ytSyncedInfo}
+                />
               </div>
             </div>
             <button
@@ -1419,10 +1700,8 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   isThisEpActive && isPlaying && !isThisEpLoading && !isThisEpError;
                 const epDuration =
                   ep.duration || Math.max(1, ep.endSeconds - ep.startSeconds) || 14400;
-                const liveEpPercent = isThisEpActive
-                  ? Math.min(100, Math.round((currentTime / epDuration) * 100))
-                  : Math.min(100, Math.round(ep.progressPercent || 0));
-                const isCompleted = ep.completed || liveEpPercent >= 95;
+                const staticEpPercent = Math.min(100, Math.round(ep.progressPercent || 0));
+                const isCompleted = ep.completed || staticEpPercent >= 95;
                 const epLocked = isEpLocked(ep);
                 const epIsVip = isVipAudio || Boolean(ep.isVip);
                 const epDisplayTitle = formatEpisodeListTitle(ep);
@@ -1445,10 +1724,14 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                         return;
                       }
                       htmlAudioEngine.primeUserGesture();
-                      const startTarget =
-                        isCompleted || (ep.positionSeconds || 0) >= epDuration - 5
-                          ? 0
-                          : ep.positionSeconds || 0;
+                      const liveEpPos = isThisEpActive ? usePlayerStore.getState().currentTime : ep.positionSeconds || 0;
+                      const isDoneAtClick =
+                        isCompleted || liveEpPos >= epDuration - 5;
+                      const startTarget = isDoneAtClick
+                        ? 0
+                        : ep.positionSeconds && ep.positionSeconds > 0
+                          ? ep.positionSeconds
+                          : undefined;
                       play(audio, ep, startTarget);
                     }}
                     className={`card-comic-sm shrink-0 relative overflow-hidden px-3 py-2.5 min-h-[58px] flex items-center justify-between gap-3 cursor-pointer transition-all ${
@@ -1536,7 +1819,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                             ? 'badge-comic-yellow'
                             : isCompleted
                               ? 'badge-comic-teal'
-                              : liveEpPercent > 0
+                              : staticEpPercent > 0
                                 ? 'badge-comic-blue'
                                 : 'badge-comic-white'
                       } text-[9px] font-mono`}
@@ -1546,28 +1829,27 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                           <Lock className="w-2.5 h-2.5" /> KHÓA VIP
                         </span>
                       ) : isThisEpActive ? (
-                        `${liveEpPercent}%`
+                        <ActiveEpisodePercentText
+                          epDuration={epDuration}
+                          fallbackPosition={ep.positionSeconds || fallbackPosition}
+                        />
                       ) : isCompleted ? (
                         'ĐÃ XONG'
-                      ) : liveEpPercent > 0 ? (
-                        `ĐÃ NGHE ${liveEpPercent}%`
+                      ) : staticEpPercent > 0 ? (
+                        `ĐÃ NGHE ${staticEpPercent}%`
                       ) : (
                         'CHƯA NGHE'
                       )}
                     </span>
 
-                    {!epLocked && liveEpPercent > 0 && (
-                      <div
-                        aria-hidden="true"
-                        className="pointer-events-none absolute bottom-0 inset-x-0 h-[3px] bg-[var(--surface-muted)]"
-                      >
-                        <div
-                          className={`h-full transition-all duration-300 ${
-                            isCompleted ? 'bg-[#2A9D8F]' : 'bg-[#3A86FF]'
-                          }`}
-                          style={{ width: `${liveEpPercent}%` }}
-                        />
-                      </div>
+                    {!epLocked && (isThisEpActive || staticEpPercent > 0) && (
+                      <EpisodeBottomProgressBar
+                        isThisEpActive={isThisEpActive}
+                        isCompleted={isCompleted}
+                        epDuration={epDuration}
+                        staticPercent={staticEpPercent}
+                        fallbackPosition={ep.positionSeconds || fallbackPosition}
+                      />
                     )}
                   </div>
                 );
@@ -1675,18 +1957,22 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   ? `Tắt khi hết Tập ${activeEp.episodeNumber}:`
                   : 'Đang đếm ngược tắt nhạc:'}
               </span>
-              <div className="text-right">
-                <strong className="font-mono text-sm text-[#E63946]">
-                  {isEndOfEpisodeSleep
-                    ? epRemainingAudioLabel
-                    : formatTime(sleepRemainingSec, sleepRemainingSec >= 3600)}
-                </strong>
-                {isEndOfEpisodeSleep && activePlaybackRate !== 1 && (
-                  <div className="text-[10px] font-semibold text-[var(--ink-secondary)] font-mono">
-                    ~{epRemainingWallLabel} ở {activePlaybackRate}x
-                  </div>
-                )}
-              </div>
+              {isEndOfEpisodeSleep ? (
+                <SleepEndCountdownText
+                  episodeDuration={episodeDuration}
+                  isTargetAudioPlaying={isTargetAudioPlaying}
+                  fallbackPosition={fallbackPosition}
+                  activePlaybackRate={activePlaybackRate}
+                  variant="countdown"
+                  episodeNumber={activeEp.episodeNumber}
+                />
+              ) : (
+                <div className="text-right">
+                  <strong className="font-mono text-sm text-[#E63946]">
+                    {formatTime(sleepRemainingSec, sleepRemainingSec >= 3600)}
+                  </strong>
+                </div>
+              )}
             </div>
           )}
 
@@ -1720,12 +2006,11 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             onClick={() => {
               setSleepTimerEndOfEpisode();
               setIsSleepModalOpen(false);
+              const { audioLabel, wallLabel } = getEndOfEpisodeRemainingLabels();
               const speedSuffix =
-                activePlaybackRate !== 1
-                  ? ` · ~${epRemainingWallLabel} ở ${activePlaybackRate}x`
-                  : '';
+                activePlaybackRate !== 1 ? ` · ~${wallLabel} ở ${activePlaybackRate}x` : '';
               toast.success(
-                `Đã hẹn giờ tắt khi hết Tập ${activeEp.episodeNumber} (còn ${epRemainingAudioLabel}${speedSuffix})`
+                `Đã hẹn giờ tắt khi hết Tập ${activeEp.episodeNumber} (còn ${audioLabel}${speedSuffix})`
               );
             }}
             className={`btn-comic text-xs py-2 font-bold justify-center ${
@@ -1734,8 +2019,18 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 : 'bg-[var(--surface-accent-soft)] hover:bg-[#FFE600] hover:text-[#111113]'
             }`}
           >
-            Hết tập hiện tại (Tập {activeEp.episodeNumber} · {epRemainingAudioLabel}
-            {activePlaybackRate !== 1 ? ` · ~${epRemainingWallLabel} ở ${activePlaybackRate}x` : ''})
+            {isSleepModalOpen ? (
+              <SleepEndCountdownText
+                episodeDuration={episodeDuration}
+                isTargetAudioPlaying={isTargetAudioPlaying}
+                fallbackPosition={fallbackPosition}
+                activePlaybackRate={activePlaybackRate}
+                variant="button"
+                episodeNumber={activeEp.episodeNumber}
+              />
+            ) : (
+              `Hết tập hiện tại (Tập ${activeEp.episodeNumber})`
+            )}
           </button>
 
           <div className="flex items-center gap-2 pt-1 border-t border-[var(--border-ink)]/15">
@@ -1815,25 +2110,15 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
         size="sm"
       >
         <div className="flex flex-col gap-3">
-          <div className="card-comic-sm p-3 bg-[var(--surface-accent-soft)] flex flex-col gap-2">
-            <span className="text-[11px] font-extrabold uppercase text-[var(--ink-secondary)]">
-              Mốc đang nghe trên app
-            </span>
-            <div className="text-xs font-bold text-[var(--ink-primary)]">
-              Tập {activeEp.episodeNumber} · {formatTime(currentPosition)} = Tổng YouTube:{' '}
-              <span className="font-mono text-[#E63946]">{formattedAbsoluteYouTube}</span>
-            </div>
-            {youtubeSyncedUrl && (
-              <button
-                type="button"
-                onClick={handleCopySyncedYouTubeUrl}
-                className="btn-comic btn-comic-yellow text-[11px] py-1.5 px-2.5 self-start font-extrabold"
-              >
-                <Copy className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
-                <span>Sao chép link YT tại mốc này</span>
-              </button>
-            )}
-          </div>
+          {isYtSyncModalOpen && (
+            <YtSyncCurrentPositionBox
+              activeEp={activeEp}
+              youtubeVideoId={audio.youtubeVideoId}
+              isTargetAudioPlaying={isTargetAudioPlaying}
+              fallbackPosition={fallbackPosition}
+              onCopy={handleCopySyncedYouTubeUrl}
+            />
+          )}
 
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between gap-2">

@@ -45,6 +45,14 @@ export interface CachedStreamUrlEntry {
   expiresAt?: number;
 }
 
+export interface LocalEpisodeProgressEntry {
+  positionSeconds: number;
+  duration: number;
+  progressPercent?: number;
+  completed?: boolean;
+  updatedAt: number;
+}
+
 export interface LocalProgressSnapshot {
   audioId: number | string;
   episodeId: number;
@@ -56,6 +64,7 @@ export interface LocalProgressSnapshot {
   lastListenedAt?: string;
   userId?: string;
   serverSyncedAt?: number;
+  episodesById?: Record<string, LocalEpisodeProgressEntry>;
 }
 
 export interface LastPlaybackSession {
@@ -101,19 +110,53 @@ export function saveLocalProgressSnapshot(
         : undefined);
 
     const safeDuration = Math.max(1, snapshot.duration || 14400);
-    const computedPercent =
-      snapshot.progressPercent ??
-      Math.min(100, Math.max(0, Math.round((roundedPos / safeDuration) * 100)));
+    const epKey = String(snapshot.episodeId);
+    const prevEpisodesById = existing?.episodesById ? { ...existing.episodesById } : {};
+    const prevEpEntry = prevEpisodesById[epKey];
+    const shouldKeepPrevEpEntry =
+      roundedPos <= 0 &&
+      !options?.allowResetToZero &&
+      prevEpEntry &&
+      prevEpEntry.positionSeconds > 5;
+
+    const finalPos = shouldKeepPrevEpEntry ? prevEpEntry.positionSeconds : roundedPos;
+    const computedPercent = shouldKeepPrevEpEntry
+      ? prevEpEntry.progressPercent ??
+        Math.min(100, Math.max(0, Math.round((finalPos / safeDuration) * 100)))
+      : snapshot.progressPercent ??
+        Math.min(100, Math.max(0, Math.round((finalPos / safeDuration) * 100)));
+
+    if (!shouldKeepPrevEpEntry) {
+      prevEpisodesById[epKey] = {
+        positionSeconds: finalPos,
+        duration: safeDuration,
+        progressPercent: computedPercent,
+        completed: computedPercent >= 95,
+        updatedAt: snapshot.updatedAt || Date.now(),
+      };
+    }
+
+    // Giới hạn tối đa 50 tập gần nhất trong snapshot local để tránh phình localStorage
+    const epEntries = Object.entries(prevEpisodesById);
+    const boundedEpisodesById =
+      epEntries.length > 50
+        ? Object.fromEntries(
+            epEntries
+              .sort(([, a], [, b]) => (b.updatedAt || 0) - (a.updatedAt || 0))
+              .slice(0, 50)
+          )
+        : prevEpisodesById;
 
     localStorage.setItem(
       `${LOCAL_PROGRESS_PREFIX}${snapshot.audioId}`,
       JSON.stringify({
         ...snapshot,
         userId: ownerKey,
-        positionSeconds: roundedPos,
+        positionSeconds: finalPos,
         progressPercent: computedPercent,
         lastListenedAt: snapshot.lastListenedAt || new Date(snapshot.updatedAt || Date.now()).toISOString(),
         serverSyncedAt: preservedSync,
+        episodesById: boundedEpisodesById,
       })
     );
   } catch {}
@@ -168,6 +211,30 @@ export function readLocalProgressSnapshot(
   } catch {
     return null;
   }
+}
+
+export function readLocalEpisodeProgressSnapshot(
+  audioId: number | string,
+  episodeId: number | string,
+  expectedOwnerKey?: string
+): LocalEpisodeProgressEntry | null {
+  const snap = readLocalProgressSnapshot(audioId, expectedOwnerKey);
+  if (!snap || !episodeId) return null;
+  const epKey = String(episodeId);
+  const byId = snap.episodesById?.[epKey];
+  if (byId && typeof byId.positionSeconds === 'number') {
+    return byId;
+  }
+  if (String(snap.episodeId) === epKey) {
+    return {
+      positionSeconds: snap.positionSeconds,
+      duration: snap.duration,
+      progressPercent: snap.progressPercent,
+      completed: (snap.progressPercent || 0) >= 95,
+      updatedAt: snap.updatedAt,
+    };
+  }
+  return null;
 }
 
 export function clearAllLocalProgressSnapshots(): void {
@@ -235,6 +302,23 @@ export function reconcileAudioWithLocalSnapshot(audio: AudioItem): {
               positionSeconds: clampedPos,
               progressPercent: percent,
               completed: percent >= 95,
+            };
+          }
+          const savedEp = snapshot.episodesById?.[String(ep.id)];
+          if (
+            savedEp &&
+            savedEp.positionSeconds > 0 &&
+            !ep.completed &&
+            savedEp.positionSeconds > (ep.positionSeconds || 0) + 3
+          ) {
+            const epDur = ep.duration || ep.endSeconds - ep.startSeconds || savedEp.duration || 14400;
+            const epClamped = Math.max(0, Math.min(Math.round(savedEp.positionSeconds), epDur));
+            const epPct = Math.min(100, Math.round((epClamped / Math.max(1, epDur)) * 100));
+            return {
+              ...ep,
+              positionSeconds: epClamped,
+              progressPercent: epPct,
+              completed: epPct >= 95,
             };
           }
           return ep;

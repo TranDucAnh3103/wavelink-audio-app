@@ -64,21 +64,17 @@ export const authService = {
   },
 
   async getMe(): Promise<User | null> {
-    try {
-      const res = await axiosClient.get<{ success: boolean; data: User }>('/auth/me');
-      const headers = res.headers as Record<string, unknown> | undefined;
-      const rawToken =
-        headers && typeof (headers as { get?: (k: string) => unknown }).get === 'function'
-          ? (headers as { get: (k: string) => unknown }).get('x-refreshed-token')
-          : headers?.['x-refreshed-token'];
-      if (typeof rawToken === 'string' && rawToken.trim().length > 0 && typeof localStorage !== 'undefined') {
-        localStorage.setItem('auth_token', rawToken.trim());
-      }
-      if (res.data.success) {
-        return res.data.data;
-      }
-    } catch {
-      // Ignored if unauthenticated or offline
+    const res = await axiosClient.get<{ success: boolean; data: User }>('/auth/me');
+    const headers = res.headers as Record<string, unknown> | undefined;
+    const rawToken =
+      headers && typeof (headers as { get?: (k: string) => unknown }).get === 'function'
+        ? (headers as { get: (k: string) => unknown }).get('x-refreshed-token')
+        : headers?.['x-refreshed-token'];
+    if (typeof rawToken === 'string' && rawToken.trim().length > 0 && typeof localStorage !== 'undefined') {
+      localStorage.setItem('auth_token', rawToken.trim());
+    }
+    if (res.data.success) {
+      return res.data.data;
     }
     return null;
   },
