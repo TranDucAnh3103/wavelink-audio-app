@@ -5,15 +5,19 @@
  * - Cache API assets để app load nhanh hơn khi mạng chậm
  */
 
-const CACHE_NAME = 'wavelink-v2.5';
+const CACHE_NAME = 'wavelink-v2.6';
 const AUDIO_KEEPALIVE_CHANNEL = 'wavelink-audio-keepalive';
 
 const PRECACHE_ASSETS = [
   '/',
   '/manifest.json',
   '/silence.mp3',
+  '/favicon.svg',
   '/icon-192.png',
   '/wavelink-icon.png',
+  '/maskable-icon-192.png',
+  '/maskable-icon-512.png',
+  '/apple-touch-icon.png',
 ];
 
 // ─── Install & Activate ────────────────────────────────────────────────────

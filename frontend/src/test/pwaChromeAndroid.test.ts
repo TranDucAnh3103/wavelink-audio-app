@@ -380,5 +380,20 @@ describe('Android Chrome PWA Optimizations', () => {
     }
     expect(manifest.icons.some((i: { purpose: string }) => i.purpose === 'any')).toBe(true);
     expect(manifest.icons.some((i: { purpose: string }) => i.purpose === 'maskable')).toBe(true);
+    for (const icon of manifest.icons) {
+      const iconPath = path.resolve(__dirname, `../../public/${icon.src.replace(/^\//, '')}`);
+      expect(fs.existsSync(iconPath)).toBe(true);
+    }
+    expect(fs.existsSync(path.resolve(__dirname, '../../public/favicon.svg'))).toBe(true);
+    expect(fs.existsSync(path.resolve(__dirname, '../../public/apple-touch-icon.png'))).toBe(true);
+  });
+
+  it('embeds inline SVG vector launch splash screen and favicon.svg in index.html', () => {
+    const html = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf-8');
+    expect(html).toContain('id="wl-vector-splash"');
+    expect(html).toContain('<svg class="wl-splash-logo"');
+    expect(html).toContain('prefers-reduced-motion:no-preference');
+    expect(html).toContain('href="/favicon.svg"');
+    expect(html).toContain('href="/apple-touch-icon.png"');
   });
 });

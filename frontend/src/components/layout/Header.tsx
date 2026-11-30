@@ -2,7 +2,8 @@
 
 import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Headphones, Search, Bell, Settings, Sun, Moon, User } from 'lucide-react';
+import { Search, Bell, Settings, Sun, Moon, User } from 'lucide-react';
+import { WaveLinkLogo } from '@/components/common/WaveLinkLogo';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { useUnreadNotificationCount } from '@/hooks/useNotifications';
@@ -66,26 +67,10 @@ export const Header: React.FC = React.memo(() => {
         {/* Mobile Brand Logo (hidden on md+ since SidebarNav shows it) */}
         <Link
           to="/home"
-          className="flex md:hidden items-center gap-2 cursor-pointer select-none min-w-0"
+          className="flex md:hidden items-center cursor-pointer select-none min-w-0 group"
           aria-label="WaveLink - Về trang chủ"
         >
-          <div className="w-8 h-8 rounded-lg border-2 border-[#111113] bg-[#FFE600] text-[#111113] flex items-center justify-center font-black shadow-comic-sm shrink-0">
-            <Headphones className="w-4 h-4" strokeWidth={2.5} />
-          </div>
-          <div className="flex flex-col min-w-0">
-            <span className="font-comic font-extrabold text-sm uppercase tracking-tight text-[var(--ink-primary)] leading-tight flex items-center gap-1.5">
-              WaveLink
-              <span
-                title={isLive ? 'Kết nối máy chủ ổn định' : 'Đang ở chế độ ngoại tuyến'}
-                className={`inline-flex items-center gap-1 text-[9px] font-black px-1.5 py-0.5 rounded-full border border-[#111113] ${
-                  isLive ? 'bg-[#2A9D8F] text-white' : 'bg-[#F4A261] text-[#111113]'
-                }`}
-              >
-                <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                {isLive ? 'LIVE' : 'OFF'}
-              </span>
-            </span>
-          </div>
+          <WaveLinkLogo variant="lockup" size="sm" isLive={isLive} showLiveBadge />
         </Link>
 
         {/* Tablet/Desktop Inline Search Bar */}

@@ -19,6 +19,49 @@ export const App: React.FC = () => {
   }, [hydrateFromCache]);
 
   useEffect(() => {
+    const splash = typeof document !== 'undefined' ? document.getElementById('wl-vector-splash') : null;
+    if (!splash) return;
+
+    const isStandaloneLaunch = document.documentElement.classList.contains('wavelink-pwa-standalone');
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (!isStandaloneLaunch || prefersReducedMotion) {
+      splash.remove();
+      return;
+    }
+
+    const bootAt =
+      typeof window !== 'undefined' && typeof (window as Window & { __WAVELINK_BOOT_TS__?: number }).__WAVELINK_BOOT_TS__ === 'number'
+        ? (window as Window & { __WAVELINK_BOOT_TS__?: number }).__WAVELINK_BOOT_TS__!
+        : Date.now();
+    const minVisibleMs = 500;
+    const remainingMs = Math.max(0, Math.min(minVisibleMs, minVisibleMs - (Date.now() - bootAt)));
+
+    let removeTimer: ReturnType<typeof setTimeout> | null = null;
+    const onTransitionEnd = () => {
+      splash.removeEventListener('transitionend', onTransitionEnd);
+      if (removeTimer) clearTimeout(removeTimer);
+      splash.remove();
+    };
+
+    const startLeaveTimer = setTimeout(() => {
+      splash.addEventListener('transitionend', onTransitionEnd);
+      splash.classList.add('is-leaving');
+      // Fallback cleanup when transition doesn't run
+      removeTimer = setTimeout(onTransitionEnd, 260);
+    }, remainingMs);
+
+    return () => {
+      clearTimeout(startLeaveTimer);
+      if (removeTimer) clearTimeout(removeTimer);
+      splash.removeEventListener('transitionend', onTransitionEnd);
+    };
+  }, []);
+
+  useEffect(() => {
     initAuth();
     registerPwaServiceWorker();
     primeAudioContextOnFirstGesture();
