@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" name="viewport">
-  <link rel="icon" type="image/png" href="/icon-192.png">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="alternate icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <title>WaveLink — Nghe Audio, Sách Nói &amp; Podcast YouTube Tắt Màn Hình</title>
   <meta name="description" content="WaveLink là nền tảng nghe audio, sách nói, truyện audio và podcast YouTube phát nền tắt màn hình miễn phí, hỗ trợ tạo danh sách tập và cộng đồng chia sẻ.">
   <meta name="robots" content="index, follow">
@@ -72,12 +73,13 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="WaveLink">
-  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 
   <!-- Anti-FOUC theme & Mobile WebView zoom-lock initializer -->
   <script>
     (function () {
       try {
+        window.__WAVELINK_BOOT_TS__ = Date.now();
         var t = localStorage.getItem('setting_theme');
         var d = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         if (d) {
@@ -119,6 +121,59 @@
 </head>
 
 <body class="flex flex-col min-h-screen">
+  <style>
+    #wl-vector-splash{display:none;align-items:center;justify-content:center;flex-direction:column;gap:18px;position:fixed;inset:0;z-index:9999;background-color:#F6F5F0;background-image:radial-gradient(rgba(17,17,19,.06) 1px,transparent 1px);background-size:20px 20px;color:#111113;font-family:'Baloo 2','Nunito',-apple-system,sans-serif;transition:opacity .22s ease-out,transform .22s ease-out}
+    html.dark #wl-vector-splash{background-color:#141418;background-image:radial-gradient(rgba(255,255,255,.045) 1px,transparent 1px);color:#F4F4F7}
+    html.wavelink-pwa-standalone #wl-vector-splash{display:flex}
+    html.wavelink-pwa-standalone .wl-boot-shell{display:none}
+    #wl-vector-splash.is-leaving{opacity:0;transform:scale(1.03);pointer-events:none}
+    .wl-splash-logo{width:88px;height:88px;overflow:visible}
+    .wl-splash-wordmark{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center}
+    .wl-splash-title{font-weight:800;font-size:26px;letter-spacing:-.02em;text-transform:uppercase;line-height:1}
+    .wl-splash-link{color:#1D4ED8}
+    html.dark .wl-splash-link{color:#60A5FA}
+    .wl-splash-sub{font-family:'Nunito',sans-serif;font-size:12px;font-weight:700;opacity:.7;letter-spacing:.03em}
+    .wl-splash-bars{display:flex;align-items:flex-end;gap:5px;height:14px;margin-top:2px}
+    .wl-splash-bar{width:4px;height:10px;border-radius:999px;background:#111113;border:1px solid #111113}
+    .wl-splash-bar:nth-child(2){height:14px;background:#FFE600}
+    .wl-splash-bar:nth-child(3){height:8px;background:#1D4ED8}
+    html.dark .wl-splash-bar:first-child{background:#F4F4F7;border-color:#444452}
+    @media(prefers-reduced-motion:no-preference){
+      .wl-splash-tile-group{transform-origin:32px 32px;animation:wl-splash-pop .32s cubic-bezier(.22,1,.36,1) both}
+      .wl-splash-wave{stroke-dasharray:82;stroke-dashoffset:82;animation:wl-splash-draw .38s cubic-bezier(.22,1,.36,1) .05s forwards}
+      .wl-splash-play{transform-origin:42px 30px;opacity:0;animation:wl-splash-badge .24s cubic-bezier(.22,1,.36,1) .2s forwards}
+      .wl-splash-dot{transform-origin:23.5px 14.5px;opacity:0;animation:wl-splash-badge .2s cubic-bezier(.22,1,.36,1) .28s forwards}
+      .wl-splash-wordmark{opacity:0;animation:wl-splash-text .28s cubic-bezier(.22,1,.36,1) .14s forwards}
+      .wl-splash-bar{transform-origin:bottom;animation:wl-splash-eq .55s ease-in-out infinite alternate}
+      .wl-splash-bar:nth-child(2){animation-delay:.12s}
+      .wl-splash-bar:nth-child(3){animation-delay:.24s}
+    }
+    @keyframes wl-splash-pop{from{opacity:0;transform:scale(.86)}to{opacity:1;transform:scale(1)}}
+    @keyframes wl-splash-draw{to{stroke-dashoffset:0}}
+    @keyframes wl-splash-badge{from{opacity:0;transform:scale(.68)}to{opacity:1;transform:scale(1)}}
+    @keyframes wl-splash-text{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes wl-splash-eq{from{transform:scaleY(.5)}to{transform:scaleY(1)}}
+  </style>
+  <div id="wl-vector-splash" aria-hidden="true">
+    <svg class="wl-splash-logo" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <g class="wl-splash-tile-group">
+        <rect x="9.5" y="9.5" width="49" height="49" rx="14" fill="#111113"/>
+        <rect x="5" y="5" width="49" height="49" rx="14" fill="#FFE600" stroke="#111113" stroke-width="3"/>
+        <circle class="wl-splash-dot" cx="23.5" cy="14.5" r="2.6" fill="#C81E2B" stroke="#111113" stroke-width="1.6"/>
+        <path class="wl-splash-wave" d="M12.5 22.5L18 38.5L23.5 23.5L29 38.5L34.5 22.5" stroke="#111113" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+        <path class="wl-splash-play" d="M38.5 22L48 30.5L38.5 39Z" fill="#1D4ED8" stroke="#111113" stroke-width="2.4" stroke-linejoin="round"/>
+      </g>
+    </svg>
+    <div class="wl-splash-wordmark">
+      <div class="wl-splash-title">Wave<span class="wl-splash-link">Link</span></div>
+      <div class="wl-splash-sub">Audio · Podcast · Tắt màn hình</div>
+      <div class="wl-splash-bars">
+        <span class="wl-splash-bar"></span>
+        <span class="wl-splash-bar"></span>
+        <span class="wl-splash-bar"></span>
+      </div>
+    </div>
+  </div>
   <div id="root">
     <style>
       .wl-boot-shell{min-height:100vh;background:#F6F5F0;color:#111113;padding:72px 16px 32px;box-sizing:border-box;font-family:'Nunito',sans-serif;overflow-x:clip}

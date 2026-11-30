@@ -3,7 +3,6 @@
 import React from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
-  Headphones,
   Home,
   Library,
   Plus,
@@ -17,6 +16,7 @@ import {
   Moon,
   Monitor,
 } from 'lucide-react';
+import { WaveLinkLogo } from '@/components/common/WaveLinkLogo';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
 import { useUnreadNotificationCount } from '@/hooks/useNotifications';
@@ -103,25 +103,16 @@ export const SidebarNav: React.FC = React.memo(() => {
       <div className="h-16 px-3 lg:px-4 border-b-2 border-[var(--border-ink)] flex items-center justify-center lg:justify-between shrink-0">
         <Link
           to="/home"
-          className="flex items-center gap-2.5 text-left group cursor-pointer"
+          className="flex items-center text-left group cursor-pointer"
           title="Về trang chủ WaveLink"
         >
-          <div className="w-10 h-10 rounded-xl border-2 border-[#111113] bg-[#FFE600] text-[#111113] flex items-center justify-center shadow-comic-sm group-hover:-translate-y-0.5 transition-transform shrink-0">
-            <Headphones className="w-5 h-5" strokeWidth={2.5} />
-          </div>
-          <div className="hidden lg:flex flex-col min-w-0">
-            <span className="font-comic font-black text-base uppercase tracking-tight text-[var(--ink-primary)] leading-none">
-              WaveLink
-            </span>
-            <span className="text-[10px] font-bold text-[var(--ink-muted)] mt-1 flex items-center gap-1.5">
-              <span
-                className={`w-2 h-2 rounded-full inline-block ${
-                  isLive ? 'bg-[#2A9D8F]' : 'bg-[#F4A261]'
-                }`}
-              />
-              {isLive ? 'Trực tuyến' : 'Ngoại tuyến'}
-            </span>
-          </div>
+          <WaveLinkLogo
+            variant="lockup"
+            size="md"
+            isLive={isLive}
+            subtitle={isLive ? 'Trực tuyến' : 'Ngoại tuyến'}
+            responsiveWordmark
+          />
         </Link>
       </div>
 

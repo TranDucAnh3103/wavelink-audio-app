@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <style>
+    .wl-shadow { fill: #111113; }
+    .wl-tile { fill: #FFE600; stroke: #111113; stroke-width: 3; }
+    .wl-wave { stroke: #111113; }
+    .wl-play { fill: #1D4ED8; stroke: #111113; }
+    .wl-dot { fill: #C81E2B; stroke: #111113; }
+    @media (prefers-color-scheme: dark) {
+      .wl-shadow { fill: #FFE600; fill-opacity: 0.28; }
+    }
+  </style>
+  <rect class="wl-shadow" x="9.5" y="9.5" width="49" height="49" rx="14" />
+  <rect class="wl-tile" x="5" y="5" width="49" height="49" rx="14" />
+  <circle class="wl-dot" cx="23.5" cy="14.5" r="2.6" stroke-width="1.6" />
+  <path
+    class="wl-wave"
+    d="M12.5 22.5L18 38.5L23.5 23.5L29 38.5L34.5 22.5"
+    stroke-width="4.2"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+  <path
+    class="wl-play"
+    d="M38.5 22L48 30.5L38.5 39Z"
+    stroke-width="2.4"
+    stroke-linejoin="round"
+  />
+</svg>
