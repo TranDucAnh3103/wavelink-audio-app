@@ -3,6 +3,7 @@
     <color name="primary_dark">#141418</color>
     <color name="surface_bg">#F6F5F0</color>
     <color name="ink_primary">#111113</color>
+    <color name="ic_launcher_background">#111113</color>
     <color name="accent_blue">#1D4ED8</color>
     <color name="bubble_bg">#1D1D24</color>
     <color name="bubble_border">#FFE600</color>

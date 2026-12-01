@@ -11,6 +11,7 @@ import {
   AppState,
   AppStateStatus,
   Animated,
+  Easing,
   Linking,
   Modal,
   Platform,
@@ -81,6 +82,10 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
         if (document.documentElement) {
           document.documentElement.classList.add('wavelink-mobile-webview', 'wavelink-no-zoom', 'wavelink-pwa-standalone');
         }
+        var duplicateSplash = document.getElementById('wl-vector-splash');
+        if (duplicateSplash && duplicateSplash.parentNode) {
+          duplicateSplash.parentNode.removeChild(duplicateSplash);
+        }
         var head = document.head || document.getElementsByTagName('head')[0];
         if (!head) return;
         var vp = document.querySelector('meta[name="viewport"]');
@@ -95,20 +100,46 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
         if (!document.getElementById('wavelink-webview-touch-lock')) {
           var st = document.createElement('style');
           st.id = 'wavelink-webview-touch-lock';
-          st.textContent = 'html,body{touch-action:pan-x pan-y!important;overscroll-behavior:none!important;}html.wavelink-mobile-webview :is(body,main,section,header,nav,footer,article,aside,div,ul,li,p,span,button,a,img):not(input[type="range"]):not(.touch-none):not(.touch-pan-y){touch-action:pan-x pan-y;}';
+          st.textContent = '#wl-vector-splash{display:none!important;opacity:0!important;visibility:hidden!important;pointer-events:none!important;}html,body{touch-action:pan-x pan-y!important;overscroll-behavior:none!important;}html.wavelink-mobile-webview :is(body,main,section,header,nav,footer,article,aside,div,ul,li,p,span,button,a,img):not(input[type="range"]):not(.touch-none):not(.touch-pan-y){touch-action:pan-x pan-y;}';
           head.appendChild(st);
         }
       } catch (e) {}
     }
+    var hasSignaledAppReady = false;
+    function notifyAppReady() {
+      if (hasSignaledAppReady) return;
+      var root = document.getElementById('root');
+      var hasMountedUi = Boolean(root && root.firstElementChild && !root.querySelector('.wl-boot-shell'));
+      if (!hasMountedUi && document.readyState !== 'complete') return;
+      hasSignaledAppReady = true;
+      var post = function() {
+        try {
+          if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'WAVELINK_APP_READY' }));
+          }
+        } catch (e) {}
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(function() { requestAnimationFrame(post); });
+      } else {
+        setTimeout(post, 32);
+      }
+    }
     applyViewportLock();
     syncThemeToNative();
+    notifyAppReady();
+    window.addEventListener('load', notifyAppReady);
     document.addEventListener('DOMContentLoaded', function() {
       applyViewportLock();
       syncThemeToNative();
+      notifyAppReady();
     });
     if (typeof MutationObserver !== 'undefined') {
       try {
-        var obs = new MutationObserver(function() { applyViewportLock(); });
+        var obs = new MutationObserver(function() {
+          applyViewportLock();
+          notifyAppReady();
+        });
         var startObs = function() {
           var target = document.head || document.documentElement;
           if (target) obs.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['content', 'name'] });
@@ -379,21 +410,29 @@ export default function App() {
   const webViewRef = useRef<WebView>(null);
   const [webViewKey, setWebViewKey] = useState(0);
   const [canGoBack, setCanGoBack] = useState(false);
-  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(
+  const initialSplashThemeRef = useRef<'light' | 'dark'>(
     systemColorScheme === 'dark' ? 'dark' : 'light'
   );
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(initialSplashThemeRef.current);
   const [hasLoadError, setHasLoadError] = useState(false);
   const [loadErrorMessage, setLoadErrorMessage] = useState(
     'Không thể kết nối tới WaveLink. Vui lòng kiểm tra Wi-Fi hoặc dữ liệu di động.'
   );
 
-  // Hiệu ứng Fade giống hệt PWA vector splash
+  // Hiệu ứng Fade + Scale giống hệt PWA vector splash (chạy native driver mượt 60fps)
   const splashFadeAnim = useRef(new Animated.Value(1)).current;
+  const splashExitScale = useRef(new Animated.Value(1)).current;
+  const wordmarkOpacity = useRef(new Animated.Value(0)).current;
+  const wordmarkTranslateY = useRef(new Animated.Value(10)).current;
   const eqAnim1 = useRef(new Animated.Value(0.55)).current;
   const eqAnim2 = useRef(new Animated.Value(1)).current;
   const eqAnim3 = useRef(new Animated.Value(0.65)).current;
   const [showSplash, setShowSplash] = useState(true);
   const splashDismissedRef = useRef(false);
+  const splashShownAtRef = useRef(Date.now());
+  const splashDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const webReadyRef = useRef(false);
+  const hasCheckedPermissionsRef = useRef(false);
 
   const [currentTrack, setCurrentTrack] = useState<MediaMetadata>({
     title: 'WaveLink Audio',
@@ -410,67 +449,133 @@ export default function App() {
   const lastBackPressRef = useRef(0);
 
   const [showBatteryModal, setShowBatteryModal] = useState(false);
+  const activeSystemTheme = showSplash ? initialSplashThemeRef.current : themeMode;
   const palette = THEME_PALETTE[themeMode];
+  const splashPalette = THEME_PALETTE[initialSplashThemeRef.current];
 
-  const dismissSplash = useCallback(() => {
+  const runSplashExit = useCallback(() => {
     if (splashDismissedRef.current) return;
     splashDismissedRef.current = true;
-    Animated.timing(splashFadeAnim, {
-      toValue: 0,
-      duration: 240,
-      useNativeDriver: true,
-    }).start(() => {
+    if (splashDismissTimerRef.current) {
+      clearTimeout(splashDismissTimerRef.current);
+      splashDismissTimerRef.current = null;
+    }
+    Animated.parallel([
+      Animated.timing(splashFadeAnim, {
+        toValue: 0,
+        duration: 260,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(splashExitScale, {
+        toValue: 1.03,
+        duration: 260,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start(() => {
       setShowSplash(false);
     });
-  }, [splashFadeAnim]);
+  }, [splashFadeAnim, splashExitScale]);
 
-  // Đồng bộ StatusBar & NavigationBar Android theo theme PWA
+  const scheduleDismissSplash = useCallback(
+    (immediate = false, settleDelayMs = 0) => {
+      if (splashDismissedRef.current) return;
+      if (immediate) {
+        runSplashExit();
+        return;
+      }
+      const elapsed = Date.now() - splashShownAtRef.current;
+      const minWait = Math.max(0, 650 - elapsed);
+      const waitMs = Math.max(minWait, settleDelayMs);
+      if (splashDismissTimerRef.current) {
+        clearTimeout(splashDismissTimerRef.current);
+      }
+      splashDismissTimerRef.current = setTimeout(() => {
+        runSplashExit();
+      }, waitMs);
+    },
+    [runSplashExit]
+  );
+
+  // Đồng bộ StatusBar & NavigationBar Android theo theme PWA (chỉ đổi màu sau khi intro đóng để tránh nháy màu giữa chừng)
   useEffect(() => {
-    MediaPlayback.setSystemTheme(themeMode === 'dark');
-  }, [themeMode]);
+    MediaPlayback.setSystemTheme(activeSystemTheme === 'dark');
+  }, [activeSystemTheme]);
 
-  // Animation 3 thanh equalizer giống #wl-vector-splash của PWA + fallback timeout 4.5s
+  // Animation chữ & 3 thanh equalizer giống #wl-vector-splash của PWA + fallback timeout 3.8s
   useEffect(() => {
     if (!showSplash) return;
+    const easePulse = Easing.inOut(Easing.ease);
+    const wordmarkIntro = Animated.parallel([
+      Animated.timing(wordmarkOpacity, {
+        toValue: 1,
+        duration: 280,
+        delay: 80,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(wordmarkTranslateY, {
+        toValue: 0,
+        duration: 280,
+        delay: 80,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]);
     const makePulse = (val: Animated.Value, delay: number) =>
       Animated.loop(
         Animated.sequence([
           Animated.delay(delay),
-          Animated.timing(val, { toValue: 1, duration: 420, useNativeDriver: true }),
-          Animated.timing(val, { toValue: 0.45, duration: 420, useNativeDriver: true }),
+          Animated.timing(val, { toValue: 1, duration: 420, easing: easePulse, useNativeDriver: true }),
+          Animated.timing(val, { toValue: 0.45, duration: 420, easing: easePulse, useNativeDriver: true }),
         ])
       );
     const a1 = makePulse(eqAnim1, 0);
     const a2 = makePulse(eqAnim2, 120);
     const a3 = makePulse(eqAnim3, 240);
+    wordmarkIntro.start();
     a1.start();
     a2.start();
     a3.start();
-    const safetyTimer = setTimeout(dismissSplash, 4500);
+    const safetyTimer = setTimeout(() => scheduleDismissSplash(true), 3800);
     return () => {
       clearTimeout(safetyTimer);
+      if (splashDismissTimerRef.current) {
+        clearTimeout(splashDismissTimerRef.current);
+        splashDismissTimerRef.current = null;
+      }
+      wordmarkIntro.stop();
       a1.stop();
       a2.stop();
       a3.stop();
     };
-  }, [showSplash, eqAnim1, eqAnim2, eqAnim3, dismissSplash]);
+  }, [showSplash, wordmarkOpacity, wordmarkTranslateY, eqAnim1, eqAnim2, eqAnim3, scheduleDismissSplash]);
 
-  // Xin quyền Notification Android 13+, kiểm tra tối ưu pin (nhớ trạng thái dismiss) & AppState
+  // Chỉ xin quyền Notification & kiểm tra tối ưu pin SAU KHI intro splash đã kết thúc mượt mà
+  useEffect(() => {
+    if (showSplash || hasCheckedPermissionsRef.current) return;
+    hasCheckedPermissionsRef.current = true;
+    const timer = setTimeout(() => {
+      if (Platform.OS === 'android' && Platform.Version >= 33) {
+        PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => {});
+      }
+
+      Promise.all([
+        MediaPlayback.isBatteryOptimizationIgnored(),
+        MediaPlayback.hasDismissedBatteryPrompt(),
+      ]).then(([ignored, dismissed]) => {
+        if (!ignored && !dismissed) {
+          setShowBatteryModal(true);
+        }
+      });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [showSplash]);
+
+  // Theo dõi AppState & khóa zoom WebView
   useEffect(() => {
     MediaPlayback.lockWebViewZoom();
-
-    if (Platform.OS === 'android' && Platform.Version >= 33) {
-      PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => {});
-    }
-
-    Promise.all([
-      MediaPlayback.isBatteryOptimizationIgnored(),
-      MediaPlayback.hasDismissedBatteryPrompt(),
-    ]).then(([ignored, dismissed]) => {
-      if (!ignored && !dismissed) {
-        setShowBatteryModal(true);
-      }
-    });
 
     const handleAppStateChange = (nextState: AppStateStatus) => {
       if (nextState === 'background' || nextState === 'inactive') {
@@ -604,6 +709,12 @@ export default function App() {
       const data = JSON.parse(event.nativeEvent.data);
       if (!data || !data.type) return;
 
+      if (data.type === 'WAVELINK_APP_READY') {
+        webReadyRef.current = true;
+        scheduleDismissSplash(false, 0);
+        return;
+      }
+
       if (data.type === 'WAVELINK_THEME_CHANGE') {
         const nextTheme = data.payload?.theme === 'dark' ? 'dark' : 'light';
         setThemeMode(nextTheme);
@@ -665,7 +776,7 @@ export default function App() {
   const handleLoadEnd = () => {
     MediaPlayback.lockWebViewZoom();
     setHasLoadError(false);
-    dismissSplash();
+    scheduleDismissSplash(false, webReadyRef.current ? 0 : 140);
   };
 
   const handleRetryWebView = () => {
@@ -720,10 +831,10 @@ export default function App() {
   );
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: palette.bg }]}>
+    <SafeAreaView style={[styles.container, { backgroundColor: showSplash ? splashPalette.bg : palette.bg }]}>
       <StatusBar
-        barStyle={themeMode === 'dark' ? 'light-content' : 'dark-content'}
-        backgroundColor={palette.bg}
+        barStyle={activeSystemTheme === 'dark' ? 'light-content' : 'dark-content'}
+        backgroundColor={showSplash ? splashPalette.bg : palette.bg}
       />
 
       <WebView
@@ -757,7 +868,7 @@ export default function App() {
             setLoadErrorMessage(`Lỗi mạng: ${desc}`);
           }
           setHasLoadError(true);
-          dismissSplash();
+          scheduleDismissSplash(true);
         }}
         onHttpError={(syntheticEvent) => {
           if (syntheticEvent.nativeEvent?.statusCode >= 502) {
@@ -765,7 +876,7 @@ export default function App() {
               `Máy chủ tạm thời gián đoạn (HTTP ${syntheticEvent.nativeEvent.statusCode}). Vui lòng thử lại.`
             );
             setHasLoadError(true);
-            dismissSplash();
+            scheduleDismissSplash(true);
           }
         }}
         renderError={() => renderOfflineFallback()}
@@ -858,29 +969,46 @@ export default function App() {
         <Animated.View
           style={[
             styles.splashContainer,
-            { backgroundColor: palette.bg, opacity: splashFadeAnim },
+            {
+              backgroundColor: splashPalette.bg,
+              opacity: splashFadeAnim,
+              transform: [{ scale: splashExitScale }],
+            },
           ]}
           pointerEvents="none"
         >
           <View style={styles.splashLogoWrap}>
-            <View style={styles.splashLogoShadow} />
-            <View style={styles.splashLogoTile}>
-              <Image source={WAVELINK_ICON} style={styles.splashIconImg} resizeMode="contain" />
-            </View>
+            <Image source={WAVELINK_ICON} style={styles.splashIconImg} resizeMode="contain" />
           </View>
-          <View style={styles.splashWordmark}>
-            <Text style={[styles.splashTitle, { color: palette.ink }]}>
-              WAVE<Text style={{ color: palette.accentBlue }}>LINK</Text>
+          <Animated.View
+            style={[
+              styles.splashWordmark,
+              {
+                opacity: wordmarkOpacity,
+                transform: [{ translateY: wordmarkTranslateY }],
+              },
+            ]}
+          >
+            <Text style={[styles.splashTitle, { color: splashPalette.ink }]}>
+              WAVE<Text style={{ color: splashPalette.accentBlue }}>LINK</Text>
             </Text>
-            <Text style={[styles.splashSubtitle, { color: palette.sub }]}>
+            <Text style={[styles.splashSubtitle, { color: splashPalette.sub }]}>
               Audio · Podcast · Tắt màn hình
             </Text>
-          </View>
-          <View style={styles.splashBars}>
+          </Animated.View>
+          <Animated.View
+            style={[
+              styles.splashBars,
+              {
+                opacity: wordmarkOpacity,
+                transform: [{ translateY: wordmarkTranslateY }],
+              },
+            ]}
+          >
             <Animated.View
               style={[
                 styles.splashBar,
-                { backgroundColor: palette.ink, borderColor: palette.border },
+                { backgroundColor: splashPalette.ink, borderColor: splashPalette.border },
                 { transform: [{ scaleY: eqAnim1 }] },
               ]}
             />
@@ -888,7 +1016,7 @@ export default function App() {
               style={[
                 styles.splashBar,
                 styles.splashBarMid,
-                { backgroundColor: palette.yellow, borderColor: '#111113' },
+                { backgroundColor: splashPalette.yellow, borderColor: '#111113' },
                 { transform: [{ scaleY: eqAnim2 }] },
               ]}
             />
@@ -896,11 +1024,11 @@ export default function App() {
               style={[
                 styles.splashBar,
                 styles.splashBarShort,
-                { backgroundColor: palette.accentBlue, borderColor: '#111113' },
+                { backgroundColor: splashPalette.accentBlue, borderColor: '#111113' },
                 { transform: [{ scaleY: eqAnim3 }] },
               ]}
             />
-          </View>
+          </Animated.View>
         </Animated.View>
       )}
     </SafeAreaView>
@@ -922,33 +1050,14 @@ const styles = StyleSheet.create({
     zIndex: 999,
   },
   splashLogoWrap: {
-    width: 88,
-    height: 88,
-    position: 'relative',
-  },
-  splashLogoShadow: {
-    position: 'absolute',
-    top: 5,
-    left: 5,
-    width: 82,
-    height: 82,
-    borderRadius: 20,
-    backgroundColor: '#111113',
-  },
-  splashLogoTile: {
-    width: 82,
-    height: 82,
-    borderRadius: 20,
-    backgroundColor: '#FFE600',
-    borderWidth: 3,
-    borderColor: '#111113',
-    overflow: 'hidden',
+    width: 92,
+    height: 92,
     justifyContent: 'center',
     alignItems: 'center',
   },
   splashIconImg: {
-    width: 78,
-    height: 78,
+    width: 92,
+    height: 92,
   },
   splashWordmark: {
     alignItems: 'center',
@@ -1025,11 +1134,8 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   offlineLogo: {
-    width: 64,
-    height: 64,
-    borderRadius: 14,
-    borderWidth: 2,
-    borderColor: '#111113',
+    width: 68,
+    height: 68,
     marginTop: 4,
   },
   offlineTitle: {

@@ -252,7 +252,168 @@ describe('playerStore in Direct Audio Stream mode', () => {
       expect(state.currentEpisode?.episodeNumber).toBe(1);
       expect(state.currentEpisode?.id).toBe(7001);
     } finally {
+      usePlayerStore.getState().setYtInstance(null);
       vi.useRealTimers();
+    }
+  });
+
+  it('waits for HTML5 <audio> and never uses YouTube IFrame when youtubeFallbackEnabled is false', async () => {
+    vi.useFakeTimers();
+    try {
+      const fakeYtPlayer = {
+        loadVideoById: vi.fn(),
+        playVideo: vi.fn(),
+        pauseVideo: vi.fn(),
+        seekTo: vi.fn(),
+        getCurrentTime: vi.fn().mockReturnValue(0),
+        getPlaybackRate: vi.fn().mockReturnValue(1),
+        getPlayerState: vi.fn().mockReturnValue(-1),
+        getVideoData: vi.fn().mockReturnValue({ video_id: '' }),
+      };
+
+      let resolveToken: ((val: any) => void) | null = null;
+      vi.spyOn(audioService, 'getStreamToken').mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveToken = resolve;
+          })
+      );
+
+      usePlayerStore.getState().setYtInstance(fakeYtPlayer);
+      usePlayerStore.getState().setYouTubeFallbackEnabled(false);
+
+      usePlayerStore.getState().play(multiChapterAudio, multiChapterAudio.episodes![0], 30);
+
+      // Must start straight on stream engine and wait for audio token without starting YouTube IFrame
+      expect(usePlayerStore.getState().activeEngine).toBe('stream');
+      expect(usePlayerStore.getState().isSwappingToStream).toBe(false);
+      expect(fakeYtPlayer.loadVideoById).not.toHaveBeenCalled();
+
+      // Slow cold-start beyond 2.5s must NOT trigger slowStreamFallbackTimer into YouTube IFrame
+      await vi.advanceTimersByTimeAsync(3500);
+      expect(usePlayerStore.getState().activeEngine).toBe('stream');
+      expect(fakeYtPlayer.loadVideoById).not.toHaveBeenCalled();
+
+      // Token resolves -> loads HTML5 <audio> directly
+      resolveToken!({
+        streamToken: 'tok_strict_audio',
+        videoId: 'streamChap12',
+        streamPath: '/stream/streamChap12?st=tok_strict_audio',
+        streamUrl: 'https://stream.example.com/stream/streamChap12?st=tok_strict_audio',
+        expiresAt: '2026-12-01T00:00:00Z',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(audioEl.src).toContain('tok_strict_audio');
+      expect(usePlayerStore.getState().activeEngine).toBe('stream');
+
+      // Fatal error while backup is OFF stays on 'stream' with recoverable error (never drops to YouTube)
+      vi.spyOn(audioService, 'getStreamToken').mockRejectedValueOnce({
+        status: 502,
+        message: 'Convert audio lỗi tạm thời',
+      });
+      usePlayerStore.getState().retryPlayback();
+      await vi.advanceTimersByTimeAsync(20);
+
+      expect(usePlayerStore.getState().activeEngine).toBe('stream');
+      expect(usePlayerStore.getState().playbackStatus).toBe('error');
+      expect(fakeYtPlayer.loadVideoById).not.toHaveBeenCalled();
+    } finally {
+      usePlayerStore.getState().setYtInstance(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('primes <audio>, starts YouTube IFrame when backup is ON, and auto-swaps cleanly on loadeddata', async () => {
+    vi.useFakeTimers();
+    try {
+      const fakeYtPlayer = {
+        loadVideoById: vi.fn(),
+        playVideo: vi.fn(),
+        pauseVideo: vi.fn(),
+        seekTo: vi.fn(),
+        getCurrentTime: vi.fn().mockReturnValue(65),
+        getPlaybackRate: vi.fn().mockReturnValue(1),
+        getPlayerState: vi.fn().mockReturnValue(1),
+        getVideoData: vi.fn().mockReturnValue({ video_id: 'streamChap12' }),
+      };
+
+      vi.spyOn(audioService, 'getStreamToken').mockResolvedValue({
+        streamToken: 'tok_backup_swap',
+        videoId: 'streamChap12',
+        streamPath: '/stream/streamChap12?st=tok_backup_swap',
+        streamUrl: 'https://stream.example.com/stream/streamChap12?st=tok_backup_swap',
+        expiresAt: '2026-12-01T00:00:00Z',
+      });
+
+      const primeSpy = vi.spyOn(htmlAudioEngine, 'primeUserGesture');
+      usePlayerStore.getState().setYtInstance(fakeYtPlayer);
+      usePlayerStore.getState().setYouTubeFallbackEnabled(true);
+
+      usePlayerStore.getState().play(multiChapterAudio, multiChapterAudio.episodes![0], 60);
+
+      expect(primeSpy).toHaveBeenCalledTimes(1);
+      expect(usePlayerStore.getState().activeEngine).toBe('youtube');
+      expect(usePlayerStore.getState().isSwappingToStream).toBe(true);
+      expect(fakeYtPlayer.loadVideoById).toHaveBeenCalledWith({
+        videoId: 'streamChap12',
+        startSeconds: 60,
+      });
+
+      // Preload kicks in after 450ms and swaps automatically on loadeddata (readyState >= 2)
+      await vi.advanceTimersByTimeAsync(500);
+      Object.defineProperty(audioEl, 'readyState', { configurable: true, get: () => 2 });
+      audioEl.dispatchEvent(new Event('loadedmetadata'));
+      audioEl.dispatchEvent(new Event('loadeddata'));
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(usePlayerStore.getState().activeEngine).toBe('stream');
+      expect(usePlayerStore.getState().isSwappingToStream).toBe(false);
+      expect(fakeYtPlayer.pauseVideo).toHaveBeenCalled();
+      expect(audioEl.muted).toBe(false);
+      expect(audioEl.play).toHaveBeenCalled();
+    } finally {
+      usePlayerStore.getState().setYtInstance(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('switches immediately from active YouTube backup to HTML5 <audio> when toggled off', async () => {
+    const fakeYtPlayer = {
+      loadVideoById: vi.fn(),
+      playVideo: vi.fn(),
+      pauseVideo: vi.fn(),
+      seekTo: vi.fn(),
+      getCurrentTime: vi.fn().mockReturnValue(210),
+      getPlaybackRate: vi.fn().mockReturnValue(1),
+      getPlayerState: vi.fn().mockReturnValue(1),
+      getVideoData: vi.fn().mockReturnValue({ video_id: 'streamChap12' }),
+    };
+
+    vi.spyOn(audioService, 'getStreamToken').mockResolvedValue({
+      streamToken: 'tok_toggle_off',
+      videoId: 'streamChap12',
+      streamPath: '/stream/streamChap12?st=tok_toggle_off',
+      streamUrl: 'https://stream.example.com/stream/streamChap12?st=tok_toggle_off',
+      expiresAt: '2026-12-01T00:00:00Z',
+    });
+
+    try {
+      usePlayerStore.getState().setYtInstance(fakeYtPlayer);
+      usePlayerStore.getState().setYouTubeFallbackEnabled(true);
+      usePlayerStore.getState().play(multiChapterAudio, multiChapterAudio.episodes![0], 200);
+      expect(usePlayerStore.getState().activeEngine).toBe('youtube');
+
+      usePlayerStore.getState().setYouTubeFallbackEnabled(false);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(fakeYtPlayer.pauseVideo).toHaveBeenCalled();
+      expect(usePlayerStore.getState().activeEngine).toBe('stream');
+      expect(usePlayerStore.getState().currentTime).toBe(210);
+      expect(audioEl.src).toContain('tok_toggle_off');
+    } finally {
+      usePlayerStore.getState().setYtInstance(null);
     }
   });
 });

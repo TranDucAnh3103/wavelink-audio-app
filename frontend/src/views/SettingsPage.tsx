@@ -60,10 +60,23 @@ export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
   const { user, isLive, logout, refreshUser, isLoading, isInitialized } = useAuthStore();
   const { theme, setTheme } = useThemeStore();
-  const { playbackRate, setPlaybackRate } = usePlayerStore(
+  const {
+    playbackRate,
+    setPlaybackRate,
+    youtubeFallbackEnabled,
+    setYouTubeFallbackEnabled,
+    activeEngine,
+    isSwappingToStream,
+    currentAudio,
+  } = usePlayerStore(
     useShallow((s) => ({
       playbackRate: s.playbackRate,
       setPlaybackRate: s.setPlaybackRate,
+      youtubeFallbackEnabled: s.youtubeFallbackEnabled,
+      setYouTubeFallbackEnabled: s.setYouTubeFallbackEnabled,
+      activeEngine: s.activeEngine,
+      isSwappingToStream: s.isSwappingToStream,
+      currentAudio: s.currentAudio,
     }))
   );
   const { data: myMembership } = useMyMembership();
@@ -500,6 +513,89 @@ export const SettingsPage: React.FC = () => {
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* 2b. Audio / YouTube IFrame Backup Engine Mode */}
+          <div
+            data-testid="settings-yt-fallback-card"
+            className="card-comic p-4 md:p-5 flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Headphones className="w-4 h-4 text-[#3A86FF]" strokeWidth={2.5} />
+                <span className="font-extrabold text-xs sm:text-sm uppercase text-[var(--ink-primary)]">
+                  Chế Độ Phát Âm Thanh (Audio / YouTube)
+                </span>
+              </div>
+              <span
+                className={`badge-comic ${
+                  youtubeFallbackEnabled ? 'badge-comic-yellow' : 'badge-comic-teal'
+                } text-[9px] font-black uppercase shrink-0`}
+              >
+                {youtubeFallbackEnabled ? 'DỰ PHÒNG YT IFRAME' : 'CHỈ THẺ AUDIO HTML5'}
+              </span>
+            </div>
+
+            <div
+              className={`p-3 rounded-xl border-2 flex items-center justify-between gap-3 ${
+                youtubeFallbackEnabled
+                  ? 'bg-[#FFFBEB] dark:bg-[#2A2311] border-[#D97706]'
+                  : 'bg-[#ECFDF5] dark:bg-[#132A23] border-[#2A9D8F]'
+              }`}
+            >
+              <div className="flex flex-col gap-1 min-w-0">
+                <strong className="text-xs font-black text-[var(--ink-primary)]">
+                  Dự phòng YouTube IFrame khi đang tải Audio
+                </strong>
+                <p className="text-[11px] font-medium text-[var(--ink-secondary)] leading-relaxed">
+                  {youtubeFallbackEnabled
+                    ? 'Đang bật: Phát tức thì bằng YouTube IFrame để không phải chờ, sau đó tự chuyển sang thẻ Audio HTML5 ngay khi tải xong.'
+                    : 'Đang tắt: Luôn chờ chuyển đổi từ YouTube sang thẻ Audio HTML5, không dùng trình phát YouTube IFrame.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={youtubeFallbackEnabled}
+                aria-label="Dự phòng YouTube IFrame khi đang tải Audio"
+                data-testid="settings-yt-fallback-toggle"
+                onClick={() => {
+                  const next = !youtubeFallbackEnabled;
+                  setYouTubeFallbackEnabled(next);
+                  if (next) {
+                    toast.info(
+                      'Đã bật dự phòng YouTube IFrame: phát ngay bằng YouTube và tự chuyển sang thẻ Audio khi tải xong.'
+                    );
+                  } else {
+                    toast.success(
+                      'Đã tắt dự phòng YouTube IFrame: luôn chờ tải và chuyển đổi sang thẻ Audio HTML5.'
+                    );
+                  }
+                }}
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-[#111113] transition-colors ${
+                  youtubeFallbackEnabled ? 'bg-[#FFE600]' : 'bg-[#2A9D8F]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full border border-[#111113] bg-white transition-transform ${
+                    youtubeFallbackEnabled ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {currentAudio && (
+              <div className="text-[11px] font-semibold text-[var(--ink-muted)] flex items-center justify-between gap-2 pt-0.5">
+                <span>Trình phát đang dùng:</span>
+                <span className="font-black text-[var(--ink-primary)]">
+                  {activeEngine === 'stream'
+                    ? 'Thẻ Audio HTML5'
+                    : isSwappingToStream
+                      ? 'YouTube IFrame (đang tải Audio...)'
+                      : 'YouTube IFrame'}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* 3. Account Profile & Wallpaper */}

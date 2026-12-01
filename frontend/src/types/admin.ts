@@ -129,6 +129,15 @@ export interface SiteConfig {
   allowGuestChat: boolean;
   maintenanceMode: boolean;
   maintenanceMessage: string;
+  apkArm64Url?: string;
+  apkAllCpuUrl?: string;
+}
+
+export interface ApkLinksConfig {
+  apkArm64Url: string;
+  apkAllCpuUrl: string;
+  defaultArm64Url: string;
+  defaultAllCpuUrl: string;
 }
 
 export interface StreamStatus {

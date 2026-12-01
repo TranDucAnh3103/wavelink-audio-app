@@ -14,6 +14,7 @@ import type {
   ImportStatsResponse,
   Paged,
   SiteConfig,
+  ApkLinksConfig,
   StreamStatus,
   SupportTicket,
 } from '@/types/admin';
@@ -120,6 +121,9 @@ export const adminService = {
     get<Paged<AuditLogItem>>('/admin/audit-logs', params),
   settings: () => get<SiteConfig>('/admin/settings'),
   updateSettings: (body: SiteConfig) => send<SiteConfig>('put', '/admin/settings', body),
+  apkLinks: () => get<ApkLinksConfig>('/admin/apk-links'),
+  updateApkLinks: (body: { apkArm64Url: string; apkAllCpuUrl: string }) =>
+    send<ApkLinksConfig>('put', '/admin/apk-links', body),
   streamStatus: () => get<StreamStatus>('/admin/stream/status'),
   clearStreamCache: (videoId?: string) =>
     send<{ cleared: number }>('post', '/admin/stream/clear-cache', { videoId }),

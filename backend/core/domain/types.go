@@ -269,6 +269,8 @@ type SiteConfig struct {
 	AllowGuestChat       bool   `json:"allowGuestChat"`
 	MaintenanceMode      bool   `json:"maintenanceMode"`
 	MaintenanceMessage   string `json:"maintenanceMessage"`
+	ApkArm64Url          string `json:"apkArm64Url"`
+	ApkAllCpuUrl         string `json:"apkAllCpuUrl"`
 }
 
 // Leaderboard DTOs

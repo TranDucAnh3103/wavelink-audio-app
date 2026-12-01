@@ -46,6 +46,12 @@ func GetSiteConfig(db *gorm.DB) domain.SiteConfig {
 	if cfg.FreeImportDailyLimit <= 0 {
 		cfg.FreeImportDailyLimit = logic.MaxFreeImportsPerDay
 	}
+	if strings.TrimSpace(cfg.ApkArm64Url) == "" {
+		cfg.ApkArm64Url = logic.DefaultApkArm64URL
+	}
+	if strings.TrimSpace(cfg.ApkAllCpuUrl) == "" {
+		cfg.ApkAllCpuUrl = logic.DefaultApkAllCpuURL
+	}
 
 	siteConfigMu.Lock()
 	cachedSiteConfig = cfg

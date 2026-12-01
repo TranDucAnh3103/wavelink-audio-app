@@ -12,6 +12,7 @@ import { AdminSystemPage } from '@/views/admin/AdminSystemPage';
 import { AdminTabs } from '@/views/admin/AdminTabs';
 import { AdminVipPage } from '@/views/admin/AdminVipPage';
 import { AdminAudiosPage } from '@/views/admin/AdminAudiosPage';
+import { AdminApkPage } from '@/views/admin/AdminApkPage';
 import { Modal } from '@/components/ui/Modal';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -467,5 +468,48 @@ describe('Rebuilt Admin Views', () => {
     await waitFor(() => {
       expect(audiosSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
+  });
+
+  it('AdminApkPage loads, updates and syncs custom Google Drive APK links into siteStatusStore', async () => {
+    useSiteStatusStore.setState({ apkArm64Url: '', apkAllCpuUrl: '' });
+    const getSpy = vi.spyOn(api.admin, 'apkLinks').mockResolvedValue({
+      apkArm64Url: 'https://drive.google.com/file/d/DEFAULT_ARM/view?usp=drive_link',
+      apkAllCpuUrl: 'https://drive.google.com/file/d/DEFAULT_ALL/view?usp=drive_link',
+      defaultArm64Url: 'https://drive.google.com/file/d/DEFAULT_ARM/view?usp=drive_link',
+      defaultAllCpuUrl: 'https://drive.google.com/file/d/DEFAULT_ALL/view?usp=drive_link',
+    });
+    const nextArm64 = 'https://drive.google.com/file/d/NEW_ARM64_LINK/view?usp=drive_link';
+    const nextAllCpu = 'https://drive.google.com/file/d/NEW_ALLCPU_LINK/view?usp=drive_link';
+    const updateSpy = vi.spyOn(api.admin, 'updateApkLinks').mockResolvedValue({
+      apkArm64Url: nextArm64,
+      apkAllCpuUrl: nextAllCpu,
+      defaultArm64Url: 'https://drive.google.com/file/d/DEFAULT_ARM/view?usp=drive_link',
+      defaultAllCpuUrl: 'https://drive.google.com/file/d/DEFAULT_ALL/view?usp=drive_link',
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/admin/apk']}>
+        <AdminApkPage />
+      </MemoryRouter>
+    );
+
+    const armInput = (await screen.findByTestId('admin-apk-arm64-input')) as HTMLInputElement;
+    const allInput = screen.getByTestId('admin-apk-allcpu-input') as HTMLInputElement;
+    expect(getSpy).toHaveBeenCalledTimes(1);
+    expect(armInput.value).toContain('DEFAULT_ARM');
+
+    fireEvent.change(armInput, { target: { value: nextArm64 } });
+    fireEvent.change(allInput, { target: { value: nextAllCpu } });
+    fireEvent.click(screen.getByTestId('admin-apk-save-btn'));
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({
+        apkArm64Url: nextArm64,
+        apkAllCpuUrl: nextAllCpu,
+      });
+    });
+    expect(useSiteStatusStore.getState().apkArm64Url).toBe(nextArm64);
+    expect(useSiteStatusStore.getState().apkAllCpuUrl).toBe(nextAllCpu);
+    useSiteStatusStore.setState({ apkArm64Url: '', apkAllCpuUrl: '' });
   });
 });

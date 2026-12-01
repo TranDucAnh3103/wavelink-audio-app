@@ -12,6 +12,7 @@ import { YouTubeEngineHost } from './YouTubeEngineHost';
 export const AudioEngineHost: React.FC = () => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeEngine = usePlayerStore((s) => s.activeEngine);
+  const youtubeFallbackEnabled = usePlayerStore((s) => s.youtubeFallbackEnabled);
   const hasCurrentAudio = usePlayerStore((s) => Boolean(s.currentAudio));
   const isPlaybackActive = usePlayerStore(
     (s) =>
@@ -46,7 +47,8 @@ export const AudioEngineHost: React.FC = () => {
     }
   }, [activeEngine]);
 
-  const shouldMountYouTube = activeEngine === 'youtube' || (hasCurrentAudio && ytArmed);
+  const shouldMountYouTube =
+    activeEngine === 'youtube' || (youtubeFallbackEnabled && hasCurrentAudio && ytArmed);
 
   return (
     <>

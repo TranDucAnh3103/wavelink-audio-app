@@ -95,6 +95,8 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 		g.GET("/audit-logs", h.ListAuditLogs)
 		g.GET("/settings", h.GetSettings)
 		g.PUT("/settings", h.UpdateSettings)
+		g.GET("/apk-links", h.GetApkLinks)
+		g.PUT("/apk-links", h.UpdateApkLinks)
 		g.GET("/stream/status", h.GetStreamStatus)
 		g.POST("/stream/clear-cache", h.ClearStreamCache)
 		g.GET("/export/users", h.ExportUsersCSV)

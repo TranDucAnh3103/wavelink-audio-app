@@ -25,6 +25,8 @@ export const MaintenanceOverlay: React.FC = () => {
           maintenanceMessage: data.maintenanceMessage || '',
           allowUserImport: data.allowUserImport ?? true,
           allowGuestChat: data.allowGuestChat ?? true,
+          apkArm64Url: typeof data.apkArm64Url === 'string' && data.apkArm64Url.trim() ? data.apkArm64Url.trim() : undefined,
+          apkAllCpuUrl: typeof data.apkAllCpuUrl === 'string' && data.apkAllCpuUrl.trim() ? data.apkAllCpuUrl.trim() : undefined,
         });
       }
     } catch {

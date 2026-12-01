@@ -54,6 +54,9 @@ const AdminOrdersPage = lazy(() =>
 const AdminNotifyPage = lazy(() =>
   import('@/pages/admin/AdminNotifyPage').then((m) => ({ default: m.AdminNotifyPage }))
 );
+const AdminApkPage = lazy(() =>
+  import('@/pages/admin/AdminApkPage').then((m) => ({ default: m.AdminApkPage }))
+);
 const AdminTicketsPage = lazy(() =>
   import('@/pages/admin/AdminTicketsPage').then((m) => ({ default: m.AdminTicketsPage }))
 );
@@ -90,6 +93,7 @@ export const AppRoutes: React.FC = () => {
           <Route path="/admin/orders" element={<AdminOrdersPage />} />
           <Route path="/admin/tickets" element={<AdminTicketsPage />} />
           <Route path="/admin/notify" element={<AdminNotifyPage />} />
+          <Route path="/admin/apk" element={<AdminApkPage />} />
           <Route path="/admin/system" element={<AdminSystemPage />} />
           <Route path="/admin/vip" element={<AdminVipPage />} />
           <Route path="/admin/community" element={<AdminCommunityPage />} />

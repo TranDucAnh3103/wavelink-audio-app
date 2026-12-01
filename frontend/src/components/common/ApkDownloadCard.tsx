@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { Smartphone, Cpu, Download, ExternalLink } from 'lucide-react';
 import { isMobileApp } from '@/lib/mobileBridge';
+import { useSiteStatusStore } from '@/stores/siteStatusStore';
 
 export const APK_DOWNLOAD_LINKS = {
   arm64: {
@@ -10,14 +11,14 @@ export const APK_DOWNLOAD_LINKS = {
     badge: 'Khuyên dùng',
     subtitle: 'Tối ưu máy đời mới · Dung lượng nhẹ',
     fileName: 'wave-link-release_arm64-v8a.apk',
-    url: 'https://drive.google.com/file/d/1Fk10DVflH8fXS1iHEFR19EgptfNADSXB/view?usp=drivesdk',
+    url: 'https://drive.google.com/file/d/1CDeJSe3Y883B-uKtXbrle7rFCYfqHWAF/view?usp=drive_link',
   },
   allCpu: {
     label: 'Tải APK All CPU (Universal)',
     badge: 'Đa kiến trúc',
     subtitle: 'Tương thích mọi dòng máy Android',
     fileName: 'wave-link-release_allCPU.apk',
-    url: 'https://drive.google.com/file/d/1SWPLlOCgcgW6siIUEQbmhyaSYj9tYz9e/view?usp=drivesdk',
+    url: 'https://drive.google.com/file/d/12Hs9_oTrs4k07Z-CHgmo5x1cAfi0_f0g/view?usp=drive_link',
   },
 } as const;
 
@@ -27,6 +28,10 @@ interface ApkDownloadCardProps {
 
 export const ApkDownloadCard: React.FC<ApkDownloadCardProps> = ({ className = '' }) => {
   const [hiddenInsideApk, setHiddenInsideApk] = useState(false);
+  const storeArm64Url = useSiteStatusStore((s) => s.apkArm64Url);
+  const storeAllCpuUrl = useSiteStatusStore((s) => s.apkAllCpuUrl);
+  const arm64Url = storeArm64Url.trim() || APK_DOWNLOAD_LINKS.arm64.url;
+  const allCpuUrl = storeAllCpuUrl.trim() || APK_DOWNLOAD_LINKS.allCpu.url;
 
   useEffect(() => {
     if (isMobileApp()) {
@@ -62,7 +67,7 @@ export const ApkDownloadCard: React.FC<ApkDownloadCardProps> = ({ className = ''
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <a
-          href={APK_DOWNLOAD_LINKS.arm64.url}
+          href={arm64Url}
           target="_blank"
           rel="noopener noreferrer"
           data-testid="apk-download-arm64"
@@ -83,7 +88,7 @@ export const ApkDownloadCard: React.FC<ApkDownloadCardProps> = ({ className = ''
         </a>
 
         <a
-          href={APK_DOWNLOAD_LINKS.allCpu.url}
+          href={allCpuUrl}
           target="_blank"
           rel="noopener noreferrer"
           data-testid="apk-download-allcpu"
