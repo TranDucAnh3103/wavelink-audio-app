@@ -12,6 +12,7 @@ import { AdminVipPage } from '@/pages/admin/AdminVipPage';
 import { AdminCommunityPage } from '@/pages/admin/AdminCommunityPage';
 import { AdminTicketsPage } from '@/pages/admin/AdminTicketsPage';
 import { AdminNotifyPage } from '@/pages/admin/AdminNotifyPage';
+import { AdminApkPage } from '@/pages/admin/AdminApkPage';
 import { AdminSystemPage } from '@/pages/admin/AdminSystemPage';
 
 interface AdminClientWrapperProps {
@@ -50,6 +51,9 @@ export function AdminClientWrapper({ slug = [] }: AdminClientWrapperProps) {
       break;
     case 'notify':
       pageContent = <AdminNotifyPage />;
+      break;
+    case 'apk':
+      pageContent = <AdminApkPage />;
       break;
     case 'system':
       pageContent = <AdminSystemPage />;

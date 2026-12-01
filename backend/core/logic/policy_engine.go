@@ -9,6 +9,8 @@ import (
 
 const (
 	MaxFreeImportsPerDay = 5
+	DefaultApkArm64URL   = "https://drive.google.com/file/d/1CDeJSe3Y883B-uKtXbrle7rFCYfqHWAF/view?usp=drive_link"
+	DefaultApkAllCpuURL  = "https://drive.google.com/file/d/12Hs9_oTrs4k07Z-CHgmo5x1cAfi0_f0g/view?usp=drive_link"
 )
 
 // DefaultSiteConfig returns fallback runtime operational defaults.
@@ -19,6 +21,8 @@ func DefaultSiteConfig() domain.SiteConfig {
 		AllowGuestChat:       true,
 		MaintenanceMode:      false,
 		MaintenanceMessage:   "",
+		ApkArm64Url:          DefaultApkArm64URL,
+		ApkAllCpuUrl:         DefaultApkAllCpuURL,
 	}
 }
 

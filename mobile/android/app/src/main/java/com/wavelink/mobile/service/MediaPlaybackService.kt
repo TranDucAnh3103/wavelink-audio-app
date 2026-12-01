@@ -482,7 +482,7 @@ class MediaPlaybackService : Service() {
             .setContentTitle(currentTitle)
             .setContentText(currentArtist)
             .setSubText("WaveLink")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_wavelink)
             .setContentIntent(openAppPendingIntent)
             .setDeleteIntent(stopPendingIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)

@@ -106,6 +106,24 @@ export function isIOSDevice(): boolean {
   return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
 
+export const YT_FALLBACK_STORAGE_KEY = 'wavelink_yt_iframe_fallback';
+
+export function getYouTubeFallbackEnabled(): boolean {
+  if (typeof localStorage === 'undefined') return true;
+  try {
+    const raw = localStorage.getItem(YT_FALLBACK_STORAGE_KEY);
+    if (raw === 'false' || raw === '0') return false;
+  } catch {}
+  return true;
+}
+
+export function setStoredYouTubeFallbackEnabled(enabled: boolean): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(YT_FALLBACK_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {}
+}
+
 const FAILED_VIDEOS_KEY = 'wavelink_stream_failed_videos';
 
 export function markVideoStreamFailed(videoId: string): void {

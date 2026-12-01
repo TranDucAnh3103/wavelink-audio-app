@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Bell,
   LifeBuoy,
+  Smartphone,
   Sliders,
   Settings,
 } from 'lucide-react';
@@ -30,6 +31,7 @@ export interface AdminTabsProps {
     | 'community'
     | 'tickets'
     | 'notify'
+    | 'apk'
     | 'system'
     | 'settings';
 }
@@ -45,6 +47,7 @@ export const ADMIN_TABS = [
   { key: 'community', to: '/admin/community', label: 'Cộng đồng', icon: MessageSquare },
   { key: 'tickets', to: '/admin/tickets', label: 'Yêu cầu', icon: LifeBuoy },
   { key: 'notify', to: '/admin/notify', label: 'Thông báo', icon: Bell },
+  { key: 'apk', to: '/admin/apk', label: 'Link APK', icon: Smartphone },
   { key: 'system', to: '/admin/system', label: 'Hệ thống', icon: Sliders },
   { key: 'settings', to: '/settings', label: 'Cài đặt', icon: Settings },
 ] as const;

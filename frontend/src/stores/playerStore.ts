@@ -15,7 +15,14 @@ import type { UnifiedPlaybackStatus } from '@/lib/playbackContext';
 import { AudioEngineType } from '@/lib/audio/AudioEngine';
 import { HtmlAudioEngine } from '@/lib/audio/HtmlAudioEngine';
 import { YouTubeEngine } from '@/lib/audio/YouTubeEngine';
-import { getAudioEngineMode, isIOSDevice, isVideoStreamFailed, clearVideoStreamFailed } from '@/lib/streamConfig';
+import {
+  getAudioEngineMode,
+  getYouTubeFallbackEnabled,
+  setStoredYouTubeFallbackEnabled,
+  isIOSDevice,
+  isVideoStreamFailed,
+  clearVideoStreamFailed,
+} from '@/lib/streamConfig';
 import { isStandalonePwa, isMobileDevice, isMobileWebView } from '@/lib/mobileBridge';
 import { progressService } from '@/services/progressService';
 import {
@@ -382,6 +389,7 @@ interface PlayerState {
   volume: number;
   isMuted: boolean;
   activeEngine: AudioEngineType;
+  youtubeFallbackEnabled: boolean;
   isYtReady: boolean;
   sleepTimerMode: 'duration' | 'end_of_episode' | null;
   sleepTimerMinutes: number | null;
@@ -394,6 +402,7 @@ interface PlayerState {
   toggleSeekLock: () => boolean;
   setAudioElement: (el: HTMLAudioElement | null) => void;
   setEngineMode: (mode: AudioEngineType) => void;
+  setYouTubeFallbackEnabled: (enabled: boolean) => void;
   fallbackToYouTube: (reason?: string) => void;
   play: (audio: AudioItem, episode?: Episode | null, seekSeconds?: number | null) => void;
   togglePlay: () => void;
@@ -551,6 +560,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   volume: initialStoredVolume,
   isMuted: initialStoredVolume <= 0.001,
   activeEngine: getAudioEngineMode(),
+  youtubeFallbackEnabled: getYouTubeFallbackEnabled(),
   isYtReady: false,
   sleepTimerMode: initialSleepTimer.mode,
   sleepTimerMinutes: initialSleepTimer.minutes,
@@ -810,6 +820,33 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
   },
 
+  setYouTubeFallbackEnabled: (enabled: boolean) => {
+    setStoredYouTubeFallbackEnabled(enabled);
+    set({ youtubeFallbackEnabled: enabled });
+
+    if (!enabled) {
+      clearHybridTimers();
+      const st = get();
+      if (st.activeEngine === 'youtube' && st.currentAudio && htmlAudioEngine.isReady()) {
+        const livePos = getLivePlaybackPositionSeconds();
+        youtubeAudioEngine.stop();
+        clearVideoStreamFailed(st.currentAudio.youtubeVideoId);
+        if (st.isPlaying && !st.isExplicitlyPaused) {
+          get().play(st.currentAudio, st.currentEpisode, livePos);
+        } else {
+          set({
+            activeEngine: 'stream',
+            isSwappingToStream: false,
+            currentTime: livePos,
+          });
+          if (typeof window !== 'undefined') {
+            window.__WAVELINK_ENGINE__ = 'stream';
+          }
+        }
+      }
+    }
+  },
+
   fallbackToYouTube: (reason?: string) => {
     const state = get();
     clearHybridTimers();
@@ -817,10 +854,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     stopBackgroundAudio();
     stopMediaSessionKeeper();
 
-    // Never fall back to foreground-only YouTube iframe while the PWA/tab is backgrounded on mobile;
-    // preserve exact stream position & show recoverable error instead of letting OS kill the audio session.
+    const allowYtFallback = state.youtubeFallbackEnabled || getAudioEngineMode() === 'youtube';
     const isBackground = typeof document !== 'undefined' && document.hidden;
-    if (isBackground && (shouldPreferDirectStream() || getAudioEngineMode() === 'stream')) {
+
+    if (!allowYtFallback || (isBackground && (shouldPreferDirectStream() || getAudioEngineMode() === 'stream'))) {
+      const streamErrorMsg = !allowYtFallback
+        ? reason && !reason.includes('trình phát dự phòng')
+          ? reason
+          : 'Không thể tải luồng Audio từ YouTube. Chạm Thử lại hoặc bật Dự phòng YouTube IFrame trong Cài đặt.'
+        : reason || 'Kết nối phát nền bị gián đoạn. Chạm Thử lại để tiếp tục đúng vị trí.';
       set({
         activeEngine: 'stream',
         playbackStatus: 'error',
@@ -830,8 +872,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         isRetrying: false,
         retryAttempt: 0,
         bufferingStartedAt: null,
-        playbackError: reason || 'Kết nối phát nền bị gián đoạn. Chạm Thử lại để tiếp tục đúng vị trí.',
+        playbackError: streamErrorMsg,
       });
+      if (typeof window !== 'undefined') {
+        window.__WAVELINK_ENGINE__ = 'stream';
+      }
       updateMediaSession(
         false,
         state.currentAudio,
@@ -892,7 +937,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     // Compatibility: if no HTML5 <audio> element is mounted (e.g., legacy unit tests or youtube mode),
     // switch activeEngine to 'youtube' so setYtInstance tests execute the YouTube coordinator path.
     const updates: Partial<PlayerState> = { isYtReady: true };
-    if (!htmlAudioEngine.isReady()) {
+    if (!htmlAudioEngine.isReady() && (get().youtubeFallbackEnabled || getAudioEngineMode() === 'youtube')) {
       updates.activeEngine = 'youtube';
     }
     set(updates);
@@ -1071,11 +1116,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     clearHybridTimers();
 
     const configuredMode = getAudioEngineMode();
+    const allowYtFallback = get().youtubeFallbackEnabled || configuredMode === 'youtube';
+    if (!allowYtFallback) {
+      clearVideoStreamFailed(audio.youtubeVideoId);
+    }
+
     const canUseStream =
       configuredMode === 'stream' &&
       htmlAudioEngine.isReady() &&
-      audio.streamStatus !== 'FAILED' &&
-      !isVideoStreamFailed(audio.youtubeVideoId);
+      (!allowYtFallback ||
+        (audio.streamStatus !== 'FAILED' && !isVideoStreamFailed(audio.youtubeVideoId)));
 
     const isForeground = typeof document === 'undefined' || !document.hidden;
     const hasYouTubeReady = Boolean(
@@ -1084,14 +1134,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const sameStreamAlreadyLoaded =
       canUseStream && htmlAudioEngine.getLoadedVideoId() === audio.youtubeVideoId;
 
-    // Hybrid swap: phát tức thì bằng YouTube IFrame khi đổi sang video mới ở foreground trên desktop.
-    // Trên mobile / Android Chrome PWA hoặc khi đã có Direct Stream cache: ưu tiên phát thẳng <audio> để tránh delay YouTube.
+    // Hybrid swap: phát tức thì bằng YouTube IFrame khi đổi sang video mới ở foreground trên desktop (khi bật dự phòng YT).
+    // Trên mobile / Android Chrome PWA hoặc khi đã có Direct Stream cache hoặc khi tắt dự phòng YT: ưu tiên phát thẳng <audio>.
     const hasCachedOrActiveStream =
       sameStreamAlreadyLoaded ||
       htmlAudioEngine.isLoadingVideo(audio.youtubeVideoId) ||
       Boolean(readCachedStreamUrl(audio.youtubeVideoId));
-    const preferDirectStream = shouldPreferDirectStream() || hasCachedOrActiveStream;
+    const preferDirectStream =
+      !allowYtFallback || shouldPreferDirectStream() || hasCachedOrActiveStream;
     const useHybridInstantPlay =
+      allowYtFallback &&
       canUseStream &&
       !sameStreamAlreadyLoaded &&
       hasYouTubeReady &&
@@ -1160,13 +1212,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         playbackRate: activeRate,
       });
 
-      // Nếu stream load lâu ở foreground và YouTube player đã sẵn sàng sau cold-start,
+      // Nếu stream load lâu ở foreground (khi bật dự phòng YT) và YouTube player đã sẵn sàng sau cold-start,
       // tạm bật YouTube phát ngay trong lúc <audio> vẫn tiếp tục tải nền để swap lại.
-      if (!sameStreamAlreadyLoaded && !hasCachedOrActiveStream && isForeground) {
+      if (allowYtFallback && !sameStreamAlreadyLoaded && !hasCachedOrActiveStream && isForeground) {
         slowStreamFallbackTimer = setTimeout(() => {
           slowStreamFallbackTimer = null;
           const st = get();
           if (
+            !st.youtubeFallbackEnabled ||
             st.playbackSessionId !== nextSessionId ||
             st.currentAudio?.youtubeVideoId !== audio.youtubeVideoId ||
             st.activeEngine !== 'stream' ||
@@ -1212,6 +1265,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         stopMediaSessionKeeper();
       }
     } else {
+      if (useHybridInstantPlay) {
+        htmlAudioEngine.primeUserGesture();
+      }
       rateCoordinator.onVideoLoaded(audio.youtubeVideoId);
 
       if (prevAudio?.youtubeVideoId !== audio.youtubeVideoId) {
@@ -1377,11 +1433,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       ...(!nextPlaying ? { isBuffering: false, isSwappingToStream: false, bufferingStartedAt: null } : {}),
     });
     if (nextPlaying) {
+      const allowYtFallback = get().youtubeFallbackEnabled || getAudioEngineMode() === 'youtube';
       if (
         getAudioEngineMode() === 'stream' &&
         htmlAudioEngine.isReady() &&
-        currentAudio.streamStatus !== 'FAILED' &&
-        !isVideoStreamFailed(currentAudio.youtubeVideoId)
+        (!allowYtFallback ||
+          (currentAudio.streamStatus !== 'FAILED' &&
+            !isVideoStreamFailed(currentAudio.youtubeVideoId)))
       ) {
         get().resume();
         return;
@@ -1461,11 +1519,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     lastResumeOrSeekAt = Date.now();
     if (state.currentAudio) {
       const configuredMode = getAudioEngineMode();
+      const allowYtFallback = state.youtubeFallbackEnabled || configuredMode === 'youtube';
       const canRecoverStream =
         state.activeEngine === 'youtube' &&
         configuredMode === 'stream' &&
         htmlAudioEngine.isReady() &&
-        state.currentAudio.streamStatus !== 'FAILED' &&
+        (!allowYtFallback || state.currentAudio.streamStatus !== 'FAILED') &&
         (typeof navigator === 'undefined' || navigator.onLine !== false);
 
       if (canRecoverStream) {
@@ -1582,10 +1641,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     });
 
     const configuredMode = getAudioEngineMode();
+    const allowYtFallback = state.youtubeFallbackEnabled || configuredMode === 'youtube';
     if (
       configuredMode === 'stream' &&
       htmlAudioEngine.isReady() &&
-      currentAudio.streamStatus !== 'FAILED'
+      (!allowYtFallback || currentAudio.streamStatus !== 'FAILED')
     ) {
       youtubeAudioEngine.stop();
       set({ activeEngine: 'stream', isSwappingToStream: false });
@@ -1611,7 +1671,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       } else {
         stopMediaSessionKeeper();
       }
-    } else if (ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function') {
+    } else if (allowYtFallback && ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function') {
       htmlAudioEngine.stop();
       set({ activeEngine: 'youtube', isSwappingToStream: false });
       if (typeof window !== 'undefined') {
@@ -1629,6 +1689,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       startHeartbeat();
       startBackgroundAudio({ engine: 'youtube' });
       startMediaSessionKeeper(onWorkerMediaTick);
+    } else if (!allowYtFallback) {
+      set({
+        activeEngine: 'stream',
+        isPlaying: false,
+        isBuffering: false,
+        isRetrying: false,
+        playbackStatus: 'error',
+        playbackError: 'Chưa sẵn sàng phát thẻ Audio. Vui lòng thử lại hoặc bật Dự phòng YouTube IFrame.',
+      });
+      updateMediaSession(false, currentAudio, ep, livePos, state.duration, rate);
+      return;
     }
     updateMediaSession(true, currentAudio, ep, livePos, state.duration, rate);
   },
@@ -2079,6 +2150,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       playbackRate: storedRate,
       confirmedPlaybackRate: storedRate,
       rateSyncStatus: 'synced',
+      youtubeFallbackEnabled: getYouTubeFallbackEnabled(),
       sleepTimerMode: null,
       sleepTimerMinutes: null,
       sleepTimerEndTimestamp: null,
@@ -2548,6 +2620,15 @@ function pollIntervalHandler() {
   // Stream mode relies on native <audio> timeupdate; polling is only needed for sleep timer above.
   if (isStreamEngineActive(store)) {
     return;
+  }
+
+  if (
+    store.activeEngine === 'youtube' &&
+    store.isSwappingToStream &&
+    store.currentAudio &&
+    htmlAudioEngine.isPreloadedFor(store.currentAudio.youtubeVideoId)
+  ) {
+    void performStreamSwap(store.currentAudio.youtubeVideoId);
   }
 
   if (ytPlayerInstance && typeof ytPlayerInstance.getCurrentTime === 'function') {

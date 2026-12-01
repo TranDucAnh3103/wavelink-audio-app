@@ -1,11 +1,17 @@
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Equalizer } from '@/components/ui/Equalizer';
 import { Modal } from '@/components/ui/Modal';
 import { Pagination, getPaginationItems, getPaginationTierForWidth } from '@/components/ui/Pagination';
+import { SettingsPage } from '@/views/SettingsPage';
+import { useAuthStore } from '@/stores/authStore';
+import { usePlayerStore } from '@/stores/playerStore';
+import { YT_FALLBACK_STORAGE_KEY } from '@/lib/streamConfig';
 
 describe('UI Primitives', () => {
   describe('Button', () => {
@@ -282,6 +288,46 @@ describe('UI Primitives', () => {
       expect(getPaginationTierForWidth(270, 20)).toBe(2);
       expect(getPaginationTierForWidth(210, 20)).toBe(3);
       expect(getPaginationTierForWidth(320, 1000)).toBe(2);
+    });
+  });
+
+  describe('SettingsPage YouTube IFrame Backup Toggle', () => {
+    it('toggles youtubeFallbackEnabled and persists preference to localStorage', () => {
+      localStorage.clear();
+      usePlayerStore.getState().reset();
+      useAuthStore.setState({
+        user: {
+          id: 1,
+          username: 'AudioTester',
+          role: 'USER',
+          membership: 'FREE',
+          isGuest: false,
+        } as any,
+        isLoading: false,
+        isInitialized: true,
+      });
+
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/settings']}>
+            <SettingsPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      const toggle = screen.getByTestId('settings-yt-fallback-toggle');
+      expect(toggle).toHaveAttribute('aria-checked', 'true');
+
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-checked', 'false');
+      expect(usePlayerStore.getState().youtubeFallbackEnabled).toBe(false);
+      expect(localStorage.getItem(YT_FALLBACK_STORAGE_KEY)).toBe('false');
+
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute('aria-checked', 'true');
+      expect(usePlayerStore.getState().youtubeFallbackEnabled).toBe(true);
+      expect(localStorage.getItem(YT_FALLBACK_STORAGE_KEY)).toBe('true');
     });
   });
 });

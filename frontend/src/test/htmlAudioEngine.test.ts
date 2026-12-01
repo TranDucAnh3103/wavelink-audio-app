@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { HtmlAudioEngine } from '@/lib/audio/HtmlAudioEngine';
+import { saveCachedStreamUrl } from '@/lib/progressSnapshot';
 import { audioService } from '@/services/audioService';
 
 describe('HtmlAudioEngine', () => {
@@ -191,5 +192,60 @@ describe('HtmlAudioEngine', () => {
 
     audioEl.dispatchEvent(new Event('timeupdate'));
     expect(emittedTimes).toEqual([650]);
+  });
+
+  it('retries silentPreload on transient cached URL / token error and emits readyForSwap on loadeddata', async () => {
+    vi.useFakeTimers();
+    localStorage.clear();
+    saveCachedStreamUrl(
+      'vid_preload_retry',
+      'https://stream.example.com/stream/vid_preload_retry?st=stale',
+      Date.now() + 120_000
+    );
+
+    const tokenSpy = vi
+      .spyOn(audioService, 'getStreamToken')
+      .mockRejectedValueOnce(new Error('Temporary 502'))
+      .mockResolvedValueOnce({
+        streamToken: 'tok_preload_ok',
+        videoId: 'vid_preload_retry',
+        streamPath: '/stream/vid_preload_retry?st=tok_preload_ok',
+        streamUrl: 'https://stream.example.com/stream/vid_preload_retry?st=tok_preload_ok',
+        expiresAt: '2026-12-01T00:00:00Z',
+      });
+
+    const swapEvents: string[] = [];
+    const errors: Array<{ code?: string }> = [];
+    engine.on('readyForSwap', (vid) => swapEvents.push(vid));
+    engine.on('error', (err) => errors.push(err));
+
+    await engine.load({
+      audioId: 50,
+      videoId: 'vid_preload_retry',
+      episodeId: 1,
+      startSeconds: 90,
+      autoplay: false,
+      silentPreload: true,
+      playbackRate: 1.0,
+    });
+
+    // Cached stale URL errors first -> clears cache & calls tokenFetcher (#1 fails with 502)
+    audioEl.dispatchEvent(new Event('error'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // First token fetch rejected -> schedules media error retry after 1000ms instead of aborting swap
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(tokenSpy).toHaveBeenCalledTimes(2);
+    expect(errors).toHaveLength(0);
+    expect(audioEl.muted).toBe(true);
+    expect(audioEl.src).toContain('tok_preload_ok');
+
+    // Simulate Chromium firing loadedmetadata + loadeddata while paused preload reaches readyState 2
+    Object.defineProperty(audioEl, 'readyState', { configurable: true, get: () => 2 });
+    audioEl.dispatchEvent(new Event('loadedmetadata'));
+    audioEl.dispatchEvent(new Event('loadeddata'));
+
+    expect(swapEvents).toEqual(['vid_preload_retry']);
   });
 });

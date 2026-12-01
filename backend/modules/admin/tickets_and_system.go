@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"audio-app-backend/core/domain"
+	"audio-app-backend/core/logic"
 	"audio-app-backend/server/middleware"
 	"audio-app-backend/server/response"
 
@@ -192,6 +194,34 @@ func (h *Handler) readSiteConfig() domain.SiteConfig {
 	return middleware.GetSiteConfig(h.db)
 }
 
+func isValidHttpURL(raw string) bool {
+	u, err := url.ParseRequestURI(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https") && strings.TrimSpace(u.Host) != ""
+}
+
+func (h *Handler) saveSiteConfig(cfg domain.SiteConfig) error {
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	var existing domain.SystemSetting
+	if err := h.db.Session(&gorm.Session{}).Where("`key` = ?", "site_config").Take(&existing).Error; err == nil {
+		if err := h.db.Model(&domain.SystemSetting{}).Where("`key` = ?", "site_config").Updates(map[string]interface{}{"value": string(raw), "updated_at": now}).Error; err != nil {
+			return err
+		}
+	} else {
+		if err := h.db.Create(&domain.SystemSetting{Key: "site_config", Value: string(raw), UpdatedAt: now}).Error; err != nil {
+			return err
+		}
+	}
+	middleware.InvalidateSiteConfigCache()
+	return nil
+}
+
 func (h *Handler) GetSettings(c *gin.Context) {
 	response.OK(c, h.readSiteConfig(), nil)
 }
@@ -208,23 +238,82 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	}
 	req.MaintenanceMessage = strings.TrimSpace(req.MaintenanceMessage)
 
-	raw, err := json.Marshal(req)
-	if err != nil {
-		response.Internal(c, "Không thể mã hóa cấu hình")
+	current := h.readSiteConfig()
+	req.ApkArm64Url = strings.TrimSpace(req.ApkArm64Url)
+	req.ApkAllCpuUrl = strings.TrimSpace(req.ApkAllCpuUrl)
+	if req.ApkArm64Url == "" {
+		req.ApkArm64Url = current.ApkArm64Url
+	} else if !isValidHttpURL(req.ApkArm64Url) {
+		response.BadRequest(c, "Link APK arm64-v8a không hợp lệ")
 		return
 	}
-	now := time.Now().UTC()
-	var existing domain.SystemSetting
-	if err := h.db.Session(&gorm.Session{}).Where("`key` = ?", "site_config").Take(&existing).Error; err == nil {
-		h.db.Model(&domain.SystemSetting{}).Where("`key` = ?", "site_config").Updates(map[string]interface{}{"value": string(raw), "updated_at": now})
-	} else {
-		h.db.Create(&domain.SystemSetting{Key: "site_config", Value: string(raw), UpdatedAt: now})
+	if req.ApkAllCpuUrl == "" {
+		req.ApkAllCpuUrl = current.ApkAllCpuUrl
+	} else if !isValidHttpURL(req.ApkAllCpuUrl) {
+		response.BadRequest(c, "Link APK All CPU không hợp lệ")
+		return
 	}
 
-	middleware.InvalidateSiteConfigCache()
+	if err := h.saveSiteConfig(req); err != nil {
+		response.Internal(c, "Không thể lưu cấu hình hệ thống")
+		return
+	}
+
 	h.audit(c, "settings_update", "system", "site_config", "Cấu hình hệ thống",
 		fmt.Sprintf("limit=%d userImport=%v guestChat=%v maintenance=%v", req.FreeImportDailyLimit, req.AllowUserImport, req.AllowGuestChat, req.MaintenanceMode))
 	response.OK(c, req, nil)
+}
+
+func apkLinksPayload(cfg domain.SiteConfig) gin.H {
+	return gin.H{
+		"apkArm64Url":      cfg.ApkArm64Url,
+		"apkAllCpuUrl":     cfg.ApkAllCpuUrl,
+		"defaultArm64Url":  logic.DefaultApkArm64URL,
+		"defaultAllCpuUrl": logic.DefaultApkAllCpuURL,
+	}
+}
+
+func (h *Handler) GetApkLinks(c *gin.Context) {
+	response.OK(c, apkLinksPayload(h.readSiteConfig()), nil)
+}
+
+func (h *Handler) UpdateApkLinks(c *gin.Context) {
+	var req struct {
+		ApkArm64Url  string `json:"apkArm64Url"`
+		ApkAllCpuUrl string `json:"apkAllCpuUrl"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Dữ liệu link APK không hợp lệ")
+		return
+	}
+
+	arm64Url := strings.TrimSpace(req.ApkArm64Url)
+	if arm64Url == "" {
+		arm64Url = logic.DefaultApkArm64URL
+	} else if !isValidHttpURL(arm64Url) {
+		response.BadRequest(c, "Link tải APK arm64-v8a phải là URL http/https hợp lệ")
+		return
+	}
+
+	allCpuUrl := strings.TrimSpace(req.ApkAllCpuUrl)
+	if allCpuUrl == "" {
+		allCpuUrl = logic.DefaultApkAllCpuURL
+	} else if !isValidHttpURL(allCpuUrl) {
+		response.BadRequest(c, "Link tải APK All CPU phải là URL http/https hợp lệ")
+		return
+	}
+
+	cfg := h.readSiteConfig()
+	cfg.ApkArm64Url = arm64Url
+	cfg.ApkAllCpuUrl = allCpuUrl
+	if err := h.saveSiteConfig(cfg); err != nil {
+		response.Internal(c, "Không thể lưu link tải APK")
+		return
+	}
+
+	h.audit(c, "apk_links_update", "system", "apk_links", "Link tải APK Android",
+		fmt.Sprintf("arm64=%s allCpu=%s", arm64Url, allCpuUrl))
+	response.OK(c, apkLinksPayload(cfg), nil)
 }
 
 // ---------- Stream Cache & Extractor Status ----------

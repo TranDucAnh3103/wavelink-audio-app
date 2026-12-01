@@ -631,3 +631,63 @@ func TestReclassifyAllAudiosAutoSavesCategoriesAndTags(t *testing.T) {
 		t.Fatalf("expected >=3 auto-saved tags on each audio, got %d and %d", len(saved1.Tags), len(saved2.Tags))
 	}
 }
+
+func TestAdminApkLinksConfig(t *testing.T) {
+	env := setupTestEnv(t)
+	middleware.InvalidateSiteConfigCache()
+
+	// 1. Default APK links returned initially
+	code, res := env.do(t, "GET", "/api/v1/admin/apk-links", env.adminToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 for GET /admin/apk-links, got %d: %v", code, res)
+	}
+	data := res["data"].(map[string]interface{})
+	if data["apkArm64Url"] == "" || data["apkAllCpuUrl"] == "" {
+		t.Fatalf("expected default APK urls, got %v", data)
+	}
+
+	// 2. Reject invalid URL
+	code, _ = env.do(t, "PUT", "/api/v1/admin/apk-links", env.adminToken, map[string]string{
+		"apkArm64Url":  "not-a-valid-url",
+		"apkAllCpuUrl": "https://drive.google.com/file/d/customAll/view?usp=drive_link",
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid URL, got %d", code)
+	}
+
+	// 3. Persist custom Drive links
+	customArm := "https://drive.google.com/file/d/customArm64/view?usp=drive_link"
+	customAll := "https://drive.google.com/file/d/customAllCpu/view?usp=drive_link"
+	code, res = env.do(t, "PUT", "/api/v1/admin/apk-links", env.adminToken, map[string]string{
+		"apkArm64Url":  customArm,
+		"apkAllCpuUrl": customAll,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 for PUT /admin/apk-links, got %d: %v", code, res)
+	}
+
+	code, res = env.do(t, "GET", "/api/v1/admin/apk-links", env.adminToken, nil)
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", code)
+	}
+	data = res["data"].(map[string]interface{})
+	if data["apkArm64Url"] != customArm || data["apkAllCpuUrl"] != customAll {
+		t.Fatalf("expected saved URLs (%s, %s), got %v", customArm, customAll, data)
+	}
+
+	// 4. Legacy PUT /admin/settings without APK URLs preserves custom links
+	code, res = env.do(t, "PUT", "/api/v1/admin/settings", env.adminToken, map[string]interface{}{
+		"freeImportDailyLimit": 7,
+		"allowUserImport":      true,
+		"allowGuestChat":       true,
+		"maintenanceMode":      false,
+		"maintenanceMessage":   "",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 for PUT /admin/settings, got %d: %v", code, res)
+	}
+	settingsData := res["data"].(map[string]interface{})
+	if settingsData["apkArm64Url"] != customArm || settingsData["apkAllCpuUrl"] != customAll {
+		t.Fatalf("expected UpdateSettings to preserve custom APK URLs, got %v", settingsData)
+	}
+}

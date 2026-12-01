@@ -103,6 +103,8 @@ func SetupRouterWithStream(cfg *config.Config, db *gorm.DB, deps *StreamDeps) *g
 				"maintenanceMessage": siteCfg.MaintenanceMessage,
 				"allowUserImport":    siteCfg.AllowUserImport,
 				"allowGuestChat":     siteCfg.AllowGuestChat,
+				"apkArm64Url":        siteCfg.ApkArm64Url,
+				"apkAllCpuUrl":       siteCfg.ApkAllCpuUrl,
 			}, nil)
 		})
 

@@ -99,6 +99,38 @@ export class HtmlAudioEngine implements AudioEngine {
   private usedCachedStreamUrl = false;
   private suppressAutoplayBlockedError = false;
 
+  private emitReadyForSwapIfEligible(el: HTMLAudioElement): void {
+    if (
+      this.silentPreload &&
+      !this.stopped &&
+      this.metadataApplied &&
+      !this.readyForSwapEmitted &&
+      this.currentVideoId &&
+      el.readyState >= 2
+    ) {
+      this.readyForSwapEmitted = true;
+      this.emit('readyForSwap', this.currentVideoId);
+    }
+  }
+
+  private scheduleSilentPreloadTokenRetry(seq: number, options: AudioEngineLoadOptions, errMsg?: string): boolean {
+    if (this.retryCount >= MAX_STREAM_RETRIES) return false;
+    const delayMs = RETRY_DELAYS_MS[this.retryCount] ?? 4000;
+    const nextRetryCount = this.retryCount + 1;
+    this.retryCount = nextRetryCount;
+    this.clearRetryTimer();
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (seq !== this.loadSeq || this.stopped) return;
+      void this.loadInternal(
+        { ...options, silentPreload: true, autoplay: false, forceReload: true },
+        nextRetryCount
+      );
+    }, delayMs);
+    void errMsg;
+    return true;
+  }
+
   private enforceInitialSeek(el: HTMLAudioElement): boolean {
     if (this.initialSeekApplied || this.initialSeekTarget === null) return true;
 
@@ -289,10 +321,7 @@ export class HtmlAudioEngine implements AudioEngine {
         this.emit('duration', dur);
       }
       if (this.silentPreload) {
-        if (el.readyState >= 2 && !this.readyForSwapEmitted && this.currentVideoId) {
-          this.readyForSwapEmitted = true;
-          this.emit('readyForSwap', this.currentVideoId);
-        }
+        this.emitReadyForSwapIfEligible(el);
         return;
       }
       if (this.pendingAutoplay && el.paused && !this.stopped) {
@@ -303,15 +332,18 @@ export class HtmlAudioEngine implements AudioEngine {
       }
     };
 
+    const onLoadedData = () => {
+      if (this.stopped) return;
+      this.clearWatchdogTimer();
+      this.emitReadyForSwapIfEligible(el);
+    };
+
     const onCanPlay = () => {
       if (this.stopped) return;
       this.clearWatchdogTimer();
       this.enforceInitialSeek(el);
       if (this.silentPreload) {
-        if (this.metadataApplied && !this.readyForSwapEmitted && this.currentVideoId) {
-          this.readyForSwapEmitted = true;
-          this.emit('readyForSwap', this.currentVideoId);
-        }
+        this.emitReadyForSwapIfEligible(el);
         return;
       }
       if (this.shouldBePlaying && el.paused) {
@@ -399,6 +431,7 @@ export class HtmlAudioEngine implements AudioEngine {
 
     el.addEventListener('timeupdate', onTimeUpdate);
     el.addEventListener('loadedmetadata', onLoadedMetadata);
+    el.addEventListener('loadeddata', onLoadedData);
     el.addEventListener('canplay', onCanPlay);
     el.addEventListener('durationchange', onDurationChange);
     el.addEventListener('playing', onPlaying);
@@ -414,6 +447,7 @@ export class HtmlAudioEngine implements AudioEngine {
     this.boundCleanup = () => {
       el.removeEventListener('timeupdate', onTimeUpdate);
       el.removeEventListener('loadedmetadata', onLoadedMetadata);
+      el.removeEventListener('loadeddata', onLoadedData);
       el.removeEventListener('canplay', onCanPlay);
       el.removeEventListener('durationchange', onDurationChange);
       el.removeEventListener('playing', onPlaying);
@@ -433,6 +467,10 @@ export class HtmlAudioEngine implements AudioEngine {
   }
 
   async load(options: AudioEngineLoadOptions): Promise<void> {
+    return this.loadInternal(options, 0);
+  }
+
+  private async loadInternal(options: AudioEngineLoadOptions, initialRetryCount: number): Promise<void> {
     this.clearRetryTimer();
     this.clearWatchdogTimer();
     this.stopped = false;
@@ -546,7 +584,7 @@ export class HtmlAudioEngine implements AudioEngine {
     this.loadStartedAt = Date.now();
     this.lastProgressAt = Date.now();
     this.lastProgressTime = -1;
-    this.retryCount = 0;
+    this.retryCount = initialRetryCount;
     try {
       el.pause();
     } catch {}
@@ -599,10 +637,7 @@ export class HtmlAudioEngine implements AudioEngine {
         this.loadingNewStream = false;
         this.loadedVideoId = this.currentVideoId;
         if (this.silentPreload) {
-          if (el.readyState >= 2 && !this.readyForSwapEmitted && this.currentVideoId) {
-            this.readyForSwapEmitted = true;
-            this.emit('readyForSwap', this.currentVideoId);
-          }
+          this.emitReadyForSwapIfEligible(el);
         } else if (this.pendingAutoplay && el.paused) {
           this.pendingAutoplay = false;
           await this.play();
@@ -632,8 +667,8 @@ export class HtmlAudioEngine implements AudioEngine {
       }
 
       if (this.silentPreload) {
-        if (typeof apiErr?.status === 'number' && apiErr.status >= 400) {
-          markVideoStreamFailed(options.videoId);
+        if (this.scheduleSilentPreloadTokenRetry(seq, options, apiErr?.message)) {
+          return;
         }
         this.stop();
         this.emitError({
@@ -1012,20 +1047,21 @@ export class HtmlAudioEngine implements AudioEngine {
     if (!opts || this.stopped || !this.el) return;
     this.clearWatchdogTimer();
 
-    if (this.silentPreload) {
-      this.stop();
-      this.emitError({
-        message: 'Preload stream gặp lỗi.',
-        fatal: false,
-        shouldFallbackToYouTube: false,
-        code: 'PRELOAD_FAILED',
-      });
-      return;
-    }
+    const isPreload = this.silentPreload;
 
     // Do not waste retry budget on permanent media format/source errors (MEDIA_ERR_SRC_NOT_SUPPORTED)
     const mediaErrCode = this.el.error?.code;
     if (mediaErrCode === 4) {
+      if (isPreload) {
+        this.stop();
+        this.emitError({
+          message: 'Preload stream không được hỗ trợ.',
+          fatal: false,
+          shouldFallbackToYouTube: false,
+          code: 'PRELOAD_FAILED',
+        });
+        return;
+      }
       this.loadingNewStream = false;
       this.shouldBePlaying = false;
       this.pendingAutoplay = false;
@@ -1072,18 +1108,32 @@ export class HtmlAudioEngine implements AudioEngine {
         this.initialSeekTarget = lastTime > 1 ? lastTime : null;
         this.initialSeekApplied = this.initialSeekTarget === null;
         this.initialSeekAttempts = 0;
-        this.pendingAutoplay = true;
-        this.shouldBePlaying = true;
+        const silent = this.silentPreload;
+        this.pendingAutoplay = !silent;
+        this.shouldBePlaying = !silent;
+        this.el.muted = silent;
         this.metadataApplied = false;
         this.loadingNewStream = true;
         this.loadStartedAt = Date.now();
         this.el.src = `${baseStreamUrl}${sep}retry=${Date.now()}`;
         this.el.load();
-        this.armWatchdogTimer(18000);
+        if (!silent) {
+          this.armWatchdogTimer(18000);
+        }
       } catch (err: unknown) {
         const apiErr = err as { status?: number; message?: string };
         if (seq !== this.loadSeq || this.stopped) return;
         if (isPermanentHttpStatus(apiErr?.status)) {
+          if (this.silentPreload) {
+            this.stop();
+            this.emitError({
+              message: apiErr?.message || 'Preload stream không khả dụng.',
+              fatal: false,
+              shouldFallbackToYouTube: false,
+              code: 'PRELOAD_FAILED',
+            });
+            return;
+          }
           this.loadingNewStream = false;
           this.shouldBePlaying = false;
           this.pendingAutoplay = false;
@@ -1105,7 +1155,9 @@ export class HtmlAudioEngine implements AudioEngine {
     if (this.usedCachedStreamUrl && opts.videoId) {
       clearCachedStreamUrl(opts.videoId);
       this.usedCachedStreamUrl = false;
-      this.emit('state', 'buffering');
+      if (!isPreload) {
+        this.emit('state', 'buffering');
+      }
       void retryStreamReload(this.loadSeq);
       return;
     }
@@ -1115,7 +1167,9 @@ export class HtmlAudioEngine implements AudioEngine {
       const seq = this.loadSeq;
       this.clearRetryTimer();
       this.pendingStartSeconds = lastTime;
-      this.emit('state', 'buffering');
+      if (!isPreload) {
+        this.emit('state', 'buffering');
+      }
       const onOnline = () => {
         if (this.onlineCleanup) {
           this.onlineCleanup();
@@ -1133,13 +1187,26 @@ export class HtmlAudioEngine implements AudioEngine {
       this.retryCount++;
       const seq = this.loadSeq;
       this.clearRetryTimer();
-      this.emit('state', 'buffering');
-      this.emit('retrying', this.retryCount, MAX_STREAM_RETRIES);
+      if (!isPreload) {
+        this.emit('state', 'buffering');
+        this.emit('retrying', this.retryCount, MAX_STREAM_RETRIES);
+      }
 
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
         void retryStreamReload(seq);
       }, delayMs);
+      return;
+    }
+
+    if (isPreload) {
+      this.stop();
+      this.emitError({
+        message: 'Preload stream gặp lỗi.',
+        fatal: false,
+        shouldFallbackToYouTube: false,
+        code: 'PRELOAD_FAILED',
+      });
       return;
     }
 

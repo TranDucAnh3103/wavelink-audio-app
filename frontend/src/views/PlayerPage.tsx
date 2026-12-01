@@ -387,6 +387,10 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     sleepTimerMinutes,
     sleepTimerEndTimestamp,
     isSeekLocked,
+    activeEngine,
+    isSwappingToStream,
+    youtubeFallbackEnabled,
+    setYouTubeFallbackEnabled,
     play,
     pause,
     resume,
@@ -417,6 +421,10 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       sleepTimerMinutes: s.sleepTimerMinutes,
       sleepTimerEndTimestamp: s.sleepTimerEndTimestamp,
       isSeekLocked: s.isSeekLocked,
+      activeEngine: s.activeEngine,
+      isSwappingToStream: s.isSwappingToStream,
+      youtubeFallbackEnabled: s.youtubeFallbackEnabled,
+      setYouTubeFallbackEnabled: s.setYouTubeFallbackEnabled,
       play: s.play,
       pause: s.pause,
       resume: s.resume,
@@ -1505,8 +1513,24 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
               );
             })()}
 
+            {isTargetAudioPlaying &&
+            !playbackError &&
+            ((activeEngine === 'youtube' && isSwappingToStream) ||
+              (activeEngine === 'stream' && isTargetAudioBuffering && !showStuckRetry)) ? (
+              <div
+                data-testid="player-engine-status"
+                className="flex items-center justify-center pt-1 fade-in-comic"
+              >
+                <span className="text-[11px] font-bold text-[var(--ink-secondary)]">
+                  {activeEngine === 'youtube' && isSwappingToStream
+                    ? 'Đang phát YouTube dự phòng · Đang tải thẻ Audio...'
+                    : 'Đang chuyển đổi từ YouTube sang thẻ Audio...'}
+                </span>
+              </div>
+            ) : null}
+
             {(isTargetAudioBuffering && showStuckRetry) || (isTargetAudioPlaying && playbackError) ? (
-              <div className="flex items-center justify-center gap-2 pt-1 fade-in-comic">
+              <div className="flex items-center justify-center gap-2 pt-1 flex-wrap fade-in-comic">
                 <span className="text-[11px] font-bold text-[var(--ink-secondary)]">
                   {playbackError
                     ? playbackError
@@ -1523,6 +1547,19 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   <RefreshCw className="w-3 h-3" strokeWidth={2.5} />
                   <span>Thử lại</span>
                 </button>
+                {playbackError && !youtubeFallbackEnabled ? (
+                  <button
+                    type="button"
+                    data-testid="player-enable-yt-fallback-btn"
+                    onClick={() => {
+                      setYouTubeFallbackEnabled(true);
+                      retryPlayback();
+                    }}
+                    className="btn-comic text-[11px] py-1 px-2.5 font-black shrink-0"
+                  >
+                    <span>Bật dự phòng YT</span>
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
