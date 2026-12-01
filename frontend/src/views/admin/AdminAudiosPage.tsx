@@ -19,8 +19,11 @@ import {
   Tag,
   FolderInput,
   User,
+  Sparkles,
 } from 'lucide-react';
 import { api } from '@/services/api';
+import { useAuthStore } from '@/stores/authStore';
+import { useQueryClient } from '@tanstack/react-query';
 import { useUpdateAudio, useDeleteAudio } from '@/hooks/useAudio';
 import { useCategories } from '@/hooks/useCategories';
 import { useTags } from '@/hooks/useTags';
@@ -76,6 +79,8 @@ function filterParams(key: string): Record<string, string> {
 export const AdminAudiosPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const queryClient = useQueryClient();
+  const { isLive } = useAuthStore();
   const { data: categories = [] } = useCategories(true);
   const { data: tags = [] } = useTags();
   const updateAudio = useUpdateAudio();
@@ -152,13 +157,17 @@ export const AdminAudiosPage: React.FC = () => {
 
   const bulk = async (
     ids: number[],
-    action: 'hide' | 'show' | 'vip' | 'free' | 'delete' | 'set_category' | 'add_tag',
+    action: 'hide' | 'show' | 'vip' | 'free' | 'delete' | 'set_category' | 'add_tag' | 'reclassify',
     extra?: { categoryId?: number; tag?: string }
   ) => {
     try {
       const res = await api.admin.bulkAudios({ ids, action, ...extra });
       toast.success(`Đã xử lý ${res.updated} audio`);
       setSelected(new Set());
+      if (action === 'reclassify' || action === 'set_category' || action === 'add_tag') {
+        queryClient.invalidateQueries({ queryKey: ['tags'] });
+        queryClient.invalidateQueries({ queryKey: ['categories'] });
+      }
       reload();
       return true;
     } catch (err) {
@@ -432,6 +441,14 @@ export const AdminAudiosPage: React.FC = () => {
           </button>
           <button
             type="button"
+            data-testid="admin-bulk-reclassify-btn"
+            className="btn-comic btn-comic-teal text-xs py-1.5 px-3 min-h-[40px] shrink-0"
+            onClick={() => bulk([...selected], 'reclassify')}
+          >
+            <Sparkles className="w-4 h-4" /> Tự động phân loại
+          </button>
+          <button
+            type="button"
             className="btn-comic text-xs py-1.5 px-3 min-h-[40px] shrink-0"
             onClick={() => batchProbeSelected([...selected])}
           >
@@ -446,6 +463,7 @@ export const AdminAudiosPage: React.FC = () => {
       <EditAudioSheet
         audio={editing}
         categories={categories}
+        isLive={isLive}
         onClose={() => setEditing(null)}
         onReload={reload}
         onSave={async (id, payload) => {
@@ -539,10 +557,11 @@ export const AdminAudiosPage: React.FC = () => {
 const EditAudioSheet: React.FC<{
   audio: AdminAudio | null;
   categories: { id: number; name: string }[];
+  isLive: boolean;
   onClose: () => void;
   onReload: () => void;
   onSave: (id: number, payload: Partial<AudioItem>) => Promise<void>;
-}> = ({ audio, categories, onClose, onReload, onSave }) => {
+}> = ({ audio, categories, isLive, onClose, onReload, onSave }) => {
   const [title, setTitle] = useState('');
   const [author, setAuthor] = useState('');
   const [desc, setDesc] = useState('');
@@ -557,6 +576,7 @@ const EditAudioSheet: React.FC<{
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [classifying, setClassifying] = useState(false);
 
   useEffect(() => {
     if (!audio) return;
@@ -633,7 +653,46 @@ const EditAudioSheet: React.FC<{
         </Field>
       </div>
       <Field label="Thẻ (phân cách bằng dấu phẩy)">
-        <input value={tags} onChange={(e) => setTags(e.target.value)} className="input-comic text-sm" />
+        <div className="flex flex-col gap-1.5">
+          <input value={tags} onChange={(e) => setTags(e.target.value)} className="input-comic text-sm" />
+          <button
+            type="button"
+            data-testid="admin-reclassify-audio-btn"
+            disabled={classifying || !title.trim()}
+            onClick={async () => {
+              setClassifying(true);
+              try {
+                const currentTags = tags.split(',').map((t) => t.trim()).filter(Boolean);
+                const cls = await api.audio.classifyMetadata(
+                  {
+                    title: title.trim(),
+                    description: desc.trim(),
+                    author: author.trim(),
+                    durationSeconds: durationSec,
+                    existingTags: currentTags,
+                  },
+                  isLive
+                );
+                if (cls.categoryId > 0) setCategoryId(cls.categoryId);
+                if (cls.tags.length > 0) setTags(cls.tags.map((t) => t.name).join(', '));
+                const newCnt = cls.tags.filter((t) => t.isNew).length;
+                toast.success(
+                  `Đã gợi ý "${cls.categoryName || 'Phù hợp'}" & ${cls.tags.length} thẻ${
+                    newCnt > 0 ? ` (${newCnt} thẻ mới)` : ''
+                  }`
+                );
+              } catch (err) {
+                toast.error(errMessage(err, 'Không thể phân loại tự động'));
+              } finally {
+                setClassifying(false);
+              }
+            }}
+            className="btn-comic btn-comic-teal text-xs py-1.5 px-3 self-start font-black"
+          >
+            <Sparkles className={cn('w-3.5 h-3.5', classifying && 'animate-spin')} />
+            <span>{classifying ? 'Đang phân tích...' : 'Tự động chọn Thể loại & Tag'}</span>
+          </button>
+        </div>
       </Field>
       <Field label="Nguồn YouTube (link hoặc ID)">
         <input value={youtubeUrl} onChange={(e) => setYoutubeUrl(e.target.value)} className="input-comic text-sm font-mono" />
@@ -743,10 +802,10 @@ const BatchImportSheet: React.FC<{
 
   useEffect(() => {
     if (isOpen) {
-      setCategoryId(categories[0]?.id || 0);
+      setCategoryId(0);
       setResult(null);
     }
-  }, [isOpen, categories]);
+  }, [isOpen]);
 
   const submit = async () => {
     const urls = rawUrls.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -797,6 +856,7 @@ const BatchImportSheet: React.FC<{
       <div className="grid grid-cols-2 gap-2.5">
         <Field label="Thể loại">
           <select value={categoryId} onChange={(e) => setCategoryId(Number(e.target.value))} className="input-comic text-sm font-bold cursor-pointer">
+            <option value={0}>Tự động nhận diện từng video</option>
             {categories.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.name}
@@ -813,8 +873,8 @@ const BatchImportSheet: React.FC<{
           </select>
         </Field>
       </div>
-      <Field label="Thẻ (phân cách bằng dấu phẩy)">
-        <input value={tags} onChange={(e) => setTags(e.target.value)} className="input-comic text-sm" />
+      <Field label="Thẻ (để trống để tự gắn 3–12 thẻ theo từng truyện)">
+        <input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="vd: tiên hiệp, hệ thống (hoặc để trống tự động)" className="input-comic text-sm" />
       </Field>
       <label className="flex items-center justify-between gap-3 card-comic-sm p-3 cursor-pointer">
         <span className="text-sm font-extrabold flex items-center gap-1.5">

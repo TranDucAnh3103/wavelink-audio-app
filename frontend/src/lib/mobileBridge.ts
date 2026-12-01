@@ -150,6 +150,21 @@ export function lockMobileWebViewZoom(): () => void {
   };
 }
 
+export function notifyMobileThemeState(theme: 'light' | 'dark'): void {
+  if (!isMobileApp() || !window.ReactNativeWebView) return;
+
+  try {
+    window.ReactNativeWebView.postMessage(
+      JSON.stringify({
+        type: 'WAVELINK_THEME_CHANGE',
+        payload: { theme },
+      })
+    );
+  } catch (error) {
+    console.debug('[mobileBridge] Failed to post theme to native:', error);
+  }
+}
+
 /**
  * Gửi trạng thái âm thanh sang React Native Shell để cập nhật Bong bóng nổi & Notification
  */
@@ -176,6 +191,11 @@ export function initMobileBridge(): () => void {
   if (typeof window === 'undefined') return () => {};
 
   const cleanupZoomLock = shouldLockMobileZoom() ? lockMobileWebViewZoom() : () => {};
+
+  if (typeof document !== 'undefined') {
+    const isDark = document.documentElement?.classList.contains('dark');
+    notifyMobileThemeState(isDark ? 'dark' : 'light');
+  }
 
   // 1. Đăng ký hàm nhận lệnh từ Native
   window.__wavelinkMobileDispatch = (action: string, payload?: unknown) => {

@@ -7,6 +7,7 @@
 
 const CACHE_NAME = 'wavelink-v2.6';
 const AUDIO_KEEPALIVE_CHANNEL = 'wavelink-audio-keepalive';
+const MAX_RUNTIME_CACHE_ENTRIES = 60;
 
 const PRECACHE_ASSETS = [
   '/',
@@ -19,6 +20,23 @@ const PRECACHE_ASSETS = [
   '/maskable-icon-512.png',
   '/apple-touch-icon.png',
 ];
+
+const PRECACHE_PATH_SET = new Set(PRECACHE_ASSETS);
+
+async function trimRuntimeCache(cache) {
+  const keys = await cache.keys();
+  const runtimeKeys = keys.filter((req) => {
+    try {
+      return !PRECACHE_PATH_SET.has(new URL(req.url).pathname);
+    } catch {
+      return true;
+    }
+  });
+  const overflow = runtimeKeys.length - MAX_RUNTIME_CACHE_ENTRIES;
+  if (overflow > 0) {
+    await Promise.all(runtimeKeys.slice(0, overflow).map((req) => cache.delete(req)));
+  }
+}
 
 // ─── Install & Activate ────────────────────────────────────────────────────
 
@@ -84,7 +102,8 @@ self.addEventListener('fetch', (event) => {
         if (cached) return cached;
         const networkResponse = await fetch(request);
         if (networkResponse.ok && networkResponse.status === 200 && networkResponse.type === 'basic') {
-          cache.put(request, networkResponse.clone());
+          await cache.put(request, networkResponse.clone());
+          trimRuntimeCache(cache).catch(() => {});
         }
         return networkResponse;
       })
@@ -125,7 +144,8 @@ self.addEventListener('fetch', (event) => {
       try {
         const networkResponse = await fetch(request);
         if (networkResponse.ok && networkResponse.status === 200 && networkResponse.type === 'basic') {
-          cache.put(request, networkResponse.clone());
+          await cache.put(request, networkResponse.clone());
+          trimRuntimeCache(cache).catch(() => {});
         }
         return networkResponse;
       } catch {

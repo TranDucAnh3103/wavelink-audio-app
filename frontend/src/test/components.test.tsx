@@ -170,5 +170,91 @@ describe('UI Primitives', () => {
       fireEvent.click(nextBtn);
       expect(handlePageChange).toHaveBeenCalledWith(3);
     });
+
+    it('renders single-row compact 4-page window + prev/next buttons on small screens', () => {
+      const originalInnerWidth = window.innerWidth;
+      const originalMatchMedia = window.matchMedia;
+      try {
+        Object.defineProperty(window, 'innerWidth', {
+          writable: true,
+          configurable: true,
+          value: 375,
+        });
+        Object.defineProperty(window, 'matchMedia', {
+          writable: true,
+          configurable: true,
+          value: vi.fn().mockImplementation((query: string) => ({
+            matches: query.includes('639px'),
+            media: query,
+            onchange: null,
+            addListener: vi.fn(),
+            removeListener: vi.fn(),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+            dispatchEvent: vi.fn(),
+          })),
+        });
+
+        const handlePageChange = vi.fn();
+        const { rerender } = render(
+          <Pagination
+            currentPage={1}
+            totalPages={10}
+            totalItems={120}
+            pageSize={12}
+            onPageChange={handlePageChange}
+          />
+        );
+
+        const row = screen.getByTestId('pagination-controls-row');
+        expect(row.className).toContain('flex-nowrap');
+
+        const buttonsOnPage1 = row.querySelectorAll('button');
+        // Prev (<) + 4 page numbers (1,2,3,4) + Next (>) = 6 buttons total on one row
+        expect(buttonsOnPage1).toHaveLength(6);
+        expect(screen.getByRole('button', { name: '1' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '4' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '5' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '10' })).not.toBeInTheDocument();
+        expect(screen.queryByText('...')).not.toBeInTheDocument();
+
+        rerender(
+          <Pagination
+            currentPage={4}
+            totalPages={10}
+            totalItems={120}
+            pageSize={12}
+            onPageChange={handlePageChange}
+          />
+        );
+        expect(screen.queryByRole('button', { name: '2' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '3' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '6' })).toBeInTheDocument();
+
+        rerender(
+          <Pagination
+            currentPage={10}
+            totalPages={10}
+            totalItems={120}
+            pageSize={12}
+            onPageChange={handlePageChange}
+          />
+        );
+        expect(screen.getByRole('button', { name: '7' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '10' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: '6' })).not.toBeInTheDocument();
+      } finally {
+        Object.defineProperty(window, 'innerWidth', {
+          writable: true,
+          configurable: true,
+          value: originalInnerWidth,
+        });
+        Object.defineProperty(window, 'matchMedia', {
+          writable: true,
+          configurable: true,
+          value: originalMatchMedia,
+        });
+      }
+    });
   });
 });

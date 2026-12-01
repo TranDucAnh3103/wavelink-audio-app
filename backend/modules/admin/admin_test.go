@@ -527,7 +527,10 @@ func TestLiveRoleSyncMaintenanceAndOrderEdgeCases(t *testing.T) {
 		t.Fatalf("expected expired pending order in EXPIRED filter, got %d %v", code, res)
 	}
 
-	// Cancel then ensure Confirm rejects CANCELLED order
+	// Cancel then ensure Confirm rejects CANCELLED order, and Confirm rejects expired PENDING order
+	if code, _ := env.do(t, "POST", "/api/v1/admin/orders/ORD-EXP-1/confirm", env.adminToken, nil); code != http.StatusBadRequest {
+		t.Fatalf("expected 400 confirming expired PENDING order, got %d", code)
+	}
 	if code, _ := env.do(t, "POST", "/api/v1/admin/orders/ORD-EXP-1/cancel", env.adminToken, nil); code != http.StatusOK {
 		t.Fatalf("cancel pending order expected 200, got %d", code)
 	}

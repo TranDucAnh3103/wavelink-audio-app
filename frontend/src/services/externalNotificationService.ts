@@ -35,7 +35,11 @@ class ExternalNotificationService {
     if (!this.isSupported()) return false;
     try {
       const permission = await Notification.requestPermission();
-      return permission === 'granted';
+      if (permission === 'granted') {
+        this.initBackgroundWatcher();
+        return true;
+      }
+      return false;
     } catch (err) {
       console.warn('requestPermission error:', err);
       return false;
@@ -133,9 +137,13 @@ class ExternalNotificationService {
 
   initBackgroundWatcher() {
     if (typeof window === 'undefined' || this.isWatcherStarted) return;
-    this.isWatcherStarted = true;
-
     this.registerServiceWorker();
+
+    if (this.getPermission() !== 'granted') return;
+    const initialPrefs = notificationService.getLocalPreferences();
+    if (initialPrefs.blockAll || initialPrefs.externalAudio === false) return;
+
+    this.isWatcherStarted = true;
 
     const checkNewAudio = async () => {
       try {

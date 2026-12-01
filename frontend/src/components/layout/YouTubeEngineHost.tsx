@@ -385,8 +385,19 @@ export const YouTubeEngineHost: React.FC = () => {
       window.removeEventListener('focus', handleWindowFocus);
       window.removeEventListener('pageshow', handleWindowFocus);
       rateCoordinator.detachPlayer(instanceId);
+      const playerToDestroy = playerRef.current;
       playerRef.current = null;
       isInitializingRef.current = false;
+      setYtInstance(null, instanceId);
+      if (playerToDestroy && typeof playerToDestroy.destroy === 'function') {
+        try {
+          playerToDestroy.destroy();
+        } catch {}
+      }
+      const targetEl = document.getElementById('yt-player-target');
+      if (targetEl) {
+        targetEl.innerHTML = '';
+      }
     };
   }, [handleEpisodeComplete, setYtInstance]);
 

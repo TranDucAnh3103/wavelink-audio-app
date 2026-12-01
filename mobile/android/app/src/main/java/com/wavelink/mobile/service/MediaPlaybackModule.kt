@@ -203,4 +203,40 @@ class MediaPlaybackModule(private val reactContext: ReactApplicationContext) :
             promise.resolve(false)
         }
     }
+
+    @ReactMethod
+    fun setSystemTheme(isDark: Boolean) {
+        val activity = currentActivity ?: return
+        activity.runOnUiThread {
+            MainActivity.applySystemTheme(activity, isDark)
+        }
+    }
+
+    @ReactMethod
+    fun moveTaskToBackground() {
+        val activity = currentActivity ?: return
+        activity.runOnUiThread {
+            try {
+                activity.moveTaskToBack(true)
+            } catch (_: Exception) {}
+        }
+    }
+
+    @ReactMethod
+    fun hasDismissedBatteryPrompt(promise: Promise) {
+        try {
+            val prefs = reactContext.getSharedPreferences("wavelink_mobile_prefs", Context.MODE_PRIVATE)
+            promise.resolve(prefs.getBoolean("battery_prompt_dismissed", false))
+        } catch (_: Exception) {
+            promise.resolve(false)
+        }
+    }
+
+    @ReactMethod
+    fun setDismissedBatteryPrompt(dismissed: Boolean) {
+        try {
+            val prefs = reactContext.getSharedPreferences("wavelink_mobile_prefs", Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("battery_prompt_dismissed", dismissed).apply()
+        } catch (_: Exception) {}
+    }
 }

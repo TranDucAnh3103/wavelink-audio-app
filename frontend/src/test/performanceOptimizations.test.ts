@@ -86,4 +86,45 @@ describe('Performance & Power Optimizations', () => {
       totalPages: 4,
     });
   });
+
+  it('closes AudioContext when stopBackgroundAudio is called after youtube keepalive', () => {
+    const closeSpy = vi.fn().mockResolvedValue(undefined);
+    const suspendSpy = vi.fn().mockResolvedValue(undefined);
+    const resumeSpy = vi.fn().mockResolvedValue(undefined);
+    class MockAudioContext {
+      state = 'running';
+      sampleRate = 48000;
+      currentTime = 0;
+      destination = {};
+      createBuffer = vi.fn().mockReturnValue({});
+      createBufferSource = vi.fn().mockReturnValue({
+        buffer: null,
+        loop: false,
+        connect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        disconnect: vi.fn(),
+      });
+      createGain = vi.fn().mockReturnValue({
+        gain: { setValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      });
+      close = closeSpy;
+      suspend = suspendSpy;
+      resume = resumeSpy;
+    }
+    const origAC = window.AudioContext;
+    (window as unknown as { AudioContext: typeof MockAudioContext }).AudioContext = MockAudioContext;
+
+    try {
+      startBackgroundAudio({ engine: 'youtube' });
+      expect(isBackgroundAudioRunning()).toBe(true);
+      stopBackgroundAudio();
+      expect(isBackgroundAudioRunning()).toBe(false);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.AudioContext = origAC;
+    }
+  });
 });

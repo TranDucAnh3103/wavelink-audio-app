@@ -64,6 +64,23 @@ export interface AudioFilter {
   all?: boolean;
 }
 
+export interface SuggestedTag {
+  id?: number;
+  name: string;
+  slug: string;
+  isNew: boolean;
+  score?: number;
+}
+
+export interface StoryClassification {
+  categoryId: number;
+  categoryName: string;
+  categorySlug: string;
+  categoryConfidence: number;
+  reasons?: string[];
+  tags: SuggestedTag[];
+}
+
 export interface YouTubePreviewData {
   videoId: string;
   title: string;
@@ -72,12 +89,15 @@ export interface YouTubePreviewData {
   formattedDuration: string;
   thumbnailUrl: string;
   description?: string;
+  keywords?: string[];
+  classification?: StoryClassification;
 }
 
 export interface ImportYouTubePayload {
   url: string;
   categoryId: number;
   tags: string[];
+  autoClassify?: boolean;
   blockSizeSeconds?: number;
   durationSeconds?: number;
   isVipOnly?: boolean;
@@ -107,4 +127,49 @@ export interface StreamTokenResponse {
   expiresAt: string;
   streamStatus?: 'UNKNOWN' | 'OK' | 'FAILED';
   audioMime?: string;
+}
+
+export interface AuthorHighlightSummary {
+  name: string;
+  audioCount: number;
+  totalEpisodes: number;
+  totalViews: number;
+  sampleThumbnail: string;
+}
+
+export interface HomeSummaryData {
+  topPopular: AudioItem[];
+  marathonPicks: AudioItem[];
+  seriesCandidates: AudioItem[];
+  topAuthors: AuthorHighlightSummary[];
+}
+
+export interface AuthorHighlightSummary {
+  name: string;
+  audioCount: number;
+  totalEpisodes: number;
+  totalViews: number;
+  sampleThumbnail: string;
+}
+
+export interface HomeSummaryData {
+  topPopular: AudioItem[];
+  marathonPicks: AudioItem[];
+  seriesCandidates: AudioItem[];
+  topAuthors: AuthorHighlightSummary[];
+}
+
+export interface AuthorHighlightSummary {
+  name: string;
+  audioCount: number;
+  totalEpisodes: number;
+  totalViews: number;
+  sampleThumbnail: string;
+}
+
+export interface HomeSummaryData {
+  topPopular: AudioItem[];
+  marathonPicks: AudioItem[];
+  seriesCandidates: AudioItem[];
+  topAuthors: AuthorHighlightSummary[];
 }

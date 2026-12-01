@@ -15,13 +15,14 @@ import (
 )
 
 type YouTubeMetadata struct {
-	VideoID           string `json:"videoId"`
-	Title             string `json:"title"`
-	Author            string `json:"author"`
-	ThumbnailURL      string `json:"thumbnailUrl"`
-	DurationSeconds   int    `json:"durationSeconds"`
-	FormattedDuration string `json:"formattedDuration"`
-	Description       string `json:"description"`
+	VideoID           string   `json:"videoId"`
+	Title             string   `json:"title"`
+	Author            string   `json:"author"`
+	ThumbnailURL      string   `json:"thumbnailUrl"`
+	DurationSeconds   int      `json:"durationSeconds"`
+	FormattedDuration string   `json:"formattedDuration"`
+	Description       string   `json:"description"`
+	Keywords          []string `json:"keywords,omitempty"`
 }
 
 type oEmbedResponse struct {
@@ -49,11 +50,12 @@ type innertubePlayerResponse struct {
 		Reason string `json:"reason"`
 	} `json:"playabilityStatus"`
 	VideoDetails struct {
-		VideoID          string `json:"videoId"`
-		Title            string `json:"title"`
-		LengthSeconds    string `json:"lengthSeconds"`
-		Author           string `json:"author"`
-		ShortDescription string `json:"shortDescription"`
+		VideoID          string   `json:"videoId"`
+		Title            string   `json:"title"`
+		LengthSeconds    string   `json:"lengthSeconds"`
+		Author           string   `json:"author"`
+		ShortDescription string   `json:"shortDescription"`
+		Keywords         []string `json:"keywords"`
 		Thumbnail        struct {
 			Thumbnails []struct {
 				URL string `json:"url"`
@@ -79,6 +81,7 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 	}
 
 	var title, author, thumb, description string
+	var keywords []string
 	var duration int
 
 	// Chiến lược 1: Thử gọi YouTube Data API v3 nếu có YOUTUBE_API_KEY
@@ -91,6 +94,7 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 			author = meta.Author
 			thumb = meta.ThumbnailURL
 			description = meta.Description
+			keywords = append(keywords, meta.Keywords...)
 		}
 	}
 
@@ -107,6 +111,9 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 		}
 		if description == "" && meta.Description != "" {
 			description = meta.Description
+		}
+		if len(meta.Keywords) > 0 {
+			keywords = append(keywords, meta.Keywords...)
 		}
 		if meta.DurationSeconds > 0 {
 			duration = meta.DurationSeconds
@@ -165,6 +172,7 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 		DurationSeconds:   duration,
 		FormattedDuration: formattedDur,
 		Description:       description,
+		Keywords:          keywords,
 	}, nil
 }
 
@@ -276,6 +284,7 @@ func fetchInnertubeProfiles(videoID string) *YouTubeMetadata {
 				DurationSeconds:   lengthSec,
 				FormattedDuration: logic.FormatDuration(lengthSec),
 				Description:       strings.TrimSpace(innertubeResp.VideoDetails.ShortDescription),
+				Keywords:          innertubeResp.VideoDetails.Keywords,
 			}
 		}
 	}
@@ -300,8 +309,10 @@ func fetchYouTubeDataAPI(videoID, apiKey string) (*YouTubeMetadata, error) {
 	var data struct {
 		Items []struct {
 			Snippet struct {
-				Title        string `json:"title"`
-				ChannelTitle string `json:"channelTitle"`
+				Title        string   `json:"title"`
+				Description  string   `json:"description"`
+				ChannelTitle string   `json:"channelTitle"`
+				Tags         []string `json:"tags"`
 				Thumbnails   struct {
 					High struct {
 						URL string `json:"url"`
@@ -332,6 +343,8 @@ func fetchYouTubeDataAPI(videoID, apiKey string) (*YouTubeMetadata, error) {
 		ThumbnailURL:      thumb,
 		DurationSeconds:   duration,
 		FormattedDuration: logic.FormatDuration(duration),
+		Description:       strings.TrimSpace(item.Snippet.Description),
+		Keywords:          item.Snippet.Tags,
 	}, nil
 }
 

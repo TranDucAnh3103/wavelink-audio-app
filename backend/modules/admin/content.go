@@ -12,6 +12,7 @@ import (
 	"audio-app-backend/core/domain"
 	"audio-app-backend/core/logic"
 	"audio-app-backend/infra/external"
+	audiomod "audio-app-backend/modules/audio"
 	"audio-app-backend/modules/notification"
 	"audio-app-backend/server/middleware"
 	"audio-app-backend/server/response"
@@ -276,18 +277,12 @@ func (h *Handler) BulkAudios(c *gin.Context) {
 		response.OK(c, gin.H{"updated": res.RowsAffected}, nil)
 
 	case "add_tag":
-		tagName := strings.TrimSpace(strings.TrimPrefix(req.Tag, "#"))
-		slug := logic.FormatSlug(tagName)
-		if tagName == "" || slug == "" {
+		resolvedTags, tagErr := audiomod.ResolveOrCreateTags(h.db, []string{req.Tag})
+		if tagErr != nil || len(resolvedTags) == 0 {
 			response.BadRequest(c, "Tên thẻ không hợp lệ")
 			return
 		}
-		var tag domain.Tag
-		h.db.Where(domain.Tag{Name: tagName}).Attrs(domain.Tag{Slug: slug}).FirstOrCreate(&tag)
-		if tag.ID == 0 {
-			response.Internal(c, "Không thể tạo thẻ")
-			return
-		}
+		tag := resolvedTags[0]
 		var existing []uint
 		h.db.Table("audio_tags").Where("tag_id = ? AND audio_id IN ?", tag.ID, req.IDs).Pluck("audio_id", &existing)
 		has := map[uint]bool{}
@@ -303,8 +298,58 @@ func (h *Handler) BulkAudios(c *gin.Context) {
 			}
 		}
 		h.notifyTaxonomyChanged()
-		h.audit(c, "bulk_audios_add_tag", "audio", fmt.Sprintf("%d", added), tagName, "")
+		h.audit(c, "bulk_audios_add_tag", "audio", fmt.Sprintf("%d", added), tag.Name, "")
 		response.OK(c, gin.H{"updated": added}, nil)
+
+	case "reclassify":
+		var targets []domain.Audio
+		if err := h.db.Preload("Tags").Where("id IN ?", req.IDs).Find(&targets).Error; err != nil {
+			response.Internal(c, "Không thể tải danh sách audio")
+			return
+		}
+		var dbCategories []domain.Category
+		h.db.Order("id ASC").Find(&dbCategories)
+		var dbTags []domain.Tag
+		h.db.Order("id ASC").Find(&dbTags)
+
+		updatedCount := 0
+		for _, a := range targets {
+			existingNames := make([]string, 0, len(a.Tags))
+			for _, t := range a.Tags {
+				existingNames = append(existingNames, t.Name)
+			}
+			cls := logic.ClassifyStoryMetadata(logic.ClassifyInput{
+				Title:           a.Title,
+				Description:     a.Description,
+				Author:          a.Author,
+				DurationSeconds: a.TotalDurationSeconds,
+				ExistingTags:    existingNames,
+			}, dbCategories, dbTags)
+
+			rawTagNames := make([]string, 0, len(cls.Tags))
+			for _, st := range cls.Tags {
+				rawTagNames = append(rawTagNames, st.Name)
+			}
+
+			txErr := h.db.Transaction(func(tx *gorm.DB) error {
+				if cls.CategoryID > 0 && cls.CategoryID != a.CategoryID {
+					if err := tx.Model(&domain.Audio{}).Where("id = ?", a.ID).Update("category_id", cls.CategoryID).Error; err != nil {
+						return err
+					}
+				}
+				resolved, err := audiomod.ResolveOrCreateTags(tx, rawTagNames)
+				if err != nil {
+					return err
+				}
+				return tx.Model(&a).Association("Tags").Replace(resolved)
+			})
+			if txErr == nil {
+				updatedCount++
+			}
+		}
+		h.notifyTaxonomyChanged()
+		h.audit(c, "bulk_audios_reclassify", "audio", fmt.Sprintf("%d", updatedCount), "", "")
+		response.OK(c, gin.H{"updated": updatedCount}, nil)
 
 	case "delete":
 		err := h.db.Transaction(func(tx *gorm.DB) error {
@@ -361,27 +406,16 @@ func (h *Handler) ImportBatch(c *gin.Context) {
 	if req.FreeEpisodesCount != nil && *req.FreeEpisodesCount >= 0 {
 		freeCount = *req.FreeEpisodesCount
 	}
-	catID := req.CategoryID
-	if catID == 0 {
-		var cat domain.Category
-		h.db.Order("id ASC").First(&cat)
-		catID = cat.ID
-	}
+	var dbCategories []domain.Category
+	h.db.Order("id ASC").Find(&dbCategories)
+	var dbTags []domain.Tag
+	h.db.Order("id ASC").Find(&dbTags)
 
-	var tagsToAdd []domain.Tag
-	seenTags := map[string]bool{}
-	for _, raw := range req.Tags {
-		name := strings.TrimSpace(strings.TrimPrefix(raw, "#"))
-		slug := logic.FormatSlug(name)
-		if name == "" || slug == "" || seenTags[slug] {
-			continue
-		}
-		seenTags[slug] = true
-		var tag domain.Tag
-		h.db.Where(domain.Tag{Name: name}).Attrs(domain.Tag{Slug: slug}).FirstOrCreate(&tag)
-		if tag.ID > 0 {
-			tagsToAdd = append(tagsToAdd, tag)
-		}
+	baseCatID := req.CategoryID
+	var baseTagsToAdd []domain.Tag
+	if len(req.Tags) > 0 {
+		resolved, _ := audiomod.ResolveOrCreateTags(h.db, req.Tags)
+		baseTagsToAdd = resolved
 	}
 
 	type batchItemResult struct {
@@ -475,6 +509,29 @@ func (h *Handler) ImportBatch(c *gin.Context) {
 			dur = blockSize
 		}
 
+		itemCatID := baseCatID
+		itemTags := baseTagsToAdd
+		if itemCatID == 0 || len(itemTags) == 0 {
+			cls := logic.ClassifyStoryMetadata(logic.ClassifyInput{
+				Title:           meta.Title,
+				Description:     meta.Description,
+				Author:          meta.Author,
+				Keywords:        meta.Keywords,
+				DurationSeconds: dur,
+			}, dbCategories, dbTags)
+			if itemCatID == 0 {
+				itemCatID = cls.CategoryID
+			}
+			if len(itemTags) == 0 && len(cls.Tags) > 0 {
+				names := make([]string, 0, len(cls.Tags))
+				for _, st := range cls.Tags {
+					names = append(names, st.Name)
+				}
+				resolved, _ := audiomod.ResolveOrCreateTags(h.db, names)
+				itemTags = resolved
+			}
+		}
+
 		audio := domain.Audio{
 			YoutubeVideoID:       item.vid,
 			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=%s", item.vid),
@@ -483,7 +540,7 @@ func (h *Handler) ImportBatch(c *gin.Context) {
 			Description:          meta.Description,
 			ThumbnailURL:         meta.ThumbnailURL,
 			TotalDurationSeconds: dur,
-			CategoryID:           catID,
+			CategoryID:           itemCatID,
 			Status:               domain.StatusActive,
 			IsVIPOnly:            req.IsVIPOnly,
 			FreeEpisodesCount:    &freeCount,
@@ -507,8 +564,8 @@ func (h *Handler) ImportBatch(c *gin.Context) {
 					return err
 				}
 			}
-			if len(tagsToAdd) > 0 {
-				_ = tx.Model(&audio).Association("Tags").Append(tagsToAdd)
+			if len(itemTags) > 0 {
+				_ = tx.Model(&audio).Association("Tags").Append(itemTags)
 			}
 			return nil
 		})

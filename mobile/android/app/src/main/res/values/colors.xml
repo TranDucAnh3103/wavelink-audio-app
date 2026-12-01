@@ -1,9 +1,12 @@
 <resources>
-    <color name="primary">#6366F1</color>
-    <color name="primary_dark">#4F46E5</color>
-    <color name="bubble_bg">#1E1E24</color>
-    <color name="bubble_border">#818CF8</color>
-    <color name="trash_bg">#EF4444</color>
-    <color name="trash_active_bg">#DC2626</color>
+    <color name="primary">#FFE600</color>
+    <color name="primary_dark">#141418</color>
+    <color name="surface_bg">#F6F5F0</color>
+    <color name="ink_primary">#111113</color>
+    <color name="accent_blue">#1D4ED8</color>
+    <color name="bubble_bg">#1D1D24</color>
+    <color name="bubble_border">#FFE600</color>
+    <color name="trash_bg">#C81E2B</color>
+    <color name="trash_active_bg">#991B1B</color>
     <color name="white">#FFFFFF</color>
 </resources>

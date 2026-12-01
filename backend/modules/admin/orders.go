@@ -142,6 +142,14 @@ func (h *Handler) ConfirmOrder(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC()
+	if !o.ExpiresAt.IsZero() && !o.ExpiresAt.After(now) {
+		response.BadRequest(c, "Đơn hàng đã quá hạn thanh toán QR (15 phút), không thể xác nhận")
+		return
+	}
+	if o.DurationDays < 1 {
+		response.BadRequest(c, "Thời hạn gói của đơn hàng không hợp lệ")
+		return
+	}
 	err := h.db.Transaction(func(tx *gorm.DB) error {
 		res := tx.Model(&domain.MembershipOrder{}).
 			Where("id = ? AND status = ?", o.ID, "PENDING").
@@ -193,7 +201,17 @@ func (h *Handler) CancelOrder(c *gin.Context) {
 		response.BadRequest(c, "Chỉ hủy được đơn đang chờ thanh toán")
 		return
 	}
-	h.db.Model(&domain.MembershipOrder{}).Where("id = ?", o.ID).Update("status", "CANCELLED")
+	res := h.db.Model(&domain.MembershipOrder{}).
+		Where("id = ? AND status = ?", o.ID, "PENDING").
+		Update("status", "CANCELLED")
+	if res.Error != nil {
+		response.Internal(c, "Không thể hủy đơn hàng")
+		return
+	}
+	if res.RowsAffected == 0 {
+		response.BadRequest(c, "Đơn hàng đã được xử lý trước đó")
+		return
+	}
 	h.audit(c, "cancel_order", "order", o.OrderCode, o.PackageName, "")
 	o.Status = "CANCELLED"
 	response.OK(c, o, nil)

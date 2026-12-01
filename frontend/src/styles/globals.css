@@ -90,9 +90,9 @@ html.wavelink-pwa-standalone body {
   text-size-adjust: 100%;
 }
 
-html.wavelink-mobile-webview *:not(input[type="range"]):not(.touch-none):not(.touch-pan-y),
-html.wavelink-no-zoom *:not(input[type="range"]):not(.touch-none):not(.touch-pan-y),
-html.wavelink-pwa-standalone *:not(input[type="range"]):not(.touch-none):not(.touch-pan-y) {
+html.wavelink-mobile-webview :is(body, main, section, header, nav, footer, article, aside, div, ul, li, p, span, button, a, img):not(input[type="range"]):not(.touch-none):not(.touch-pan-y),
+html.wavelink-no-zoom :is(body, main, section, header, nav, footer, article, aside, div, ul, li, p, span, button, a, img):not(input[type="range"]):not(.touch-none):not(.touch-pan-y),
+html.wavelink-pwa-standalone :is(body, main, section, header, nav, footer, article, aside, div, ul, li, p, span, button, a, img):not(input[type="range"]):not(.touch-none):not(.touch-pan-y) {
   touch-action: pan-x pan-y;
 }
 

@@ -454,29 +454,61 @@ export const CommunityPage: React.FC = () => {
                     key={m.id}
                     className={`flex flex-col gap-1 ${isMe ? 'items-end' : 'items-start'}`}
                   >
-                    <div className="flex items-center gap-1.5 px-1">
+                    <div className="flex items-center gap-1.5 px-0.5 max-w-[92%] sm:max-w-[82%]">
                       {m.userId && m.userId > 0 ? (
                         <Link
                           to={`/profile/${m.userId}`}
-                          className="font-extrabold text-[11px] text-[var(--ink-primary)] flex items-center gap-1 hover:underline"
+                          data-testid={`community-chat-user-card-${m.userId}`}
+                          className="relative overflow-hidden rounded-xl border-2 border-[#111113] px-2.5 py-1.5 flex items-center gap-2 shadow-comic-sm hover:-translate-y-0.5 transition-transform bg-cover bg-center group"
+                          style={
+                            m.coverUrl
+                              ? { backgroundImage: `url(${m.coverUrl})` }
+                              : undefined
+                          }
                         >
-                          <span>{m.username}</span>
+                          <div
+                            className={`absolute inset-0 ${
+                              m.coverUrl
+                                ? 'bg-gradient-to-r from-[#111113]/85 via-[#111113]/70 to-[#111113]/50'
+                                : isAdminMsg
+                                  ? 'bg-gradient-to-r from-[#E63946] via-[#B91C1C] to-[#7F1D1D]'
+                                  : isVipMsg
+                                    ? 'bg-gradient-to-r from-[#8338EC] via-[#6D28D9] to-[#4C1D95]'
+                                    : 'bg-gradient-to-r from-[#1E293B] via-[#334155] to-[#0F172A]'
+                            }`}
+                          />
+                          <div className="relative z-10 w-6 h-6 rounded-lg border border-white/60 bg-[#FFE600] text-[#111113] flex items-center justify-center font-black text-[10px] shrink-0 overflow-hidden">
+                            {m.avatarUrl ? (
+                              <img
+                                src={m.avatarUrl}
+                                alt={m.username}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              (m.username || 'U').substring(0, 2).toUpperCase()
+                            )}
+                          </div>
+                          <span className="relative z-10 font-extrabold text-[11px] text-white truncate max-w-[160px] group-hover:underline">
+                            {m.username}
+                          </span>
                           {isAdminMsg ? (
-                            <span className="badge-comic badge-comic-red text-[7px] py-0 px-1">
+                            <span className="relative z-10 badge-comic badge-comic-red text-[7px] py-0 px-1 shrink-0">
                               ADMIN
                             </span>
                           ) : isVipMsg ? (
-                            <span className="badge-comic badge-comic-purple text-[7px] py-0 px-1 font-bold">
+                            <span className="relative z-10 badge-comic badge-comic-yellow text-[7px] py-0 px-1 font-bold shrink-0">
                               VIP
                             </span>
                           ) : null}
                         </Link>
                       ) : (
-                        <span className="font-extrabold text-[11px] text-[var(--ink-primary)] flex items-center gap-1">
-                          {m.username}
-                        </span>
+                        <div className="rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] px-2.5 py-1 flex items-center gap-1.5">
+                          <span className="font-extrabold text-[11px] text-[var(--ink-primary)]">
+                            {m.username}
+                          </span>
+                        </div>
                       )}
-                      <span className="text-[9px] font-semibold text-[var(--ink-muted)]">
+                      <span className="text-[9px] font-semibold text-[var(--ink-muted)] shrink-0">
                         {formatMsgTime(m.createdAt)}
                       </span>
                     </div>
@@ -607,67 +639,105 @@ export const CommunityPage: React.FC = () => {
               <span className="text-[10px]">Hãy là người đầu tiên nghe truyện để lên top!</span>
             </div>
           ) : (
-            <ol className="flex flex-col gap-2">
+            <ol className="flex flex-col gap-2.5">
               {topListeners.map((item) => {
                 const isTop1 = item.rank === 1;
                 const isTop2 = item.rank === 2;
                 const isTop3 = item.rank === 3;
+                const hasProfileLink = Boolean(item.userId && item.userId > 0);
 
-                return (
-                  <li
-                    key={item.userId || item.username}
-                    className={`card-comic-sm p-3 flex items-center justify-between gap-3 transition-colors ${
-                      isTop1
-                        ? 'bg-[var(--surface-accent-soft)]'
-                        : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-muted)]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                const cardContent = (
+                  <>
+                    <div
+                      className={`absolute inset-0 ${
+                        item.coverUrl
+                          ? 'bg-gradient-to-r from-[#111113]/85 via-[#111113]/65 to-[#111113]/50'
+                          : isTop1
+                            ? 'bg-gradient-to-r from-[#92400E] via-[#B45309] to-[#D97706]'
+                            : item.isVip
+                              ? 'bg-gradient-to-r from-[#5B21B6] via-[#6D28D9] to-[#4C1D95]'
+                              : 'bg-gradient-to-r from-[#1E293B] via-[#334155] to-[#0F172A]'
+                      }`}
+                    />
+                    <div className="relative z-10 flex items-center gap-3 min-w-0 flex-1">
                       <span
-                        className={`w-8 h-8 rounded-full border-2 border-[#111113] flex items-center justify-center font-black text-xs shrink-0 ${
+                        className={`w-8 h-8 rounded-full border-2 border-[#111113] flex items-center justify-center font-black text-xs shrink-0 shadow-comic-sm ${
                           isTop1
                             ? 'bg-[#FFE600] text-[#111113]'
                             : isTop2
-                              ? 'bg-slate-300 text-[#111113]'
+                              ? 'bg-slate-200 text-[#111113]'
                               : isTop3
                                 ? 'bg-[#F4A261] text-[#111113]'
-                                : 'bg-[var(--surface-card)] text-[var(--ink-primary)] border-[var(--border-ink)]'
+                                : 'bg-white text-[#111113]'
                         }`}
                       >
                         #{item.rank}
                       </span>
 
+                      <div className="w-10 h-10 rounded-xl border-2 border-white/75 bg-[#FFE600] text-[#111113] flex items-center justify-center font-black text-xs shrink-0 overflow-hidden shadow-comic-sm">
+                        {item.avatarUrl ? (
+                          <img
+                            src={item.avatarUrl}
+                            alt={item.username}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          (item.username || 'U').substring(0, 2).toUpperCase()
+                        )}
+                      </div>
+
                       <div className="flex flex-col min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          {item.userId && item.userId > 0 ? (
-                            <Link
-                              to={`/profile/${item.userId}`}
-                              className="font-extrabold text-xs sm:text-sm text-[var(--ink-primary)] truncate hover:underline"
-                            >
-                              {item.username}
-                            </Link>
-                          ) : (
-                            <span className="font-extrabold text-xs sm:text-sm text-[var(--ink-primary)] truncate">
-                              {item.username}
-                            </span>
-                          )}
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          <span className="font-extrabold text-xs sm:text-sm text-white truncate drop-shadow-sm">
+                            {item.username}
+                          </span>
                           {item.isVip && (
-                            <span className="badge-comic badge-comic-purple text-[8px] py-0 px-1 font-bold shrink-0">
+                            <span className="badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-black shrink-0">
                               VIP
                             </span>
                           )}
                         </div>
-                        <span className="text-[11px] font-semibold text-[var(--ink-secondary)] truncate">
+                        <span className="text-[11px] font-semibold text-white/85 truncate">
                           {item.lastAudioTitle ? `Đang nghe: ${item.lastAudioTitle}` : 'Độc giả WaveLink'}
                         </span>
                       </div>
                     </div>
 
-                    <div className="shrink-0 text-right">
-                      <span className="font-mono font-black text-xs sm:text-sm text-[var(--ink-primary)]">
+                    <div className="relative z-10 shrink-0 text-right flex flex-col items-end">
+                      <span className="badge-comic badge-comic-white text-[11px] font-mono font-black py-0.5 px-2">
                         {item.totalHours}h
                       </span>
                     </div>
+                  </>
+                );
+
+                return (
+                  <li key={item.userId || item.username}>
+                    {hasProfileLink ? (
+                      <Link
+                        to={`/profile/${item.userId}`}
+                        data-testid={`community-top-user-card-${item.userId}`}
+                        className="card-comic-sm relative overflow-hidden p-3.5 flex items-center justify-between gap-3 bg-cover bg-center hover:-translate-y-0.5 transition-all"
+                        style={
+                          item.coverUrl
+                            ? { backgroundImage: `url(${item.coverUrl})` }
+                            : undefined
+                        }
+                      >
+                        {cardContent}
+                      </Link>
+                    ) : (
+                      <div
+                        className="card-comic-sm relative overflow-hidden p-3.5 flex items-center justify-between gap-3 bg-cover bg-center"
+                        style={
+                          item.coverUrl
+                            ? { backgroundImage: `url(${item.coverUrl})` }
+                            : undefined
+                        }
+                      >
+                        {cardContent}
+                      </div>
+                    )}
                   </li>
                 );
               })}
@@ -728,51 +798,85 @@ export const CommunityPage: React.FC = () => {
               )}
             </div>
           ) : (
-            <ul className="flex flex-col gap-2">
+            <ul className="flex flex-col gap-2.5">
               {vipMembers.map((m) => {
                 const isVipAdmin = m.role === 'ADMIN';
+                const hasProfileLink = Boolean(m.userId && m.userId > 0);
 
-                return (
-                  <li
-                    key={m.userId || m.username}
-                    className="card-comic-sm p-3 bg-[var(--surface-elevated)] flex items-center justify-between gap-3 hover:border-[#8338EC] transition-colors"
-                  >
-                    <div className="flex items-center gap-3 min-w-0 flex-1">
-                      <div className="w-9 h-9 rounded-xl border-2 border-[#111113] bg-gradient-to-tr from-[#7209B7] to-[#F72585] flex items-center justify-center font-black text-white shrink-0">
-                        {isVipAdmin ? (
-                          <ShieldAlert className="w-4.5 h-4.5 text-[#FFE600]" />
+                const cardBody = (
+                  <>
+                    <div
+                      className={`absolute inset-0 ${
+                        m.coverUrl
+                          ? 'bg-gradient-to-r from-[#111113]/85 via-[#111113]/65 to-[#111113]/50'
+                          : isVipAdmin
+                            ? 'bg-gradient-to-r from-[#991B1B] via-[#E63946] to-[#B91C1C]'
+                            : 'bg-gradient-to-r from-[#5B21B6] via-[#8338EC] to-[#7209B7]'
+                      }`}
+                    />
+                    <div className="relative z-10 flex items-center gap-3 min-w-0 flex-1">
+                      <div className="w-10 h-10 rounded-xl border-2 border-white/75 bg-[#FFE600] text-[#111113] flex items-center justify-center font-black shrink-0 overflow-hidden shadow-comic-sm">
+                        {m.avatarUrl ? (
+                          <img
+                            src={m.avatarUrl}
+                            alt={m.username}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : isVipAdmin ? (
+                          <ShieldAlert className="w-5 h-5 text-[#E63946]" />
                         ) : (
-                          <Crown className="w-4.5 h-4.5 text-[#FFE600]" />
+                          <Crown className="w-5 h-5 text-[#8338EC]" />
                         )}
                       </div>
 
                       <div className="flex flex-col min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          {m.userId && m.userId > 0 ? (
-                            <Link
-                              to={`/profile/${m.userId}`}
-                              className="font-extrabold text-xs sm:text-sm text-[var(--ink-primary)] hover:underline truncate"
-                            >
-                              {m.username}
-                            </Link>
-                          ) : (
-                            <span className="font-extrabold text-xs sm:text-sm text-[var(--ink-primary)] truncate">
-                              {m.username}
-                            </span>
-                          )}
-                          <span className="badge-comic badge-comic-purple text-[8px] py-0 px-1.5 font-black">
+                          <span className="font-extrabold text-xs sm:text-sm text-white truncate drop-shadow-sm">
+                            {m.username}
+                          </span>
+                          <span className="badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-black shrink-0">
                             {m.vipBadge}
                           </span>
                         </div>
-                        <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                        <span className="text-[11px] font-semibold text-white/85">
                           Đã nghe {m.totalHours} giờ
                         </span>
                       </div>
                     </div>
 
-                    <span className="badge-comic badge-comic-yellow text-[9px] font-black py-0.5 px-2 shrink-0">
+                    <span className="relative z-10 badge-comic badge-comic-white text-[9px] font-black py-0.5 px-2 shrink-0">
                       {isVipAdmin ? 'ĐIỀU HÀNH' : 'VIP'}
                     </span>
+                  </>
+                );
+
+                return (
+                  <li key={m.userId || m.username}>
+                    {hasProfileLink ? (
+                      <Link
+                        to={`/profile/${m.userId}`}
+                        data-testid={`community-vip-user-card-${m.userId}`}
+                        className="card-comic-sm relative overflow-hidden p-3.5 flex items-center justify-between gap-3 bg-cover bg-center hover:-translate-y-0.5 transition-all"
+                        style={
+                          m.coverUrl
+                            ? { backgroundImage: `url(${m.coverUrl})` }
+                            : undefined
+                        }
+                      >
+                        {cardBody}
+                      </Link>
+                    ) : (
+                      <div
+                        className="card-comic-sm relative overflow-hidden p-3.5 flex items-center justify-between gap-3 bg-cover bg-center"
+                        style={
+                          m.coverUrl
+                            ? { backgroundImage: `url(${m.coverUrl})` }
+                            : undefined
+                        }
+                      >
+                        {cardBody}
+                      </div>
+                    )}
                   </li>
                 );
               })}

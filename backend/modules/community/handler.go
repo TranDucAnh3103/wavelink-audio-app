@@ -80,6 +80,7 @@ func (h *Handler) GetTopListeners(c *gin.Context) {
 		ID           uint   `gorm:"column:id"`
 		Username     string `gorm:"column:username"`
 		AvatarURL    string `gorm:"column:avatar_url"`
+		CoverURL     string `gorm:"column:cover_url"`
 		Role         string `gorm:"column:role"`
 		Membership   string `gorm:"column:membership"`
 		IsGuest      bool   `gorm:"column:is_guest"`
@@ -88,10 +89,10 @@ func (h *Handler) GetTopListeners(c *gin.Context) {
 
 	var raw []rawListener
 	err := h.db.Table("users").
-		Select("users.id, users.username, users.avatar_url, users.role, users.membership, users.is_guest, COALESCE(SUM(listening_history.duration_listened), 0) as total_seconds").
+		Select("users.id, users.username, users.avatar_url, users.cover_url, users.role, users.membership, users.is_guest, COALESCE(SUM(listening_history.duration_listened), 0) as total_seconds").
 		Joins("LEFT JOIN listening_history ON listening_history.user_id = users.id").
 		Where("users.is_guest = ? OR users.is_guest IS NULL", false).
-		Group("users.id, users.username, users.avatar_url, users.role, users.membership, users.is_guest").
+		Group("users.id, users.username, users.avatar_url, users.cover_url, users.role, users.membership, users.is_guest").
 		Order("total_seconds DESC, users.id ASC").
 		Limit(10).
 		Scan(&raw).Error
@@ -112,6 +113,7 @@ func (h *Handler) GetTopListeners(c *gin.Context) {
 			UserID:       r.ID,
 			Username:     r.Username,
 			AvatarURL:    r.AvatarURL,
+			CoverURL:     r.CoverURL,
 			TotalSeconds: r.TotalSeconds,
 			TotalHours:   hours,
 			IsVIP:        isVip,
@@ -195,6 +197,7 @@ func (h *Handler) GetVipLeaderboard(c *gin.Context) {
 			UserID:       u.ID,
 			Username:     u.Username,
 			AvatarURL:    u.AvatarURL,
+			CoverURL:     u.CoverURL,
 			Role:         u.Role,
 			Membership:   u.Membership,
 			VipExpiresAt: u.VipExpiresAt,
@@ -262,6 +265,43 @@ func (h *Handler) GetMessages(c *gin.Context) {
 		messages[i], messages[j] = messages[j], messages[i]
 	}
 
+	// Enrich latest coverUrl and avatarUrl for registered users
+	userIDSet := make(map[uint]struct{})
+	var userIDs []uint
+	for _, m := range messages {
+		if m.UserID > 0 {
+			if _, ok := userIDSet[m.UserID]; !ok {
+				userIDSet[m.UserID] = struct{}{}
+				userIDs = append(userIDs, m.UserID)
+			}
+		}
+	}
+	if len(userIDs) > 0 {
+		type userMedia struct {
+			ID        uint   `gorm:"column:id"`
+			AvatarURL string `gorm:"column:avatar_url"`
+			CoverURL  string `gorm:"column:cover_url"`
+		}
+		var mediaRows []userMedia
+		if err := h.db.Table("users").
+			Select("id, avatar_url, cover_url").
+			Where("id IN ?", userIDs).
+			Scan(&mediaRows).Error; err == nil {
+			mediaMap := make(map[uint]userMedia, len(mediaRows))
+			for _, row := range mediaRows {
+				mediaMap[row.ID] = row
+			}
+			for i := range messages {
+				if row, ok := mediaMap[messages[i].UserID]; ok {
+					messages[i].CoverURL = row.CoverURL
+					if row.AvatarURL != "" {
+						messages[i].AvatarURL = row.AvatarURL
+					}
+				}
+			}
+		}
+	}
+
 	response.OK(c, messages, nil)
 }
 
@@ -296,6 +336,7 @@ func (h *Handler) SendMessage(c *gin.Context) {
 
 	var senderUsername string
 	var senderAvatar string
+	var senderCover string
 	var senderRole string
 	var isVip bool
 	var msgUserID uint
@@ -305,6 +346,7 @@ func (h *Handler) SendMessage(c *gin.Context) {
 		msgUserID = user.ID
 		senderUsername = user.Username
 		senderAvatar = user.AvatarURL
+		senderCover = user.CoverURL
 		senderRole = user.Role
 		isVip = user.Role == domain.RoleVIP || user.Role == domain.RoleAdmin || user.Membership == domain.MembershipVIP
 	} else {
@@ -338,6 +380,7 @@ func (h *Handler) SendMessage(c *gin.Context) {
 		UserID:        msgUserID,
 		Username:      senderUsername,
 		AvatarURL:     senderAvatar,
+		CoverURL:      senderCover,
 		IsVIP:         isVip,
 		Role:          senderRole,
 		Message:       msgText,

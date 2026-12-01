@@ -1,4 +1,4 @@
-import { AudioItem } from '@/types';
+import { AudioItem, HomeSummaryData } from '@/types';
 
 export interface SeriesGroup {
   key: string;
@@ -388,4 +388,38 @@ export function groupTopAuthors(audios: AudioItem[], limit = 15): AuthorHighligh
   return [...map.values()]
     .sort((a, b) => b.audioCount - a.audioCount || b.totalViews - a.totalViews)
     .slice(0, limit);
+}
+
+/**
+ * Builds compact HomePage summary slices from a list of audios without duplicating logic.
+ */
+export function buildHomeSummaryFromAudios(items: AudioItem[]): HomeSummaryData {
+  if (!items || items.length === 0) {
+    return {
+      topPopular: [],
+      marathonPicks: [],
+      seriesCandidates: [],
+      topAuthors: [],
+    };
+  }
+
+  const topPopular = [...items]
+    .sort(
+      (a, b) =>
+        (b.viewCount || 0) - (a.viewCount || 0) ||
+        (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0)
+    )
+    .slice(0, 3);
+
+  const marathonPicks = [...items]
+    .filter((a) => (a.totalDurationSeconds || 0) > 0)
+    .sort((a, b) => (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0))
+    .slice(0, 13);
+
+  return {
+    topPopular,
+    marathonPicks,
+    seriesCandidates: items,
+    topAuthors: groupTopAuthors(items, 15),
+  };
 }

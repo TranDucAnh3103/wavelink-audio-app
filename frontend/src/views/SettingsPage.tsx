@@ -39,10 +39,13 @@ import { useShallow } from 'zustand/react/shallow';
 import { useMyMembership } from '@/hooks/useMembership';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { AdminTabs } from '@/pages/admin/AdminTabs';
+import { CoverImageModal } from '@/components/profile/CoverImageModal';
 import { Modal } from '@/components/ui/Modal';
 import { Button } from '@/components/ui/Button';
 import { toast } from '@/components/ui/Toast';
 import { SettingsSkeleton } from '@/components/common/Skeletons';
+import { ApkDownloadCard } from '@/components/common/ApkDownloadCard';
+import { validateCoverImageInput } from '@/lib/coverImage';
 import { api } from '@/services/api';
 import {
   useNotificationPreferences,
@@ -185,25 +188,6 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const wallpaperPresets = [
-    {
-      name: 'Cyber City',
-      url: 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=800&auto=format&fit=crop&q=80',
-    },
-    {
-      name: 'Manga Studio',
-      url: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=80',
-    },
-    {
-      name: 'Neon Wave',
-      url: 'https://images.unsplash.com/photo-1550684848-fac1c5b4e853?w=800&auto=format&fit=crop&q=80',
-    },
-    {
-      name: 'Galaxy Beats',
-      url: 'https://images.unsplash.com/photo-1534447677768-be436bb09401?w=800&auto=format&fit=crop&q=80',
-    },
-  ];
-
   const handleGoogleLinkClick = () => {
     const google = (window as any).google;
     if (google?.accounts?.oauth2) {
@@ -260,7 +244,13 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleUpdateCover = async (urlToSave?: string) => {
-    const finalUrl = (urlToSave !== undefined ? urlToSave : coverInput).trim();
+    const raw = urlToSave !== undefined ? urlToSave : coverInput;
+    const check = validateCoverImageInput(raw, 'Hình nền');
+    if (!check.ok) {
+      toast.error(check.error || 'Hình nền không hợp lệ');
+      return false;
+    }
+    const finalUrl = check.value ?? '';
     try {
       await api.user.updateProfile({ coverUrl: finalUrl }, undefined, isLive);
       await refreshUser();
@@ -314,14 +304,19 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleRequestRefund = async () => {
-    if (!refundReason.trim()) {
-      toast.error('Vui lòng nhập lý do hoàn tiền');
+    const cleanReason = refundReason.trim();
+    if (cleanReason.length < 5) {
+      toast.error('Lý do hoàn tiền phải có ít nhất 5 ký tự');
+      return false;
+    }
+    if (cleanReason.length > 1000) {
+      toast.error('Lý do hoàn tiền tối đa 1.000 ký tự');
       return false;
     }
     try {
       await api.membership.requestRefund(
         refundOrderCode.trim(),
-        refundReason.trim(),
+        cleanReason,
         refundBank.trim(),
         isLive
       );
@@ -337,14 +332,20 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleSubmitComplaint = async () => {
-    if (!complaintSubject.trim() || !complaintContent.trim()) {
-      toast.error('Vui lòng nhập tiêu đề và nội dung khiếu nại');
+    const cleanSubject = complaintSubject.trim();
+    const cleanContent = complaintContent.trim();
+    if (cleanSubject.length < 3) {
+      toast.error('Tiêu đề khiếu nại phải có ít nhất 3 ký tự');
+      return false;
+    }
+    if (cleanContent.length < 5) {
+      toast.error('Nội dung khiếu nại phải có ít nhất 5 ký tự');
       return false;
     }
     try {
       await api.membership.submitComplaint(
-        complaintSubject.trim(),
-        complaintContent.trim(),
+        cleanSubject,
+        cleanContent,
         complaintCategory,
         isLive
       );
@@ -859,6 +860,9 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
+          {/* 6b. Download Android APK */}
+          <ApkDownloadCard className="lg:col-span-2" />
+
           {/* 7. Support & Complaints */}
           <div className="card-comic p-4 md:p-5 flex flex-col gap-3">
             <div className="flex items-center justify-between">
@@ -952,79 +956,14 @@ export const SettingsPage: React.FC = () => {
       </Modal>
 
       {/* MODAL 2: Cover Wallpaper */}
-      <Modal
+      <CoverImageModal
         isOpen={isCoverOpen}
         onClose={() => setIsCoverOpen(false)}
-        title="HÌNH NỀN TÀI KHOẢN"
-        confirmText="Áp Dụng"
-        cancelText="Hủy"
-        onConfirm={() => handleUpdateCover()}
-        size="md"
-      >
-        <div className="flex flex-col gap-3 py-1">
-          <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-bold text-[var(--ink-primary)]">
-              Link ảnh hình nền (URL):
-            </label>
-            <input
-              type="url"
-              value={coverInput}
-              onChange={(e) => setCoverInput(e.target.value)}
-              placeholder="https://example.com/wallpaper.jpg"
-              className="input-comic text-xs font-mono font-bold"
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <span className="text-[11px] font-bold text-[var(--ink-secondary)]">
-              Hoặc chọn mẫu Manga/Anime có sẵn:
-            </span>
-            <div className="grid grid-cols-2 gap-2">
-              {wallpaperPresets.map((preset) => (
-                <div
-                  key={preset.name}
-                  onClick={() => setCoverInput(preset.url)}
-                  className={`card-comic-sm p-1.5 flex flex-col gap-1 cursor-pointer ${
-                    coverInput === preset.url
-                      ? 'bg-[var(--surface-accent-soft)] !border-[#FFE600]'
-                      : 'bg-[var(--surface-elevated)]'
-                  }`}
-                >
-                  <img
-                    src={preset.url}
-                    alt={preset.name}
-                    className="w-full h-14 object-cover rounded"
-                  />
-                  <span className="text-[10px] font-black text-[var(--ink-primary)] truncate">
-                    {preset.name}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {coverInput && (
-            <div className="flex flex-col gap-1">
-              <span className="text-[11px] font-bold text-[var(--ink-secondary)]">Xem trước:</span>
-              <div
-                className="w-full h-20 rounded-xl border-2 border-[var(--border-ink)] bg-cover bg-center shadow-comic-sm"
-                style={{ backgroundImage: `url(${coverInput})` }}
-              />
-            </div>
-          )}
-
-          {user?.coverUrl && (
-            <button
-              type="button"
-              onClick={() => handleUpdateCover('')}
-              className="btn-comic text-[11px] py-1.5 bg-[#FFF1F2] dark:bg-[#2F161A] text-[#E63946]"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Xóa hình nền hiện tại</span>
-            </button>
-          )}
-        </div>
-      </Modal>
+        coverInput={coverInput}
+        onChangeCoverInput={setCoverInput}
+        currentCoverUrl={user?.coverUrl}
+        onSave={handleUpdateCover}
+      />
 
       {/* MODAL 3: Change Password */}
       <Modal

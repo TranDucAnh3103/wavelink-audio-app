@@ -90,6 +90,10 @@ describe('HomePage 35-item Initial Render & Mobile/Desktop Load More', () => {
     fireEvent.click(showMoreBtn);
     expect(requestedLimits).toContain(70);
     expect(screen.getByTestId('home-audios-scroller').children).toHaveLength(70);
+    expect(screen.queryByTestId('home-show-more-audios-btn')).toBeNull();
+    const libLink = screen.getByTestId('home-library-cap-link');
+    expect(libLink).toHaveAttribute('href', '/library');
+    expect(libLink).toHaveTextContent('Xem thêm trong Thư viện');
   });
 
   it('loads more continuously when scrolling horizontally on mobile', () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { usePlayerStore } from '@/stores/playerStore';
 import { YouTubeEngineHost } from './YouTubeEngineHost';
 
@@ -6,13 +6,32 @@ import { YouTubeEngineHost } from './YouTubeEngineHost';
  * Persistent global AudioEngine host mounted once at the application root.
  * - Always keeps a single HTML5 <audio> element mounted in stream mode so route transitions
  *   never interrupt playback.
- * - Lazily mounts YouTubeEngineHost only when engine mode is `'youtube'` or stream falls back.
+ * - Keeps YouTubeEngineHost unmounted during idle/hydrated browsing or after close(),
+ *   and arms it immediately once playback starts (or engine mode is 'youtube') for instant fallback.
  */
 export const AudioEngineHost: React.FC = () => {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const activeEngine = usePlayerStore((s) => s.activeEngine);
   const hasCurrentAudio = usePlayerStore((s) => Boolean(s.currentAudio));
+  const isPlaybackActive = usePlayerStore(
+    (s) =>
+      s.isPlaying ||
+      s.playbackStatus === 'playing' ||
+      s.playbackStatus === 'loading' ||
+      s.playbackStatus === 'buffering'
+  );
   const setAudioElement = usePlayerStore((s) => s.setAudioElement);
+  const [ytArmed, setYtArmed] = useState(false);
+
+  useEffect(() => {
+    if (!hasCurrentAudio) {
+      setYtArmed(false);
+      return;
+    }
+    if (activeEngine === 'youtube' || isPlaybackActive) {
+      setYtArmed(true);
+    }
+  }, [hasCurrentAudio, activeEngine, isPlaybackActive]);
 
   useEffect(() => {
     setAudioElement(audioRef.current);
@@ -26,6 +45,8 @@ export const AudioEngineHost: React.FC = () => {
       (window as unknown as { __WAVELINK_ENGINE__?: string }).__WAVELINK_ENGINE__ = activeEngine;
     }
   }, [activeEngine]);
+
+  const shouldMountYouTube = activeEngine === 'youtube' || (hasCurrentAudio && ytArmed);
 
   return (
     <>
@@ -45,7 +66,7 @@ export const AudioEngineHost: React.FC = () => {
           pointerEvents: 'none',
         }}
       />
-      {(activeEngine === 'youtube' || hasCurrentAudio) && <YouTubeEngineHost />}
+      {shouldMountYouTube && <YouTubeEngineHost />}
     </>
   );
 };

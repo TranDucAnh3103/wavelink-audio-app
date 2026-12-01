@@ -21,15 +21,18 @@ import {
   CheckCheck,
   Info,
   Clock,
+  Sparkles,
 } from 'lucide-react';
 import { useCategories } from '@/hooks/useCategories';
-import { buildPlayerPath } from '@/lib/slug';
+import { useTags } from '@/hooks/useTags';
+import { buildPlayerPath, slugifyVietnamese } from '@/lib/slug';
 import { useImportYouTube, useImportQuota } from '@/hooks/useAudio';
 import { triggerNotificationSync } from '@/hooks/useNotifications';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { useAuthStore } from '@/stores/authStore';
 import { api } from '@/services/api';
-import { YouTubePreviewData, AudioItem } from '@/types';
+import { classifyStoryMetadata } from '@/lib/storyClassifier';
+import { YouTubePreviewData, AudioItem, StoryClassification } from '@/types';
 import { Modal } from '@/components/ui/Modal';
 import { toast } from '@/components/ui/Toast';
 import {
@@ -53,6 +56,7 @@ export const UploadPage: React.FC = () => {
   const queryClient = useQueryClient();
   const { user, isLive, isLoading, isInitialized } = useAuthStore();
   const { data: categories = [] } = useCategories();
+  const { data: existingDbTags = [] } = useTags();
   const importMutation = useImportYouTube();
   const { data: importQuota } = useImportQuota();
 
@@ -60,6 +64,9 @@ export const UploadPage: React.FC = () => {
   const [categoryId, setCategoryId] = useState<number>(1);
   const [tags, setTags] = useState<string[]>([]);
   const [newTag, setNewTag] = useState('');
+  const [newTagSlugs, setNewTagSlugs] = useState<Set<string>>(new Set());
+  const [classifyReasons, setClassifyReasons] = useState<string[]>([]);
+  const [isReclassifying, setIsReclassifying] = useState(false);
   const [durationInput, setDurationInput] = useState('');
   const [blockSize, setBlockSize] = useState<number>(14400);
   const [isVipOnly, setIsVipOnly] = useState(false);
@@ -98,160 +105,73 @@ export const UploadPage: React.FC = () => {
     }
   }, [categories, categoryId]);
 
-  const autoScanMetadata = (title: string, description?: string) => {
-    const descText = description || '';
-    const fullText = `${title} ${descText}`;
-    const text = fullText.toLowerCase();
+  const applyClassification = (
+    cls: StoryClassification | null | undefined,
+    fallbackInput: {
+      title: string;
+      description?: string;
+      author?: string;
+      keywords?: string[];
+      durationSeconds?: number;
+    },
+    silent = false
+  ) => {
+    const resolved =
+      cls && cls.tags && cls.tags.length > 0
+        ? cls
+        : classifyStoryMetadata(fallbackInput, categories, existingDbTags);
 
-    if (categories.length > 0) {
-      let matchedCategory = undefined;
-      const sortedCategories = [...categories].sort((a, b) => b.name.length - a.name.length);
-      matchedCategory = sortedCategories.find((c) => text.includes(c.name.toLowerCase()));
+    if (resolved.categoryId > 0) {
+      setCategoryId(resolved.categoryId);
+    }
 
-      if (!matchedCategory) {
-        matchedCategory = sortedCategories.find((c) => {
-          const slugText = c.slug.replace(/-/g, ' ').toLowerCase();
-          return text.includes(slugText);
-        });
-      }
-
-      if (!matchedCategory) {
-        const findCat = (slugs: string[], names: string[]) => {
-          return categories.find((c) => {
-            const s = c.slug.toLowerCase();
-            const n = c.name.toLowerCase();
-            return slugs.some((slug) => s.includes(slug)) || names.some((name) => n.includes(name));
-          });
-        };
-
-        if (text.includes('tiên hiệp') || text.includes('tu tiên') || text.includes('tu chân') || text.includes('phi thăng')) {
-          matchedCategory = findCat(['tien-hiep'], ['tiên hiệp']);
-        } else if (text.includes('kiếm hiệp') || text.includes('võ hiệp') || text.includes('kim dung') || text.includes('cổ long') || text.includes('võ lâm')) {
-          matchedCategory = findCat(['kiem-hiep'], ['kiếm hiệp']);
-        } else if (text.includes('huyền huyễn') || text.includes('dị giới') || text.includes('ma pháp') || text.includes('đấu khí')) {
-          matchedCategory = findCat(['huyen-huyen'], ['huyền huyễn']);
-        } else if (text.includes('xuyên nhanh') || text.includes('khoái xuyên')) {
-          matchedCategory = findCat(['xuyen-nhanh'], ['xuyên nhanh']);
-        } else if (text.includes('xuyên không') || text.includes('xuyên việt') || text.includes('xuyên thư')) {
-          matchedCategory = findCat(['xuyen-khong'], ['xuyên không']);
-        } else if (text.includes('trọng sinh') || text.includes('tái sinh') || text.includes('sống lại')) {
-          matchedCategory = findCat(['trong-sinh'], ['trọng sinh']);
-        } else if (text.includes('kinh dị') || text.includes('truyện ma') || text.includes('nguyễn ngọc ngạn') || text.includes('rùng rợn') || text.includes('ma quái') || text.includes('linh dị') || text.includes('quái đàm')) {
-          matchedCategory = findCat(['ma-kinh-di', 'kinh-di', 'linh-di'], ['kinh dị', 'linh dị', 'ma']);
-        } else if (text.includes('ngôn tình') || text.includes('tình cảm') || text.includes('lãng mạn') || text.includes('sủng') || text.includes('tổng tài')) {
-          matchedCategory = findCat(['ngon-tinh'], ['ngôn tình']);
-        } else if (text.includes('trinh thám') || text.includes('vụ án') || text.includes('thám tử') || text.includes('phá án')) {
-          matchedCategory = findCat(['trinh-tham'], ['trinh thám']);
-        } else if (text.includes('mạt thế') || text.includes('tận thế') || text.includes('thây ma') || text.includes('zombie')) {
-          matchedCategory = findCat(['mat-the'], ['mạt thế']);
-        } else if (text.includes('đô thị') || text.includes('thương trường') || text.includes('hào môn')) {
-          matchedCategory = findCat(['do-thi'], ['đô thị']);
-        } else if (text.includes('võng du') || text.includes('game online') || text.includes('thực tế ảo')) {
-          matchedCategory = findCat(['vong-du'], ['võng du']);
-        } else if (text.includes('khoa huyễn') || text.includes('viễn tưởng') || text.includes('cơ giáp') || text.includes('tinh tế')) {
-          matchedCategory = findCat(['khoa-huyen'], ['khoa huyễn']);
-        } else if (text.includes('hệ thống') || text.includes('điểm danh')) {
-          matchedCategory = findCat(['he-thong'], ['hệ thống']);
-        } else if (text.includes('dị năng') || text.includes('siêu năng')) {
-          matchedCategory = findCat(['di-nang'], ['dị năng']);
-        } else if (text.includes('vô địch lưu') || text.includes('vô địch')) {
-          matchedCategory = findCat(['vo-dich'], ['vô địch']);
-        } else if (text.includes('sảng văn')) {
-          matchedCategory = findCat(['sang-van'], ['sảng văn']);
-        } else if (text.includes('lịch sử quân sự') || text.includes('lịch sử') || text.includes('quân sự') || text.includes('chiến tranh')) {
-          matchedCategory = findCat(['lich-su-quan-su', 'lich-su'], ['lịch sử']);
-        } else if (text.includes('cung đấu gia đấu') || text.includes('cung đấu') || text.includes('gia đấu') || text.includes('trạch đấu')) {
-          matchedCategory = findCat(['cung-dau'], ['cung đấu']);
-        } else if (text.includes('sách nói') || text.includes('audiobook') || text.includes('kỹ năng') || text.includes('tâm lý') || text.includes('self help')) {
-          matchedCategory = findCat(['audiobook', 'sach-noi', 'sach'], ['sách nói', 'audiobook', 'sách']);
-        }
-      }
-
-      if (matchedCategory) {
-        setCategoryId(matchedCategory.id);
+    const nextTags = resolved.tags.map((t) => t.name);
+    const dbSlugSet = new Set(existingDbTags.map((t) => (t.slug || slugifyVietnamese(t.name)).toLowerCase()));
+    const nextNewSlugs = new Set<string>();
+    for (const t of resolved.tags) {
+      const slug = (t.slug || slugifyVietnamese(t.name)).toLowerCase();
+      if (t.isNew || (existingDbTags.length > 0 && !dbSlugSet.has(slug))) {
+        nextNewSlugs.add(slug);
       }
     }
 
-    const detectedTags: string[] = [];
-    const addDetectedTag = (tag: string) => {
-      const clean = tag.replace(/^#+/, '').trim();
-      if (!clean) return;
-      const exists = detectedTags.some((t) => t.toLowerCase() === clean.toLowerCase());
-      if (!exists) {
-        detectedTags.push(clean);
-      }
-    };
+    setTags(nextTags);
+    setNewTagSlugs(nextNewSlugs);
+    setClassifyReasons(resolved.reasons || []);
 
-    const HASHTAG_MAP: Record<string, string> = {
-      tienhiep: 'Tiên Hiệp',
-      tutien: 'Tu Tiên',
-      kiemhiep: 'Kiếm Hiệp',
-      huyenhuyen: 'Huyền Huyễn',
-      xuyenkhong: 'Xuyên Không',
-      xuyennhanh: 'Xuyên Nhanh',
-      trongsinh: 'Trọng Sinh',
-      dothi: 'Đô Thị',
-      kinhdi: 'Kinh Dị',
-      truyenma: 'Truyện Ma',
-      linhdi: 'Linh Dị',
-      matthe: 'Mạt Thế',
-      khoahuyen: 'Khoa Huyễn',
-      vongdu: 'Võng Du',
-      hethong: 'Hệ Thống',
-      dinang: 'Dị Năng',
-      audiobook: 'Audiobook',
-      sachnoi: 'Sách Nói',
-      trinhtham: 'Trinh Thám',
-      ngontinh: 'Ngôn Tình',
-      cungdau: 'Cung Đấu',
-      lichsu: 'Lịch Sử',
-      haihuoc: 'Hài Hước',
-      tongtai: 'Tổng Tài',
-      tronbo: 'Trọn Bộ',
-      full: 'Full',
-      vodich: 'Vô Địch Lưu',
-      vodichluu: 'Vô Địch Lưu',
-      caudao: 'Cẩu Đạo',
-      hacam: 'Hắc Ám',
-      haucung: 'Hậu Cung',
-      truyenngan: 'Truyện Ngắn',
-      audiodai: 'Audio Dài',
-      bachngocsach: 'Bạch Ngọc Sách',
-    };
-
-    const hashtagMatches = fullText.matchAll(/#([\p{L}\p{N}_-]+)/gu);
-    for (const match of hashtagMatches) {
-      const raw = match[1].trim();
-      if (!raw) continue;
-      const key = raw.toLowerCase().replace(/[-_]/g, '');
-      if (HASHTAG_MAP[key]) {
-        addDetectedTag(HASHTAG_MAP[key]);
-      } else {
-        const formatted = raw.replace(/[_-]/g, ' ');
-        const displayTag = formatted.charAt(0).toUpperCase() + formatted.slice(1);
-        addDetectedTag(displayTag);
-      }
+    if (!silent && nextTags.length > 0) {
+      const newCount = nextNewSlugs.size;
+      const suffix = newCount > 0 ? ` (${newCount} thẻ mới sẽ được tạo vào DB)` : '';
+      toast.info(
+        `Đã gợi ý thể loại "${resolved.categoryName || 'Phù hợp'}" & ${nextTags.length} thẻ tag${suffix}`
+      );
     }
+  };
 
-    const SEMANTIC_KEYWORD_TAGS = [
-      'Tiên Hiệp', 'Tu Tiên', 'Kiếm Hiệp', 'Huyền Huyễn', 'Xuyên Không', 'Xuyên Nhanh',
-      'Trọng Sinh', 'Đô Thị', 'Kinh Dị', 'Truyện Ma', 'Linh Dị', 'Mạt Thế', 'Khoa Huyễn',
-      'Võng Du', 'Hệ Thống', 'Dị Năng', 'Audiobook', 'Sách Nói', 'Trinh Thám',
-      'Ngôn Tình', 'Cung Đấu', 'Lịch Sử Quân Sự', 'Hài Hước', 'Tổng Tài',
-      'Trọn Bộ', 'Full', 'Truyện Ngắn', 'Vô Địch Lưu', 'Cẩu Đạo', 'Hắc Ám',
-      'Đô Thị Tu Tiên', 'Hậu Cung', 'Sát Phạt Quyết Đoán', 'Bạch Ngọc Sách', 'Audio Dài',
-    ];
-    for (const kw of SEMANTIC_KEYWORD_TAGS) {
-      if (text.includes(kw.toLowerCase())) {
-        addDetectedTag(kw);
-      }
-    }
-
-    if (detectedTags.length > 0) {
-      setTags(detectedTags);
-      toast.info(`Hệ thống đã tự động nhận diện và gắn thẻ: ${detectedTags.slice(0, 3).join(', ')}`);
-    } else {
-      setTags([]);
+  const handleReclassify = async () => {
+    if (!previewData) return;
+    setIsReclassifying(true);
+    try {
+      const dur = parseDurationToSec(durationInput, previewData.durationSeconds || 0);
+      const res = await api.audio.classifyMetadata(
+        {
+          title: previewData.title,
+          description: previewData.description,
+          author: previewData.author,
+          keywords: previewData.keywords,
+          durationSeconds: dur,
+        },
+        isLive
+      );
+      applyClassification(res, {
+        title: previewData.title,
+        description: previewData.description,
+        author: previewData.author,
+        keywords: previewData.keywords,
+        durationSeconds: dur,
+      });
+    } finally {
+      if (isMountedRef.current) setIsReclassifying(false);
     }
   };
 
@@ -277,7 +197,13 @@ export const UploadPage: React.FC = () => {
       if (!isMountedRef.current) return;
       if (data && data.title) {
         setPreviewData(data);
-        autoScanMetadata(data.title, data.description);
+        applyClassification(data.classification, {
+          title: data.title,
+          description: data.description,
+          author: data.author,
+          keywords: data.keywords,
+          durationSeconds: data.durationSeconds,
+        });
         if (data.formattedDuration && data.durationSeconds > 0) {
           setDurationInput(data.formattedDuration);
         } else if (data.durationSeconds > 0) {
@@ -291,12 +217,24 @@ export const UploadPage: React.FC = () => {
             setDurationInput('');
             return;
           } else if (resolvedDur > 0) {
-            setPreviewData({
+            const updatedPreview: YouTubePreviewData = {
               ...data,
               durationSeconds: resolvedDur,
               formattedDuration: formatDuration(resolvedDur),
-            });
+            };
+            setPreviewData(updatedPreview);
             setDurationInput(formatDuration(resolvedDur));
+            applyClassification(
+              data.classification,
+              {
+                title: data.title,
+                description: data.description,
+                author: data.author,
+                keywords: data.keywords,
+                durationSeconds: resolvedDur,
+              },
+              true
+            );
           }
         }
       } else {
@@ -306,16 +244,26 @@ export const UploadPage: React.FC = () => {
       const probeDur = await resolveYouTubeDurationViaIframe(videoId);
       if (!isMountedRef.current) return;
       if (probeDur > 0) {
-        setPreviewData({
+        const fallbackPreview: YouTubePreviewData = {
           videoId,
           title: 'Audio YouTube - ' + videoId,
           author: 'YouTube Creator',
           durationSeconds: probeDur,
           formattedDuration: formatDuration(probeDur),
           thumbnailUrl: `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
-        });
+        };
+        setPreviewData(fallbackPreview);
         setDurationInput(formatDuration(probeDur));
         setUrlError(null);
+        applyClassification(
+          null,
+          {
+            title: fallbackPreview.title,
+            author: fallbackPreview.author,
+            durationSeconds: probeDur,
+          },
+          true
+        );
       } else {
         const msg = (err as Error)?.message || 'Video YouTube không tồn tại hoặc không thể phát!';
         setUrlError(msg);
@@ -354,18 +302,36 @@ export const UploadPage: React.FC = () => {
     }
   };
 
-  const handleAddTag = () => {
-    const cleanTag = newTag.trim().replace(/^#+/, '').trim();
+  const handleAddTag = (explicitTag?: string) => {
+    const cleanTag = (explicitTag ?? newTag).trim().replace(/^#+/, '').trim();
     if (!cleanTag) return;
-    const isDuplicate = tags.some((t) => t.toLowerCase() === cleanTag.toLowerCase());
+    const targetSlug = slugifyVietnamese(cleanTag);
+    const isDuplicate = tags.some(
+      (t) => t.toLowerCase() === cleanTag.toLowerCase() || (targetSlug && slugifyVietnamese(t) === targetSlug)
+    );
     if (isDuplicate) {
       toast.info(`Thẻ tag "${cleanTag}" đã tồn tại`);
       setNewTag('');
       return;
     }
+    const existsInDb = existingDbTags.some(
+      (t) => t.slug === targetSlug || t.name.toLowerCase() === cleanTag.toLowerCase()
+    );
+    if (!existsInDb && existingDbTags.length > 0 && targetSlug) {
+      setNewTagSlugs((prev) => new Set(prev).add(targetSlug));
+    }
     setTags((prev) => [...prev, cleanTag]);
     setNewTag('');
   };
+
+  const autocompleteTagSuggestions = React.useMemo(() => {
+    const q = newTag.trim().toLowerCase();
+    if (!q) return [];
+    const selectedSlugs = new Set(tags.map((t) => slugifyVietnamese(t)));
+    return existingDbTags
+      .filter((t) => !selectedSlugs.has(t.slug) && (t.name.toLowerCase().includes(q) || t.slug.includes(q)))
+      .slice(0, 6);
+  }, [newTag, existingDbTags, tags]);
 
   const handleRemoveTag = (tagToRemove: string) => {
     setTags((prev) => prev.filter((t) => t !== tagToRemove));
@@ -702,41 +668,68 @@ export const UploadPage: React.FC = () => {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label className="font-extrabold text-xs uppercase text-[var(--ink-primary)]">
-                Thẻ Tag (Phân loại)
-              </label>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <label className="font-extrabold text-xs uppercase text-[var(--ink-primary)]">
+                  Thẻ Tag (Phân loại · {tags.length}/12)
+                </label>
+                {previewData && (
+                  <button
+                    type="button"
+                    data-testid="upload-reclassify-btn"
+                    onClick={handleReclassify}
+                    disabled={isReclassifying}
+                    className="btn-comic btn-comic-teal text-[10px] py-1 px-2.5 font-black"
+                  >
+                    <Sparkles className={`w-3 h-3 ${isReclassifying ? 'animate-spin' : ''}`} />
+                    <span>{isReclassifying ? 'Đang phân tích...' : 'Tự động chọn Thể loại & Tag'}</span>
+                  </button>
+                )}
+              </div>
+              {classifyReasons.length > 0 && (
+                <span className="text-[10px] font-semibold text-[#2A9D8F]">
+                  Nhận diện theo: {classifyReasons.slice(0, 3).join(' · ')}
+                </span>
+              )}
               <div className="flex flex-wrap items-center gap-1.5 min-h-[28px]">
                 {tags.length === 0 ? (
                   <span className="text-[var(--ink-muted)] text-[11px] italic">
-                    Chưa có tag nào (tự động nhận diện khi nhập link YouTube)
+                    Chưa có tag nào (tự động nhận diện 3–12 thẻ khi nhập link YouTube)
                   </span>
                 ) : (
-                  tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="badge-comic badge-comic-yellow text-[10px] py-1 px-2 flex items-center gap-1"
-                    >
-                      #{tag}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveTag(tag);
-                        }}
-                        className="font-black hover:text-[#E63946] ml-0.5 leading-none focus:outline-none cursor-pointer"
-                        title={`Xóa thẻ #${tag}`}
-                        aria-label={`Xóa thẻ #${tag}`}
+                  tags.map((tag) => {
+                    const isNewTag = newTagSlugs.has(slugifyVietnamese(tag).toLowerCase());
+                    return (
+                      <span
+                        key={tag}
+                        className="badge-comic badge-comic-yellow text-[10px] py-1 px-2 flex items-center gap-1"
                       >
-                        ×
-                      </button>
-                    </span>
-                  ))
+                        #{tag}
+                        {isNewTag && (
+                          <span className="px-1 py-0 rounded bg-[#2A9D8F] text-white text-[8px] font-black uppercase">
+                            Mới
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveTag(tag);
+                          }}
+                          className="font-black hover:text-[#E63946] ml-0.5 leading-none focus:outline-none cursor-pointer"
+                          title={`Xóa thẻ #${tag}`}
+                          aria-label={`Xóa thẻ #${tag}`}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })
                 )}
               </div>
               <div className="flex items-center gap-2 mt-1">
                 <input
                   type="text"
-                  placeholder="Thêm tag mới..."
+                  placeholder="Thêm tag mới hoặc tìm tag sẵn có..."
                   value={newTag}
                   onChange={(e) => setNewTag(e.target.value)}
                   onKeyDown={(e) => {
@@ -749,12 +742,27 @@ export const UploadPage: React.FC = () => {
                 />
                 <button
                   type="button"
-                  onClick={handleAddTag}
+                  onClick={() => handleAddTag()}
                   className="btn-comic text-xs py-1.5 px-3"
                 >
                   + Thêm
                 </button>
               </div>
+              {autocompleteTagSuggestions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[10px] font-bold text-[var(--ink-muted)]">Tag có sẵn:</span>
+                  {autocompleteTagSuggestions.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => handleAddTag(t.name)}
+                      className="badge-comic badge-comic-white text-[10px] py-0.5 px-2 hover:bg-[#FFE600] cursor-pointer"
+                    >
+                      + #{t.name}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* VIP Only Option (Admin only) */}

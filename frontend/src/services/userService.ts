@@ -1,4 +1,5 @@
 import { axiosClient } from '@/lib/axiosClient';
+import { validateCoverImageInput } from '@/lib/coverImage';
 import { User } from '@/types';
 
 export const userService = {
@@ -7,13 +8,44 @@ export const userService = {
     email?: string,
     isLive = true
   ): Promise<boolean> {
+    const payload = typeof params === 'string' ? { username: params, email } : { ...params };
+
+    if (payload.coverUrl !== undefined) {
+      const check = validateCoverImageInput(payload.coverUrl, 'Hình nền');
+      if (!check.ok) throw new Error(check.error || 'Hình nền không hợp lệ');
+      payload.coverUrl = check.value ?? '';
+    }
+    if (payload.avatarUrl) {
+      const check = validateCoverImageInput(payload.avatarUrl, 'Ảnh đại diện');
+      if (!check.ok) throw new Error(check.error || 'Ảnh đại diện không hợp lệ');
+      payload.avatarUrl = check.value ?? '';
+    }
+
     if (isLive) {
-      const payload = typeof params === 'string' ? { username: params, email } : params;
       const res = await axiosClient.put<{ success: boolean; message?: string }>('/users/me', payload);
       if (!res.data.success) throw new Error(res.data.message || 'Cập nhật thất bại');
       return true;
     }
-    return false;
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('auth_user');
+        if (raw) {
+          const parsed = JSON.parse(raw) as User;
+          const updated: User = {
+            ...parsed,
+            ...(payload.username ? { username: payload.username } : {}),
+            ...(payload.email ? { email: payload.email } : {}),
+            ...(payload.avatarUrl !== undefined ? { avatarUrl: payload.avatarUrl } : {}),
+            ...(payload.coverUrl !== undefined ? { coverUrl: payload.coverUrl } : {}),
+          };
+          localStorage.setItem('auth_user', JSON.stringify(updated));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return true;
   },
 
   async linkGoogle(payload: { googleId?: string; avatarUrl?: string; email?: string }, isLive = true): Promise<boolean> {

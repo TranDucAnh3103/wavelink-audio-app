@@ -5,6 +5,7 @@ export interface CommunityMessage {
   userId: number;
   username: string;
   avatarUrl?: string;
+  coverUrl?: string;
   isVip: boolean;
   role: string;
   message: string;
@@ -18,6 +19,7 @@ export interface TopListener {
   userId: number;
   username: string;
   avatarUrl?: string;
+  coverUrl?: string;
   totalSeconds: number;
   totalHours: number;
   isVip: boolean;
@@ -31,6 +33,7 @@ export interface VipRankingMember {
   userId: number;
   username: string;
   avatarUrl?: string;
+  coverUrl?: string;
   role: string;
   membership: string;
   vipExpiresAt?: string;

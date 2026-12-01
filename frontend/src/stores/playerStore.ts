@@ -374,7 +374,7 @@ interface PlayerState {
   close: () => void;
   reset: () => void;
   setYtReady: (ready: boolean) => void;
-  setYtInstance: (instance: unknown, instanceId?: string) => void;
+  setYtInstance: (instance: unknown | null, instanceId?: string) => void;
   handleEpisodeComplete: () => void;
 }
 
@@ -826,7 +826,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
   },
 
-  setYtInstance: (instance: unknown, instanceId: string = 'yt-player-host') => {
+  setYtInstance: (instance: unknown | null, instanceId: string = 'yt-player-host') => {
+    if (!instance) {
+      ytPlayerInstance = null;
+      youtubeAudioEngine.attachPlayer(null, instanceId);
+      set({ isYtReady: false });
+      return;
+    }
+
     ytPlayerInstance = instance;
     youtubeAudioEngine.attachPlayer(instance, instanceId);
 
@@ -1894,13 +1901,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       saveProgressFor(currentAudio, currentEpisode, currentPos, duration);
     }
 
-    if (!isStreamEngineActive(state) && ytPlayerInstance) {
-      try {
-        ytPlayerInstance.pauseVideo();
-      } catch {
-        // Ignore
-      }
-    }
+    htmlAudioEngine.stop();
+    youtubeAudioEngine.stop();
     stopPolling();
     stopHeartbeat();
     stopBackgroundAudio();

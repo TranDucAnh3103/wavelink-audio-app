@@ -62,14 +62,14 @@ describe('UploadPage - Tag Management & Dynamic Classification', () => {
   it('initializes with an empty tags state by default (no initial tags)', () => {
     renderComponent();
     expect(
-      screen.getByText(/Chưa có tag nào \(tự động nhận diện khi nhập link YouTube\)/i)
+      screen.getByText(/Chưa có tag nào \(tự động nhận diện/i)
     ).toBeInTheDocument();
   });
 
   it('adds tags manually, trims whitespace, strips leading #, and prevents duplicates', () => {
     renderComponent();
 
-    const tagInput = screen.getByPlaceholderText('Thêm tag mới...');
+    const tagInput = screen.getByPlaceholderText(/Thêm tag mới/i);
     const addBtn = screen.getByRole('button', { name: /\+ Thêm/i });
 
     // 1. Thêm tag có dấu # và khoảng trắng thừa
@@ -98,7 +98,7 @@ describe('UploadPage - Tag Management & Dynamic Classification', () => {
   it('removes tags cleanly when clicking the delete x button', () => {
     renderComponent();
 
-    const tagInput = screen.getByPlaceholderText('Thêm tag mới...');
+    const tagInput = screen.getByPlaceholderText(/Thêm tag mới/i);
     const addBtn = screen.getByRole('button', { name: /\+ Thêm/i });
 
     // Thêm 2 tags
@@ -144,11 +144,11 @@ describe('UploadPage - Tag Management & Dynamic Classification', () => {
       expect(categorySelect.value).toBe('2');
 
       // b) Tags được trích xuất từ hashtag và từ khóa
-      expect(screen.getByText('#Kiếm Hiệp')).toBeInTheDocument();
-      expect(screen.getByText('#Tu Tiên')).toBeInTheDocument();
-      expect(screen.getByText('#Audiobook')).toBeInTheDocument();
-      expect(screen.getByText('#Trọn Bộ')).toBeInTheDocument();
-      expect(screen.getByText('#Truyện Ngắn')).toBeInTheDocument();
+      expect(screen.getByText(/#Kiếm Hiệp/i)).toBeInTheDocument();
+      expect(screen.getByText(/#Tu Tiên/i)).toBeInTheDocument();
+      expect(screen.getByText(/#Audiobook/i)).toBeInTheDocument();
+      expect(screen.getByText(/#Full Trọn Bộ/i)).toBeInTheDocument();
+      expect(screen.getByText(/#Truyện Ngắn/i)).toBeInTheDocument();
     });
   });
 });

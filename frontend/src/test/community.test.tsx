@@ -169,6 +169,79 @@ describe('Community Features & Integration', () => {
         expect(screen.getByText('Bảng Vàng Độc Giả VIP')).toBeInTheDocument();
       });
     });
+
+    it('renders clickable cover+name user frames linking to user profiles across all 3 tabs', async () => {
+      vi.spyOn(communityService, 'getMessages').mockResolvedValue([
+        {
+          id: 1,
+          userId: 55,
+          username: 'ChatHero',
+          coverUrl: 'https://example.com/chat-cover.jpg',
+          isVip: true,
+          role: 'VIP',
+          message: 'Xin chào anh em!',
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      vi.spyOn(communityService, 'getTopListeners').mockResolvedValue([
+        {
+          rank: 1,
+          userId: 66,
+          username: 'TopListenerOne',
+          coverUrl: 'https://example.com/top-cover.jpg',
+          totalSeconds: 7200,
+          totalHours: 2,
+          isVip: false,
+          role: 'USER',
+          membership: 'FREE',
+          lastAudioTitle: 'Đấu Phá Thương Khung',
+        },
+      ]);
+      vi.spyOn(communityService, 'getVipLeaderboard').mockResolvedValue([
+        {
+          rank: 1,
+          userId: 77,
+          username: 'VipQueen',
+          coverUrl: 'https://example.com/vip-cover.jpg',
+          role: 'VIP',
+          membership: 'VIP',
+          vipBadge: 'VIP Kim Cương',
+          totalHours: 120,
+          joinedAt: new Date().toISOString(),
+        },
+      ]);
+      vi.spyOn(communityService, 'getOnlineSummary').mockResolvedValue({
+        onlineCount: 5,
+        vipCount: 1,
+        totalMessages: 1,
+      });
+
+      render(
+        <MemoryRouter initialEntries={['/community']}>
+          <CommunityPage />
+        </MemoryRouter>
+      );
+
+      // Tab 1: Chat user frame links to /profile/55 with cover image
+      const chatUserCard = await screen.findByTestId('community-chat-user-card-55');
+      expect(chatUserCard).toHaveAttribute('href', '/profile/55');
+      expect(chatUserCard).toHaveTextContent('ChatHero');
+      expect(chatUserCard.style.backgroundImage).toContain('chat-cover.jpg');
+
+      // Tab 2: Top 10 user frame links to /profile/66 with cover image
+      fireEvent.click(screen.getByRole('tab', { name: /Top 10 Giờ Nghe/i }));
+      const topUserCard = await screen.findByTestId('community-top-user-card-66');
+      expect(topUserCard).toHaveAttribute('href', '/profile/66');
+      expect(topUserCard).toHaveTextContent('TopListenerOne');
+      expect(topUserCard.style.backgroundImage).toContain('top-cover.jpg');
+
+      // Tab 3: VIP user frame links to /profile/77 with cover image
+      fireEvent.click(screen.getByRole('tab', { name: /Bảng Vàng VIP/i }));
+      const vipUserCard = await screen.findByTestId('community-vip-user-card-77');
+      expect(vipUserCard).toHaveAttribute('href', '/profile/77');
+      expect(vipUserCard).toHaveTextContent('VipQueen');
+      expect(vipUserCard.style.backgroundImage).toContain('vip-cover.jpg');
+    });
   });
 
   describe('AdminCommunityPage', () => {
