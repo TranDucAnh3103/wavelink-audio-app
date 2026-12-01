@@ -1,12 +1,14 @@
 package com.wavelink.mobile
 
 import android.app.Activity
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.webkit.WebView
+import androidx.core.view.WindowCompat
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -15,6 +17,26 @@ import com.facebook.react.defaults.DefaultReactActivityDelegate
 class MainActivity : ReactActivity() {
 
     companion object {
+        private val LIGHT_BG = Color.parseColor("#F6F5F0")
+        private val DARK_BG = Color.parseColor("#141418")
+
+        fun applySystemTheme(activity: Activity?, isDark: Boolean) {
+            val window = activity?.window ?: return
+            val decor = window.decorView
+            val bgColor = if (isDark) DARK_BG else LIGHT_BG
+            try {
+                window.statusBarColor = bgColor
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    window.navigationBarColor = bgColor
+                }
+                val controller = WindowCompat.getInsetsController(window, decor)
+                controller.isAppearanceLightStatusBars = !isDark
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    controller.isAppearanceLightNavigationBars = !isDark
+                }
+            } catch (_: Exception) {}
+        }
+
         fun applyWebViewZoomLock(activity: Activity?) {
             val root = activity?.window?.decorView ?: return
             lockWebViewsInHierarchy(root)
@@ -39,8 +61,6 @@ class MainActivity : ReactActivity() {
         }
     }
 
-    private var globalLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
-
     override fun getMainComponentName(): String = "WaveLinkMobile"
 
     override fun createReactActivityDelegate(): ReactActivityDelegate =
@@ -48,12 +68,6 @@ class MainActivity : ReactActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(null)
-        val decor = window?.decorView ?: return
-        val listener = ViewTreeObserver.OnGlobalLayoutListener {
-            applyWebViewZoomLock(this)
-        }
-        globalLayoutListener = listener
-        decor.viewTreeObserver.addOnGlobalLayoutListener(listener)
     }
 
     override fun onResume() {
@@ -67,16 +81,5 @@ class MainActivity : ReactActivity() {
             return true
         }
         return super.dispatchTouchEvent(ev)
-    }
-
-    override fun onDestroy() {
-        val listener = globalLayoutListener
-        if (listener != null) {
-            try {
-                window?.decorView?.viewTreeObserver?.removeOnGlobalLayoutListener(listener)
-            } catch (_: Exception) {}
-            globalLayoutListener = null
-        }
-        super.onDestroy()
     }
 }

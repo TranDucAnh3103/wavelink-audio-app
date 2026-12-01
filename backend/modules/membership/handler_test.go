@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +30,10 @@ func setupMembershipTest(t *testing.T) (*gin.Engine, *gorm.DB, *membership.Handl
 	if err != nil {
 		t.Fatalf("failed to open sqlite in-memory db: %v", err)
 	}
-	if err := db.AutoMigrate(&domain.User{}, &domain.MembershipOrder{}, &domain.SystemSetting{}, &domain.Notification{}); err != nil {
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	if err := db.AutoMigrate(&domain.User{}, &domain.MembershipOrder{}, &domain.SystemSetting{}, &domain.Notification{}, &domain.SupportTicket{}, &domain.AdminAuditLog{}); err != nil {
 		t.Fatalf("failed to migrate tables: %v", err)
 	}
 
@@ -357,4 +362,189 @@ func TestPaidOrder_PersistsInHistoryAndExpiredPayOSPaidRaceUpgradesVIP(t *testin
 		t.Fatalf("mock payOS info failed: %v %+v", err, info)
 	}
 	_ = h
+}
+
+func TestConcurrentCreateOrder_OnlyOnePendingOrderAnd15MinValidQR(t *testing.T) {
+	app, db, _, user, userTok, _ := setupMembershipTest(t)
+
+	const workers = 5
+	codes := make([]string, workers)
+	statuses := make([]int, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/membership/orders", bytes.NewReader([]byte(`{"packageId":"VIP_1M"}`)))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+userTok)
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, req)
+			statuses[idx] = w.Code
+			var env response.Envelope
+			if err := json.Unmarshal(w.Body.Bytes(), &env); err == nil && env.Data != nil {
+				if m, ok := env.Data.(map[string]interface{}); ok {
+					if oc, ok := m["orderCode"].(string); ok {
+						codes[idx] = oc
+					}
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	for i := 0; i < workers; i++ {
+		if statuses[i] != http.StatusCreated {
+			t.Fatalf("worker %d expected 201, got %d", i, statuses[i])
+		}
+		if codes[i] == "" || codes[i] != codes[0] {
+			t.Fatalf("expected all concurrent requests to share 1 orderCode (%q), worker %d got %q", codes[0], i, codes[i])
+		}
+	}
+
+	var count int64
+	db.Model(&domain.MembershipOrder{}).Where("user_id = ? AND status = ?", user.ID, "PENDING").Count(&count)
+	if count != 1 {
+		t.Fatalf("expected exactly 1 pending order in DB, got %d", count)
+	}
+
+	// Viewing QR within 15-minute validity (even when < 2m left) succeeds and stays PENDING
+	db.Model(&domain.MembershipOrder{}).Where("order_code = ?", codes[0]).Update("expires_at", time.Now().UTC().Add(90*time.Second))
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/membership/orders/"+codes[0], nil)
+	getReq.Header.Set("Authorization", "Bearer "+userTok)
+	getW := httptest.NewRecorder()
+	app.ServeHTTP(getW, getReq)
+	if getW.Code != http.StatusOK {
+		t.Fatalf("expected 200 viewing valid QR, got %d: %s", getW.Code, getW.Body.String())
+	}
+	var getEnv response.Envelope
+	_ = json.Unmarshal(getW.Body.Bytes(), &getEnv)
+	getData := getEnv.Data.(map[string]interface{})
+	if getData["status"] != "PENDING" || getData["deleted"] == true {
+		t.Fatalf("expected valid unexpired QR to stay PENDING, got %+v", getData)
+	}
+
+	// Re-clicking same package with 90s left reuses the same order instead of deleting it
+	reuseReq := httptest.NewRequest(http.MethodPost, "/api/v1/membership/orders", bytes.NewReader([]byte(`{"packageId":"VIP_1M"}`)))
+	reuseReq.Header.Set("Content-Type", "application/json")
+	reuseReq.Header.Set("Authorization", "Bearer "+userTok)
+	reuseW := httptest.NewRecorder()
+	app.ServeHTTP(reuseW, reuseReq)
+	if reuseW.Code != http.StatusCreated {
+		t.Fatalf("expected 201 reusing valid order, got %d", reuseW.Code)
+	}
+	var reuseEnv response.Envelope
+	_ = json.Unmarshal(reuseW.Body.Bytes(), &reuseEnv)
+	if reuseEnv.Data.(map[string]interface{})["orderCode"] != codes[0] {
+		t.Fatalf("expected same orderCode %s when still valid, got %+v", codes[0], reuseEnv.Data)
+	}
+}
+
+func TestAdminPackagesValidation_AndPayOSBankLockAndBankBIN(t *testing.T) {
+	app, db, _, _, userTok, adminTok := setupMembershipTest(t)
+
+	// 1. Admin should NOT have VIP_1M falsely locked on GET /membership/packages
+	pkgReq := httptest.NewRequest(http.MethodGet, "/api/v1/membership/packages", nil)
+	pkgReq.Header.Set("Authorization", "Bearer "+adminTok)
+	pkgW := httptest.NewRecorder()
+	app.ServeHTTP(pkgW, pkgReq)
+	if pkgW.Code != http.StatusOK {
+		t.Fatalf("expected 200 for admin packages, got %d", pkgW.Code)
+	}
+	var pkgEnv response.Envelope
+	_ = json.Unmarshal(pkgW.Body.Bytes(), &pkgEnv)
+	for _, item := range pkgEnv.Data.([]interface{}) {
+		m := item.(map[string]interface{})
+		if m["isLocked"] == true {
+			t.Fatalf("admin should not have package %v locked", m["id"])
+		}
+	}
+
+	// 2. Non-admin cannot update packages
+	unauthReq := httptest.NewRequest(http.MethodPut, "/api/v1/membership/admin/packages", bytes.NewReader([]byte(`{"packages":[]}`)))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthReq.Header.Set("Authorization", "Bearer "+userTok)
+	unauthW := httptest.NewRecorder()
+	app.ServeHTTP(unauthW, unauthReq)
+	if unauthW.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin package update, got %d", unauthW.Code)
+	}
+
+	// 3. Invalid originalCost < price rejected
+	badPkgBody := `{"packages":[{"id":"VIP_1M","name":"Gói 1 Tháng","priceVND":50000,"amount":50000,"durationDays":30,"originalCost":30000,"description":"Test","perks":["A"]}]}`
+	badReq := httptest.NewRequest(http.MethodPut, "/api/v1/membership/admin/packages", bytes.NewReader([]byte(badPkgBody)))
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set("Authorization", "Bearer "+adminTok)
+	badW := httptest.NewRecorder()
+	app.ServeHTTP(badW, badReq)
+	if badW.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when originalCost < priceVND, got %d: %s", badW.Code, badW.Body.String())
+	}
+
+	// 4. Valid custom package update by ADMIN succeeds & persists
+	goodPkgBody := `{"packages":[{"id":"VIP_1M","name":"Gói 1 Tháng Pro","priceVND":59000,"amount":59000,"durationDays":30,"originalCost":79000,"description":"Pro","perks":["Full VIP"]},{"id":"VIP_6M","name":"Gói 6 Tháng","priceVND":249000,"amount":249000,"durationDays":180,"originalCost":354000,"description":"6T","perks":["Full VIP"]}]}`
+	goodReq := httptest.NewRequest(http.MethodPut, "/api/v1/membership/admin/packages", bytes.NewReader([]byte(goodPkgBody)))
+	goodReq.Header.Set("Content-Type", "application/json")
+	goodReq.Header.Set("Authorization", "Bearer "+adminTok)
+	goodW := httptest.NewRecorder()
+	app.ServeHTTP(goodW, goodReq)
+	if goodW.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid admin package update, got %d: %s", goodW.Code, goodW.Body.String())
+	}
+
+	// 5. Dev payment-info rejects invalid account number, accepts valid Vietcombank and resolves BIN 970436
+	badAccReq := httptest.NewRequest(http.MethodPut, "/api/v1/membership/admin/payment-info", bytes.NewReader([]byte(`{"bankName":"Vietcombank","accountNumber":"123-45","accountName":"TEST"}`)))
+	badAccReq.Header.Set("Content-Type", "application/json")
+	badAccReq.Header.Set("Authorization", "Bearer "+adminTok)
+	badAccW := httptest.NewRecorder()
+	app.ServeHTTP(badAccW, badAccReq)
+	if badAccW.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid accountNumber, got %d: %s", badAccW.Code, badAccW.Body.String())
+	}
+
+	okAccReq := httptest.NewRequest(http.MethodPut, "/api/v1/membership/admin/payment-info", bytes.NewReader([]byte(`{"bankName":"Vietcombank","accountNumber":"1023456789","accountName":"NGUYEN VAN A","notePrefix":"WL"}`)))
+	okAccReq.Header.Set("Content-Type", "application/json")
+	okAccReq.Header.Set("Authorization", "Bearer "+adminTok)
+	okAccW := httptest.NewRecorder()
+	app.ServeHTTP(okAccW, okAccReq)
+	if okAccW.Code != http.StatusOK {
+		t.Fatalf("expected 200 on valid payment info, got %d: %s", okAccW.Code, okAccW.Body.String())
+	}
+
+	ordReq := httptest.NewRequest(http.MethodPost, "/api/v1/membership/orders", bytes.NewReader([]byte(`{"packageId":"VIP_6M"}`)))
+	ordReq.Header.Set("Content-Type", "application/json")
+	ordReq.Header.Set("Authorization", "Bearer "+userTok)
+	ordW := httptest.NewRecorder()
+	app.ServeHTTP(ordW, ordReq)
+	if ordW.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for custom VIP_6M order, got %d: %s", ordW.Code, ordW.Body.String())
+	}
+	var ordEnv response.Envelope
+	_ = json.Unmarshal(ordW.Body.Bytes(), &ordEnv)
+	ordData := ordEnv.Data.(map[string]interface{})
+	if ordData["bankBin"] != "970436" || !strings.Contains(ordData["qrCodeUrl"].(string), "/970436-1023456789-") {
+		t.Fatalf("expected Vietcombank BIN 970436 and clean account in QR, got %+v", ordData)
+	}
+
+	// 6. When PayOS IS configured, admin cannot edit bank/account
+	payosCfg := &config.Config{
+		AppEnv:           "development",
+		JWTSecret:        "membership-test-secret-1234567890",
+		PayOSClientID:    "cid",
+		PayOSAPIKey:      "key",
+		PayOSChecksumKey: "sum",
+	}
+	payosApp := gin.New()
+	payosApp.Use(middleware.SessionMiddleware(payosCfg.JWTSecret))
+	membership.NewHandler(db, payosCfg).RegisterRoutes(payosApp.Group("/api/v1"))
+
+	lockReq := httptest.NewRequest(http.MethodPut, "/api/v1/membership/admin/payment-info", bytes.NewReader([]byte(`{"bankName":"MB Bank","accountNumber":"0987654321","accountName":"TEST"}`)))
+	lockReq.Header.Set("Content-Type", "application/json")
+	lockReq.Header.Set("Authorization", "Bearer "+adminTok)
+	lockW := httptest.NewRecorder()
+	payosApp.ServeHTTP(lockW, lockReq)
+	if lockW.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting bank/account edit when PayOS is configured, got %d: %s", lockW.Code, lockW.Body.String())
+	}
 }

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { useStats } from '@/hooks/useStats';
 import { useAudios } from '@/hooks/useAudio';
+import { useHomeSummary } from '@/hooks/useHomeSummary';
 import { useRecentHistory } from '@/hooks/useHistory';
 import { useCategories } from '@/hooks/useCategories';
 import { buildPlayerPath } from '@/lib/slug';
@@ -35,6 +36,7 @@ import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore } from '@/stores/authStore';
 import { HomeSkeleton } from '@/components/common/Skeletons';
+import { ApkDownloadCard } from '@/components/common/ApkDownloadCard';
 import { toast } from '@/components/ui/Toast';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
 import { formatTime, getOptimizedThumbnailUrl, handleImageFallback } from '@/lib/utils';
@@ -50,6 +52,7 @@ const HERO_DRAG_ACTIVATE_PX = 10;
 const GREETING_DISMISSED_SESSION_KEY = 'wavelink_hide_greeting_banner';
 const SERIES_BATCH_SIZE = 10;
 const HOME_AUDIO_BATCH_STEP = 35;
+const HOME_AUDIO_MAX_ITEMS = 70;
 const HOME_RECENT_HISTORY_DEFAULT = 6;
 
 export interface HomePageProps {
@@ -368,15 +371,9 @@ export const HomePage: React.FC<HomePageProps> = ({
         isDefaultHomeQuery && audioBatchLimit === HOME_AUDIO_BATCH_STEP ? initialAudios : undefined,
     }
   );
-  const { data: catalogAudios = [] } = useAudios(
-    {
-      all: true,
-      fields: 'catalog',
-    },
-    {
-      initialData: initialCatalogAudios,
-    }
-  );
+  const { data: homeSummary } = useHomeSummary({
+    initialCatalogAudios,
+  });
   const { data: history = [] } = useRecentHistory();
   const { data: categories = [] } = useCategories(false, { initialData: initialCategories });
   const { data: tags = [] } = useTags();
@@ -442,7 +439,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   // Top 3 phổ biến nhất: sắp xếp hoàn toàn theo lượt xem (viewCount giảm dần) trên toàn catalog
   const top3Audios = useMemo(() => {
-    const src = catalogAudios.length > 0 ? catalogAudios : audios;
+    const src = homeSummary?.topPopular?.length ? homeSummary.topPopular : audios;
     if (!src || src.length === 0) return [];
     return [...src]
       .sort(
@@ -451,7 +448,7 @@ export const HomePage: React.FC<HomePageProps> = ({
           (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0)
       )
       .slice(0, 3);
-  }, [catalogAudios, audios]);
+  }, [homeSummary?.topPopular, audios]);
 
   useEffect(() => {
     if (heroIndex >= top3Audios.length && top3Audios.length > 0) {
@@ -604,16 +601,18 @@ export const HomePage: React.FC<HomePageProps> = ({
   const totalAvailableAudios =
     audiosMeta?.total ??
     (selectedCategory === null
-      ? Math.max(stats?.totalAudios ?? 0, catalogAudios.length)
+      ? Math.max(stats?.totalAudios ?? 0, audios.length)
       : audios.length);
+  const reachedHomeAudioCap = audioBatchLimit >= HOME_AUDIO_MAX_ITEMS;
   const hasMoreAudios =
+    !reachedHomeAudioCap &&
     !audiosLoading &&
     audios.length >= audioBatchLimit &&
     (totalAvailableAudios > audios.length || totalAvailableAudios === 0);
 
   const loadMoreAudios = () => {
     if (audiosFetching || !hasMoreAudios) return;
-    setAudioBatchLimit((prev) => prev + HOME_AUDIO_BATCH_STEP);
+    setAudioBatchLimit((prev) => Math.min(HOME_AUDIO_MAX_ITEMS, prev + HOME_AUDIO_BATCH_STEP));
   };
 
   const handleAudiosHorizontalScroll = (e: React.UIEvent<HTMLDivElement>) => {
@@ -625,8 +624,10 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   };
 
-  // Tự động gộp tất cả các bộ truyện nhiều phần có tên (>10 ký tự có nghĩa) & tác giả trùng nhau trên toàn bộ catalog
-  const seriesSourceAudios = catalogAudios.length > 0 ? catalogAudios : audios;
+  // Tự động gộp tất cả các bộ truyện nhiều phần có tên (>10 ký tự có nghĩa) & tác giả trùng nhau
+  const seriesSourceAudios = homeSummary?.seriesCandidates?.length
+    ? homeSummary.seriesCandidates
+    : audios;
   const groupedSeries = useMemo(() => groupAudiosIntoSeries(seriesSourceAudios), [seriesSourceAudios]);
 
   useEffect(() => {
@@ -652,13 +653,15 @@ export const HomePage: React.FC<HomePageProps> = ({
 
   // Cày Xuyên Đêm: chọn các bộ có tổng thời lượng dài nhất, hiển thị hàng ngang lướt qua
   const marathonPicks = useMemo(() => {
-    if (!seriesSourceAudios || seriesSourceAudios.length === 0) return [];
-    const leadHeroId = seriesSourceAudios.length > 3 ? top3Audios[0]?.id : undefined;
-    return [...seriesSourceAudios]
+    const src = homeSummary?.marathonPicks?.length ? homeSummary.marathonPicks : audios;
+    if (!src || src.length === 0) return [];
+    const leadHeroId =
+      src.length > 3 || (stats?.totalAudios ?? 0) > 3 ? top3Audios[0]?.id : undefined;
+    return [...src]
       .filter((a) => (a.totalDurationSeconds || 0) > 0 && a.id !== leadHeroId)
       .sort((a, b) => (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0))
       .slice(0, 12);
-  }, [seriesSourceAudios, top3Audios]);
+  }, [homeSummary?.marathonPicks, audios, stats?.totalAudios, top3Audios]);
 
   // Tổng hợp Tag phổ biến từ hook tags + tags thực tế gắn trong danh sách truyện
   const discoveryTags = useMemo(() => {
@@ -678,7 +681,10 @@ export const HomePage: React.FC<HomePageProps> = ({
     return list.slice(0, 20);
   }, [tags, audios]);
 
-  const topAuthors = useMemo(() => groupTopAuthors(seriesSourceAudios, 15), [seriesSourceAudios]);
+  const topAuthors = useMemo(
+    () => (homeSummary?.topAuthors?.length ? homeSummary.topAuthors : groupTopAuthors(audios, 15)),
+    [homeSummary?.topAuthors, audios]
+  );
 
   const isWaitingForInitialData = audios.length === 0 && (audiosLoading || statsLoading);
 
@@ -1090,7 +1096,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             ))}
           </div>
         )}
-        {hasMoreAudios && (
+        {hasMoreAudios ? (
           <div className="hidden sm:flex justify-center pt-1">
             <button
               type="button"
@@ -1102,7 +1108,18 @@ export const HomePage: React.FC<HomePageProps> = ({
               <span>{audiosFetching ? 'Đang tải...' : 'Xem thêm'}</span>
             </button>
           </div>
-        )}
+        ) : reachedHomeAudioCap && totalAvailableAudios > audios.length ? (
+          <div className="flex justify-center pt-1">
+            <Link
+              to="/library"
+              data-testid="home-library-cap-link"
+              className="btn-comic btn-comic-yellow text-xs py-2 px-5 cursor-pointer"
+            >
+              <span>Xem thêm trong Thư viện</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+        ) : null}
       </section>
 
       {/* 5. BỘ TRUYỆN NHIỀU PHẦN (Lấy tất cả bộ truyện cùng tên/tác giả, lướt ngang load 10 thẻ cùng lúc) */}
@@ -1445,6 +1462,9 @@ export const HomePage: React.FC<HomePageProps> = ({
           </div>
         )}
       </section>
+
+      {/* 10. Tải App Android (APK) */}
+      <ApkDownloadCard className="content-visibility-auto" />
     </div>
   );
 };

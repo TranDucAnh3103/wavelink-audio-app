@@ -10,6 +10,65 @@ import {
 import { useAuthStore } from '@/stores/authStore';
 
 const LOCAL_ORDERS_PREFIX = 'wavelink_vip_orders_';
+export const ORDER_TTL_SECONDS = 15 * 60;
+const ORDER_TTL_MS = ORDER_TTL_SECONDS * 1000;
+const ORDER_MIN_REUSE_MS = 15 * 1000;
+
+const BANK_BIN_ENTRIES: Array<{ keywords: string[]; bin: string }> = [
+  { keywords: ['vietcombank', 'vcb', 'ngoại thương', 'ngoai thuong'], bin: '970436' },
+  { keywords: ['techcombank', 'tcb', 'kỹ thương', 'ky thuong'], bin: '970407' },
+  { keywords: ['vietinbank', 'ctg', 'công thương', 'cong thuong'], bin: '970415' },
+  { keywords: ['bidv'], bin: '970418' },
+  { keywords: ['acb', 'á châu', 'a chau'], bin: '970416' },
+  { keywords: ['vpbank', 'vpb'], bin: '970432' },
+  { keywords: ['tpbank', 'tpb', 'tiên phong', 'tien phong'], bin: '970423' },
+  { keywords: ['sacombank', 'stb'], bin: '970403' },
+  { keywords: ['agribank'], bin: '970405' },
+  { keywords: ['ocb', 'phương đông', 'phuong dong'], bin: '970448' },
+  { keywords: ['hdbank', 'hdb'], bin: '970437' },
+  { keywords: ['vib'], bin: '970441' },
+  { keywords: ['msb', 'hàng hải', 'hang hai'], bin: '970426' },
+  { keywords: ['shb'], bin: '970443' },
+  { keywords: ['bvbank', 'timo'], bin: '970454' },
+  { keywords: ['eximbank', 'eib'], bin: '970431' },
+  { keywords: ['nam a', 'nam á'], bin: '970428' },
+  { keywords: ['lpbank', 'lienviet', 'liên việt'], bin: '970449' },
+  { keywords: ['seabank', 'seab'], bin: '970440' },
+  { keywords: ['mb bank', 'mbbank', 'mbb', 'quân đội', 'quan doi', 'mb'], bin: '970422' },
+];
+
+export function resolveBankBin(bankName?: string, explicitBin?: string): string {
+  if (explicitBin && /^\d{6}$/.test(explicitBin.trim())) {
+    return explicitBin.trim();
+  }
+  const lower = (bankName || '').toLowerCase().trim();
+  if (!lower) return '970422';
+  const tokens = lower.split(/[\s(),./-]+/).filter(Boolean);
+  for (const entry of BANK_BIN_ENTRIES) {
+    for (const kw of entry.keywords) {
+      if (kw.length <= 3) {
+        if (tokens.includes(kw)) return entry.bin;
+      } else if (lower.includes(kw)) {
+        return entry.bin;
+      }
+    }
+  }
+  return '970422';
+}
+
+export function getOrderRemainingSeconds(order?: MembershipOrder | null, nowMs = Date.now()): number {
+  if (!order || order.status !== 'PENDING') return 0;
+  if (typeof order.clientExpiresAtMs === 'number' && !Number.isNaN(order.clientExpiresAtMs)) {
+    return Math.max(0, Math.floor((order.clientExpiresAtMs - nowMs) / 1000));
+  }
+  if (order.expiresAt) {
+    const expMs = new Date(order.expiresAt).getTime();
+    if (!Number.isNaN(expMs)) {
+      return Math.max(0, Math.floor((expMs - nowMs) / 1000));
+    }
+  }
+  return Math.max(0, order.remainingSeconds ?? 0);
+}
 
 function getLocalOrdersKey(userId?: number | string): string {
   return `${LOCAL_ORDERS_PREFIX}${userId ?? 'guest'}`;
@@ -22,9 +81,21 @@ function isOrderExpired(order: MembershipOrder): boolean {
 }
 
 function normalizeOrder(order: MembershipOrder): MembershipOrder {
+  const now = Date.now();
+  let clientExpiresAtMs: number | undefined = order.clientExpiresAtMs;
+  if (order.status === 'PENDING') {
+    if (typeof order.remainingSeconds === 'number' && order.remainingSeconds > 0) {
+      clientExpiresAtMs = now + order.remainingSeconds * 1000;
+    } else if (order.expiresAt) {
+      const parsed = new Date(order.expiresAt).getTime();
+      if (!Number.isNaN(parsed)) {
+        clientExpiresAtMs = parsed;
+      }
+    }
+  }
   const remainingSeconds =
-    order.status === 'PENDING' && order.expiresAt
-      ? Math.max(0, Math.floor((new Date(order.expiresAt).getTime() - Date.now()) / 1000))
+    order.status === 'PENDING' && clientExpiresAtMs !== undefined
+      ? Math.max(0, Math.floor((clientExpiresAtMs - now) / 1000))
       : 0;
   return {
     ...order,
@@ -34,7 +105,8 @@ function normalizeOrder(order: MembershipOrder): MembershipOrder {
     accountNumber: order.accountNumber || '',
     accountName: order.accountName || '',
     transferContent: order.transferContent || order.orderCode,
-    remainingSeconds: order.remainingSeconds ?? remainingSeconds,
+    remainingSeconds,
+    clientExpiresAtMs,
   };
 }
 
@@ -224,14 +296,14 @@ export const membershipService = {
 
   async updatePaymentInfo(info: PaymentInfo, isLive = true): Promise<PaymentInfo> {
     if (isLive) {
-      const res = await axiosClient.put<{ success: boolean; data: PaymentInfo }>('/membership/admin/payment-info', info);
+      const res = await axiosClient.put<{ success: boolean; data: PaymentInfo; error?: { message?: string } }>('/membership/admin/payment-info', info);
       if (res.data.success && res.data.data) {
         if (typeof localStorage !== 'undefined') {
           localStorage.removeItem('vip_payment_info');
         }
         return res.data.data;
       }
-      throw new Error('Không thể cập nhật thông tin ngân hàng');
+      throw new Error(res.data.error?.message || 'Không thể cập nhật thông tin ngân hàng');
     }
 
     if (typeof localStorage !== 'undefined') {
@@ -244,7 +316,7 @@ export const membershipService = {
 
   async updatePackages(packages: MembershipPackage[], isLive = true): Promise<MembershipPackage[]> {
     if (isLive) {
-      const res = await axiosClient.put<{ success: boolean; data: MembershipPackage[] }>('/membership/admin/packages', {
+      const res = await axiosClient.put<{ success: boolean; data: MembershipPackage[]; error?: { message?: string } }>('/membership/admin/packages', {
         packages,
       });
       if (res.data.success && Array.isArray(res.data.data)) {
@@ -253,7 +325,7 @@ export const membershipService = {
         }
         return res.data.data;
       }
-      throw new Error('Không thể cập nhật gói VIP');
+      throw new Error(res.data.error?.message || 'Không thể cập nhật gói VIP');
     }
 
     if (typeof localStorage !== 'undefined') {
@@ -266,14 +338,14 @@ export const membershipService = {
 
   async resetPackages(isLive = true): Promise<MembershipPackage[]> {
     if (isLive) {
-      const res = await axiosClient.post<{ success: boolean; data: MembershipPackage[] }>('/membership/admin/packages/reset');
+      const res = await axiosClient.post<{ success: boolean; data: MembershipPackage[]; error?: { message?: string } }>('/membership/admin/packages/reset');
       if (res.data.success && Array.isArray(res.data.data)) {
         if (typeof localStorage !== 'undefined') {
           localStorage.removeItem('vip_packages');
         }
         return res.data.data;
       }
-      throw new Error('Không thể khôi phục gói VIP mặc định');
+      throw new Error(res.data.error?.message || 'Không thể khôi phục gói VIP mặc định');
     }
 
     if (typeof localStorage !== 'undefined') {
@@ -311,11 +383,12 @@ export const membershipService = {
       }
     }
 
-    // Annotate tier locking for current user
+    // Annotate tier locking for non-admin VIP users
     const user = useAuthStore.getState().user;
     const isVip = Boolean(
       user &&
-      (user.role === 'VIP' || user.role === 'ADMIN' || user.membership === 'VIP') &&
+      user.role !== 'ADMIN' &&
+      (user.role === 'VIP' || user.membership === 'VIP') &&
       (!user.vipExpiresAt || new Date(user.vipExpiresAt).getTime() > Date.now())
     );
 
@@ -486,14 +559,16 @@ export const membershipService = {
     // Offline / Mock VietQR order generation
     const user = useAuthStore.getState().user;
     const pkgs = await this.getPackages(false);
-    const pkg =
-      pkgs.find(
-        (p) =>
-          p.id === packageId ||
-          (p.id === 'VIP_1M' && packageId === '1_MONTH') ||
-          (p.id === 'VIP_3M' && packageId === '3_MONTHS') ||
-          (p.id === 'VIP_1Y' && packageId === '12_MONTHS')
-      ) || pkgs[1];
+    const pkg = pkgs.find(
+      (p) =>
+        p.id === packageId ||
+        (p.id === 'VIP_1M' && packageId === '1_MONTH') ||
+        (p.id === 'VIP_3M' && packageId === '3_MONTHS') ||
+        (p.id === 'VIP_1Y' && packageId === '12_MONTHS')
+    );
+    if (!pkg) {
+      throw new Error('Gói VIP không tồn tại');
+    }
 
     // Check tier locking for user
     if (pkg.isLocked) {
@@ -501,26 +576,33 @@ export const membershipService = {
     }
 
     const amount = pkg.priceVND || pkg.amount || 0;
+    if (amount < 2000) {
+      throw new Error('Số tiền thanh toán tối thiểu là 2.000đ');
+    }
     const { orders } = readAndCleanLocalOrders(user?.id);
+    const payInfo = await this.getPaymentInfo(false);
+    const resolvedBin = resolveBankBin(payInfo.bankName, payInfo.bankBin);
+    const cleanAccountNumber = (payInfo.accountNumber || '').replace(/[^A-Za-z0-9]/g, '');
+
     const existingSame = orders.find(
       (o) =>
         o.status === 'PENDING' &&
         o.packageId === pkg.id &&
         o.amount === amount &&
+        o.accountNumber === cleanAccountNumber &&
         o.expiresAt &&
-        new Date(o.expiresAt).getTime() - Date.now() > 2 * 60 * 1000
+        new Date(o.expiresAt).getTime() - Date.now() > ORDER_MIN_REUSE_MS
     );
     if (existingSame) {
       return { ...normalizeOrder(existingSame), reused: true };
     }
 
-    const payInfo = await this.getPaymentInfo(false);
     const randNum = Math.floor(100000 + Math.random() * 900000);
     const prefix = payInfo.notePrefix || 'VIP';
     const orderCode = `${prefix}-${user?.id || 1}-${randNum}`;
     const qrDescription = encodeURIComponent(`Thanh toan don ${orderCode}`);
     const encodedAccName = encodeURIComponent(payInfo.accountName);
-    const qrCodeUrl = `https://img.vietqr.io/image/970422-${payInfo.accountNumber}-compact2.png?amount=${amount}&addInfo=${qrDescription}&accountName=${encodedAccName}`;
+    const qrCodeUrl = `https://img.vietqr.io/image/${resolvedBin}-${encodeURIComponent(cleanAccountNumber)}-compact2.png?amount=${amount}&addInfo=${qrDescription}&accountName=${encodedAccName}`;
 
     const mockOrder: MembershipOrder = normalizeOrder({
       orderCode,
@@ -531,13 +613,14 @@ export const membershipService = {
       priceVND: amount,
       durationDays: pkg.durationDays,
       provider: 'VIETQR_DEV',
+      bankBin: resolvedBin,
       bankName: payInfo.bankName,
-      accountNumber: payInfo.accountNumber,
+      accountNumber: cleanAccountNumber,
       accountName: payInfo.accountName,
       transferContent: orderCode,
       qrCodeUrl,
       status: 'PENDING',
-      expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+      expiresAt: new Date(Date.now() + ORDER_TTL_MS).toISOString(),
       createdAt: new Date().toISOString(),
     });
 
@@ -564,7 +647,9 @@ export const membershipService = {
         }
         return null;
       } catch (err: unknown) {
-        const status = (err as { response?: { status?: number } })?.response?.status;
+        const status =
+          (err as { status?: number; response?: { status?: number } })?.status ??
+          (err as { response?: { status?: number } })?.response?.status;
         if (status === 404) {
           return null;
         }

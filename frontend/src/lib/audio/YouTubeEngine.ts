@@ -30,6 +30,8 @@ export class YouTubeEngine implements AudioEngine {
     this.player = player;
     if (player) {
       rateCoordinator.attachPlayer(player, instanceId);
+    } else {
+      rateCoordinator.detachPlayer(instanceId);
     }
   }
 
@@ -129,6 +131,7 @@ export class YouTubeEngine implements AudioEngine {
       // Never call stopVideo() because it triggers YT.PlayerState.ENDED (0).
       this.player.pauseVideo?.();
       this.player.seekTo?.(0, true);
+      this.player.setPlaybackQuality?.('small');
     } catch {}
   }
 

@@ -1,6 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
+import { notifyMobileThemeState } from '@/lib/mobileBridge';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -36,6 +37,7 @@ export function applyThemeToDocument(mode: ThemeMode): ResolvedTheme {
     if (metaThemeColor) {
       metaThemeColor.setAttribute('content', resolved === 'dark' ? '#141418' : '#F6F5F0');
     }
+    notifyMobileThemeState(resolved);
   }
   return resolved;
 }

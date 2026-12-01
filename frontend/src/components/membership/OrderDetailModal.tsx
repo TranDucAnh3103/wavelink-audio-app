@@ -44,7 +44,26 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
   if (!order) return null;
 
   const isPaid = order.status === 'PAID';
-  const isPending = order.status === 'PENDING';
+  const isExpiredTime = Boolean(order.expiresAt && new Date(order.expiresAt).getTime() <= Date.now());
+  const isPending = order.status === 'PENDING' && !isExpiredTime;
+  const statusLabel = isPaid
+    ? 'ĐÃ THANH TOÁN'
+    : isPending
+      ? 'CHỜ THANH TOÁN'
+      : order.status === 'REFUNDED'
+        ? 'ĐÃ HOÀN TIỀN'
+        : order.status === 'CANCELLED'
+          ? 'ĐÃ HỦY'
+          : order.status === 'FAILED'
+            ? 'THẤT BẠI'
+            : 'ĐÃ HẾT HẠN';
+  const statusBadge = isPaid
+    ? 'badge-comic-teal'
+    : isPending
+      ? 'badge-comic-yellow'
+      : order.status === 'REFUNDED'
+        ? 'badge-comic-orange'
+        : 'badge-comic-red';
   const amount = order.priceVND || order.amount || 0;
   const providerLabel =
     order.provider === 'VIETQR_DEV' ? 'VietQR (Mô phỏng phát triển)' : 'PayOS • Chuyển khoản QR';
@@ -87,16 +106,14 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
           </div>
 
           <span
-            className={`badge-comic ${
-              isPaid ? 'badge-comic-teal' : 'badge-comic-yellow'
-            } text-[10px] font-black py-1 px-2.5 inline-flex items-center gap-1`}
+            className={`badge-comic ${statusBadge} text-[10px] font-black py-1 px-2.5 inline-flex items-center gap-1`}
           >
             {isPaid ? (
               <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={2.5} />
             ) : (
               <Clock className="w-3.5 h-3.5" strokeWidth={2.5} />
             )}
-            <span>{isPaid ? 'ĐÃ THANH TOÁN' : 'CHỜ THANH TOÁN'}</span>
+            <span>{statusLabel}</span>
           </span>
         </div>
 

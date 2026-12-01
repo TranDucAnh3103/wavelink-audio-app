@@ -46,6 +46,7 @@ func TestCommunityEndpoints(t *testing.T) {
 	userVip := domain.User{
 		Username:     "vip_tester",
 		Email:        "vip@test.com",
+		CoverURL:     "https://example.com/vip-cover.jpg",
 		Role:         domain.RoleVIP,
 		Membership:   domain.MembershipVIP,
 		VipExpiresAt: &vipExp,
@@ -101,6 +102,10 @@ func TestCommunityEndpoints(t *testing.T) {
 		if !ok || len(items) == 0 {
 			t.Fatalf("Expected non-empty top listeners, got: %v", res.Data)
 		}
+		first, _ := items[0].(map[string]interface{})
+		if first["coverUrl"] != "https://example.com/vip-cover.jpg" {
+			t.Fatalf("Expected coverUrl on top listener, got: %v", first["coverUrl"])
+		}
 	})
 
 	// 2. Test Get VIP Leaderboard
@@ -118,6 +123,10 @@ func TestCommunityEndpoints(t *testing.T) {
 		items, ok := res.Data.([]interface{})
 		if !ok || len(items) == 0 {
 			t.Fatalf("Expected non-empty VIP members, got: %v", res.Data)
+		}
+		first, _ := items[0].(map[string]interface{})
+		if first["coverUrl"] != "https://example.com/vip-cover.jpg" {
+			t.Fatalf("Expected coverUrl on VIP member, got: %v", first["coverUrl"])
 		}
 	})
 

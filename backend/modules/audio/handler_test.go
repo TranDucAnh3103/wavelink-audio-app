@@ -359,3 +359,394 @@ func TestListAudios_ListeningStatusSortsByDurationAndRecency(t *testing.T) {
 		t.Fatalf("unexpected listening sort order: %v", gotOrder)
 	}
 }
+
+func TestGetHomeSummary_ReturnsCompactSlicesWithoutStandaloneBloat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	user := domain.User{
+		Username:     "summarytester",
+		Email:        "summary@test.local",
+		PasswordHash: "hash",
+		Role:         domain.RoleUser,
+		Membership:   domain.MembershipFree,
+	}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("failed to create user: %v", err)
+	}
+
+	// Create 20 standalone short audios by distinct authors (should NOT appear in seriesCandidates)
+	for i := 1; i <= 20; i++ {
+		a := domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("soloVid%04d", i),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=soloVid%04d", i),
+			Title:                fmt.Sprintf("Truyện Lẻ %02d", i),
+			Author:               fmt.Sprintf("Tác Giả Lẻ %02d", i),
+			TotalDurationSeconds: 600 + i*10,
+			Status:               domain.StatusActive,
+		}
+		if err := db.Create(&a).Error; err != nil {
+			t.Fatalf("failed to create standalone audio %d: %v", i, err)
+		}
+	}
+
+	// Create 2 multi-part audios by the same author (MUST appear in seriesCandidates & topAuthors)
+	for part := 1; part <= 2; part++ {
+		a := domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("serVid%05d", part),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=serVid%05d", part),
+			Title:                fmt.Sprintf("Thần Mộ Đế Vương - Tập %d", part),
+			Author:               "Kênh Series Chính",
+			TotalDurationSeconds: 36000 + part*100,
+			Status:               domain.StatusActive,
+		}
+		if err := db.Create(&a).Error; err != nil {
+			t.Fatalf("failed to create series audio %d: %v", part, err)
+		}
+	}
+
+	r := gin.New()
+	h := audio.NewHandler(db)
+	r.GET("/api/v1/audios/home-summary", h.GetHomeSummary)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audios/home-summary", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var env struct {
+		Success bool `json:"success"`
+		Data    struct {
+			TopPopular       []domain.Audio                 `json:"topPopular"`
+			MarathonPicks    []domain.Audio                 `json:"marathonPicks"`
+			SeriesCandidates []domain.Audio                 `json:"seriesCandidates"`
+			TopAuthors       []audio.AuthorHighlightSummary `json:"topAuthors"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if !env.Success {
+		t.Fatalf("expected success=true")
+	}
+	if len(env.Data.TopPopular) != 3 {
+		t.Fatalf("expected 3 topPopular, got %d", len(env.Data.TopPopular))
+	}
+	if len(env.Data.MarathonPicks) != 13 {
+		t.Fatalf("expected 13 marathonPicks, got %d", len(env.Data.MarathonPicks))
+	}
+	if len(env.Data.SeriesCandidates) != 2 {
+		t.Fatalf("expected only 2 seriesCandidates (excluding 20 singletons), got %d", len(env.Data.SeriesCandidates))
+	}
+	if len(env.Data.TopAuthors) != 15 || env.Data.TopAuthors[0].Name != "Kênh Series Chính" || env.Data.TopAuthors[0].AudioCount != 2 {
+		t.Fatalf("unexpected topAuthors: %+v", env.Data.TopAuthors)
+	}
+}
+
+func TestGetHomeSummary_ReturnsBoundedSectionsAndExcludesSingleAuthorFromSeries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	// Create 2 items for Author Series, plus 15 standalone single-author items (to verify marathon limit & series exclusion)
+	for i := 1; i <= 2; i++ {
+		_ = db.Create(&domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("seriesVid%02d", i),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=seriesVid%02d", i),
+			Title:                fmt.Sprintf("Trường Sinh Bất Tử Tập %d", i),
+			Author:               "Tác Giả Bộ",
+			TotalDurationSeconds: 1000 * i,
+			Status:               domain.StatusActive,
+		}).Error
+	}
+	for i := 1; i <= 15; i++ {
+		_ = db.Create(&domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("soloVid%02d", i),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=soloVid%02d", i),
+			Title:                fmt.Sprintf("Truyện Đơn Lẻ %d", i),
+			Author:               fmt.Sprintf("Tác Giả Lẻ %d", i),
+			TotalDurationSeconds: 5000 + i*100,
+			Status:               domain.StatusActive,
+		}).Error
+	}
+
+	r := gin.New()
+	h := audio.NewHandler(db)
+	r.GET("/api/v1/audios/home-summary", h.GetHomeSummary)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audios/home-summary", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var env struct {
+		Success bool                      `json:"success"`
+		Data    audio.HomeSummaryResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if !env.Success {
+		t.Fatalf("expected success=true")
+	}
+	if len(env.Data.TopPopular) != 3 {
+		t.Fatalf("expected 3 topPopular items, got %d", len(env.Data.TopPopular))
+	}
+	if len(env.Data.MarathonPicks) != 13 {
+		t.Fatalf("expected 13 marathonPicks items, got %d", len(env.Data.MarathonPicks))
+	}
+	if len(env.Data.SeriesCandidates) != 2 {
+		t.Fatalf("expected only 2 multi-part author seriesCandidates, got %d", len(env.Data.SeriesCandidates))
+	}
+	if len(env.Data.TopAuthors) != 15 {
+		t.Fatalf("expected topAuthors capped at 15, got %d", len(env.Data.TopAuthors))
+	}
+	if env.Data.TopAuthors[0].Name != "Tác Giả Bộ" || env.Data.TopAuthors[0].AudioCount != 2 {
+		t.Fatalf("expected Tác Giả Bộ first in topAuthors, got %+v", env.Data.TopAuthors[0])
+	}
+}
+
+func TestGetHomeSummary_ReturnsBoundedSummaryAndExcludesSoloAuthorsFromSeriesCandidates(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	user := domain.User{
+		Username:     "summarytester",
+		Email:        "summary@test.local",
+		PasswordHash: "hash",
+		Role:         domain.RoleUser,
+		Membership:   domain.MembershipFree,
+	}
+	_ = db.Create(&user).Error
+
+	// Two audios sharing author "Kênh Bộ Truyện" -> must appear in seriesCandidates
+	s1 := domain.Audio{
+		YoutubeVideoID:       "sumVid00001",
+		YoutubeURL:           "https://youtube.com/watch?v=sumVid00001",
+		Title:                "Đại Phụng Đả Canh Nhân Tập 1",
+		Author:               "Kênh Bộ Truyện",
+		TotalDurationSeconds: 7200,
+		Status:               domain.StatusActive,
+	}
+	s2 := domain.Audio{
+		YoutubeVideoID:       "sumVid00002",
+		YoutubeURL:           "https://youtube.com/watch?v=sumVid00002",
+		Title:                "Đại Phụng Đả Canh Nhân Tập 2",
+		Author:               "Kênh Bộ Truyện",
+		TotalDurationSeconds: 3600,
+		Status:               domain.StatusActive,
+	}
+	// Solo author -> must NOT bloat seriesCandidates, though can be in topPopular/marathonPicks
+	solo := domain.Audio{
+		YoutubeVideoID:       "sumVid00003",
+		YoutubeURL:           "https://youtube.com/watch?v=sumVid00003",
+		Title:                "Truyện Lẻ Một Tập",
+		Author:               "Tác Giả Đơn Lẻ",
+		TotalDurationSeconds: 1800,
+		Status:               domain.StatusActive,
+	}
+	for _, a := range []*domain.Audio{&s1, &s2, &solo} {
+		if err := db.Create(a).Error; err != nil {
+			t.Fatalf("failed to seed audio %s: %v", a.Title, err)
+		}
+	}
+
+	r := gin.New()
+	h := audio.NewHandler(db)
+	r.GET("/api/v1/audios/home-summary", h.GetHomeSummary)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audios/home-summary", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var env struct {
+		Success bool                      `json:"success"`
+		Data    audio.HomeSummaryResponse `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if len(env.Data.TopPopular) != 3 {
+		t.Fatalf("expected 3 topPopular items, got %d", len(env.Data.TopPopular))
+	}
+	if len(env.Data.SeriesCandidates) != 2 {
+		t.Fatalf("expected only 2 multi-part seriesCandidates (solo author excluded), got %d", len(env.Data.SeriesCandidates))
+	}
+	if len(env.Data.TopAuthors) != 2 || env.Data.TopAuthors[0].Name != "Kênh Bộ Truyện" || env.Data.TopAuthors[0].AudioCount != 2 {
+		t.Fatalf("unexpected topAuthors: %+v", env.Data.TopAuthors)
+	}
+}
+
+func TestGetHomeSummary_ReturnsBoundedSlicesWithoutFullCatalog(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	user := domain.User{
+		Username:     "summaryviewer",
+		Email:        "summary@test.local",
+		PasswordHash: "hash",
+		Role:         domain.RoleUser,
+		Membership:   domain.MembershipFree,
+	}
+	if err := db.Create(&user).Error; err != nil {
+		t.Fatalf("failed to create user: %v", err)
+	}
+
+	// Create 2 items sharing an author (eligible for seriesCandidates) and 15 standalone authors
+	series1 := domain.Audio{
+		YoutubeVideoID:       "sumSer00001",
+		YoutubeURL:           "https://www.youtube.com/watch?v=sumSer00001",
+		Title:                "Truyện Dài Kỳ Hấp Dẫn - Tập 1",
+		Author:               "Tác Giả Series",
+		TotalDurationSeconds: 7200,
+		Status:               domain.StatusActive,
+	}
+	series2 := domain.Audio{
+		YoutubeVideoID:       "sumSer00002",
+		YoutubeURL:           "https://www.youtube.com/watch?v=sumSer00002",
+		Title:                "Truyện Dài Kỳ Hấp Dẫn - Tập 2",
+		Author:               "tác giả series",
+		TotalDurationSeconds: 1800,
+		Status:               domain.StatusActive,
+	}
+	_ = db.Create(&series1).Error
+	_ = db.Create(&series2).Error
+
+	var allCreated []domain.Audio
+	allCreated = append(allCreated, series1, series2)
+	for i := 1; i <= 15; i++ {
+		solo := domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("sumSolo%04d", i),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=sumSolo%04d", i),
+			Title:                fmt.Sprintf("Truyện Lẻ Số %d", i),
+			Author:               fmt.Sprintf("Tác Giả Lẻ %d", i),
+			TotalDurationSeconds: i * 1000,
+			Status:               domain.StatusActive,
+		}
+		if err := db.Create(&solo).Error; err != nil {
+			t.Fatalf("failed to create solo %d: %v", i, err)
+		}
+		allCreated = append(allCreated, solo)
+	}
+
+	// Give the first solo audio a view so it ranks top in topPopular
+	ep := domain.Episode{
+		AudioID:         allCreated[2].ID,
+		EpisodeNumber:   1,
+		Title:           "Tập 1",
+		StartSeconds:    0,
+		EndSeconds:      1000,
+		DurationSeconds: 1000,
+	}
+	_ = db.Create(&ep).Error
+	_ = db.Create(&domain.ListeningProgress{
+		UserID:          user.ID,
+		AudioID:         allCreated[2].ID,
+		EpisodeID:       ep.ID,
+		PositionSeconds: 500,
+		DurationSeconds: 1000,
+		ProgressPercent: 50,
+		UpdatedAt:       time.Now().UTC(),
+	}).Error
+
+	r := gin.New()
+	h := audio.NewHandler(db)
+	r.GET("/api/v1/audios/home-summary", h.GetHomeSummary)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audios/home-summary", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			TopPopular       []domain.Audio                 `json:"topPopular"`
+			MarathonPicks    []domain.Audio                 `json:"marathonPicks"`
+			SeriesCandidates []domain.Audio                 `json:"seriesCandidates"`
+			TopAuthors       []audio.AuthorHighlightSummary `json:"topAuthors"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+
+	if len(resp.Data.TopPopular) != 3 {
+		t.Fatalf("expected 3 topPopular items, got %d", len(resp.Data.TopPopular))
+	}
+	if resp.Data.TopPopular[0].ID != allCreated[2].ID {
+		t.Fatalf("expected viewed audio id %d first in topPopular, got %d", allCreated[2].ID, resp.Data.TopPopular[0].ID)
+	}
+	if len(resp.Data.MarathonPicks) != 13 {
+		t.Fatalf("expected 13 marathonPicks items, got %d", len(resp.Data.MarathonPicks))
+	}
+	if len(resp.Data.SeriesCandidates) != 2 {
+		t.Fatalf("expected only 2 multi-audio author items in seriesCandidates, got %d", len(resp.Data.SeriesCandidates))
+	}
+	if len(resp.Data.TopAuthors) != 15 {
+		t.Fatalf("expected capped 15 topAuthors, got %d", len(resp.Data.TopAuthors))
+	}
+	if resp.Data.TopAuthors[0].AudioCount != 2 {
+		t.Fatalf("expected series author with 2 audios first in topAuthors, got count %d", resp.Data.TopAuthors[0].AudioCount)
+	}
+}

@@ -6,7 +6,6 @@ import { useAuthStore } from '@/stores/authStore';
 import { ErrorBoundary } from '@/components/common/ErrorBoundary';
 import { AppRoutes } from '@/router';
 import { externalNotificationService } from '@/services/externalNotificationService';
-import { primeAudioContextOnFirstGesture } from '@/lib/backgroundAudioKeeper';
 import { initMobileBridge } from '@/lib/mobileBridge';
 import { registerPwaServiceWorker } from '@/lib/pwa';
 
@@ -64,7 +63,6 @@ export const App: React.FC = () => {
   useEffect(() => {
     initAuth();
     registerPwaServiceWorker();
-    primeAudioContextOnFirstGesture();
     const cleanup = initMobileBridge();
 
     let idleHandle: number | null = null;

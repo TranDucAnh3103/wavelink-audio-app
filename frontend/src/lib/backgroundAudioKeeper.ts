@@ -80,8 +80,8 @@ function createSilentLoop(ctx: AudioContext): void {
   if (silentSource) return; // đã tồn tại
 
   try {
-    // Buffer 2 giây silent (stereo để đảm bảo tương thích tốt hơn)
-    const buffer = ctx.createBuffer(2, ctx.sampleRate * 2, ctx.sampleRate);
+    // Buffer 0.5 giây silent (mono) — tiết kiệm 87.5% RAM so với stereo 2s
+    const buffer = ctx.createBuffer(1, Math.max(1, Math.floor(ctx.sampleRate * 0.5)), ctx.sampleRate);
     silentSource = ctx.createBufferSource();
     silentSource.buffer = buffer;
     silentSource.loop = true;
@@ -188,7 +188,7 @@ export function primeAudioContextOnFirstGesture(): void {
   document.addEventListener('keydown', primeOnce, { once: true });
 }
 
-function teardownSilentKeepaliveNodes(): void {
+function teardownSilentKeepaliveNodes(closeContext = false): void {
   if (silentSource) {
     try {
       silentSource.stop();
@@ -205,7 +205,13 @@ function teardownSilentKeepaliveNodes(): void {
   }
 
   if (silentAudioCtx && silentAudioCtx.state !== 'closed') {
-    silentAudioCtx.suspend().catch(() => {});
+    if (closeContext) {
+      const ctxToClose = silentAudioCtx;
+      silentAudioCtx = null;
+      ctxToClose.close().catch(() => {});
+    } else {
+      silentAudioCtx.suspend().catch(() => {});
+    }
   }
 }
 
@@ -228,7 +234,7 @@ export function startBackgroundAudio(options?: BackgroundAudioOptions): void {
   }
 
   if (currentEngineMode === 'stream') {
-    teardownSilentKeepaliveNodes();
+    teardownSilentKeepaliveNodes(true);
     registerVisibilityHandler();
     return;
   }
@@ -250,7 +256,7 @@ export function stopBackgroundAudio(): void {
   currentKeepScreenAwake = false;
 
   cleanupLegacyAnchors();
-  teardownSilentKeepaliveNodes();
+  teardownSilentKeepaliveNodes(true);
   void releaseWakeLock();
 
   // Cleanup visibility handler

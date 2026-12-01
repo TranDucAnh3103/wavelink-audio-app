@@ -73,6 +73,7 @@ type ImportYouTubeRequest struct {
 	URL               string   `json:"url" binding:"required"`
 	CategoryID        uint     `json:"categoryId"`
 	Tags              []string `json:"tags"`
+	AutoClassify      *bool    `json:"autoClassify"`
 	DurationSeconds   int      `json:"durationSeconds"`
 	BlockSizeSeconds  int      `json:"blockSizeSeconds"`
 	IsVIPOnly         bool     `json:"isVipOnly"`
@@ -98,17 +99,229 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	audios := rg.Group("/audios")
 	{
 		audios.GET("", h.ListAudios)
+		audios.GET("/home-summary", h.GetHomeSummary)
 		audios.GET("/quota", h.GetImportQuota)
 		audios.GET("/preview-youtube", h.PreviewYouTube)
 		audios.POST("/preview-youtube", h.PreviewYouTube)
+		audios.POST("/classify", h.ClassifyAudioMetadata)
 		audios.GET("/:id", h.GetAudioByID)
 		audios.POST("/import-youtube", middleware.RequireAuth(), h.ImportYouTube)
 		audios.PUT("/:id", middleware.RequireAuth(), h.UpdateAudio)
+		audios.POST("/:id/reclassify", middleware.RequireAuth(), middleware.RequireAdmin(), h.ReclassifyAudio)
 		audios.DELETE("/:id", middleware.RequireAuth(), middleware.RequireAdmin(), h.DeleteAudio)
 		audios.POST("/:id/refresh", middleware.RequireAuth(), h.RefreshAudio)
 		audios.POST("/:id/stream-token", h.CreateStreamToken)
 		audios.POST("/:id/check-stream", middleware.RequireAuth(), h.CheckAudioStream)
 	}
+}
+
+const catalogAudioSelectColumns = "youtube_videos.id, youtube_videos.youtube_video_id, youtube_videos.youtube_url, youtube_videos.title, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, youtube_videos.duration_seconds, youtube_videos.category_id, youtube_videos.status, youtube_videos.is_vip_only, youtube_videos.free_episodes_count, youtube_videos.created_at"
+
+// enrichCatalogAudios populates lightweight computed counts, category names, and durations for catalog summaries.
+func (h *Handler) enrichCatalogAudios(audios []domain.Audio) []domain.Audio {
+	if len(audios) == 0 {
+		return []domain.Audio{}
+	}
+	audioIDs := lo.Map(audios, func(a domain.Audio, _ int) uint { return a.ID })
+
+	type epCountRow struct {
+		AudioID uint `gorm:"column:audio_id"`
+		Total   int  `gorm:"column:total"`
+	}
+	var epCounts []epCountRow
+	h.db.Model(&domain.Episode{}).
+		Select("audio_id, COUNT(*) as total").
+		Where("audio_id IN ?", audioIDs).
+		Group("audio_id").
+		Scan(&epCounts)
+	epCountMap := make(map[uint]int, len(epCounts))
+	for _, r := range epCounts {
+		epCountMap[r.AudioID] = r.Total
+	}
+
+	type catalogViewStat struct {
+		AudioID uint  `gorm:"column:audio_id"`
+		Views   int64 `gorm:"column:views"`
+	}
+	var viewStats []catalogViewStat
+	h.db.Model(&domain.ListeningProgress{}).
+		Select("audio_id, COUNT(DISTINCT user_id) as views").
+		Where("audio_id IN ? AND progress_percent >= 15.0", audioIDs).
+		Group("audio_id").
+		Scan(&viewStats)
+	viewMap := make(map[uint]int64, len(viewStats))
+	for _, vs := range viewStats {
+		viewMap[vs.AudioID] = vs.Views
+	}
+
+	result := make([]domain.Audio, 0, len(audios))
+	for _, a := range audios {
+		a.ViewCount = viewMap[a.ID]
+		if a.Category != nil {
+			a.CategoryName = a.Category.Name
+		}
+		a.FormattedDuration = logic.FormatDuration(a.TotalDurationSeconds)
+		a.TotalEpisodes = epCountMap[a.ID]
+		if a.TotalEpisodes <= 0 {
+			a.TotalEpisodes = 1
+		}
+		result = append(result, a)
+	}
+	return result
+}
+
+type AuthorHighlightSummary struct {
+	Name            string `json:"name"`
+	AudioCount      int    `json:"audioCount"`
+	TotalEpisodes   int    `json:"totalEpisodes"`
+	TotalViews      int64  `json:"totalViews"`
+	SampleThumbnail string `json:"sampleThumbnail"`
+}
+
+type HomeSummaryResponse struct {
+	TopPopular       []domain.Audio           `json:"topPopular"`
+	MarathonPicks    []domain.Audio           `json:"marathonPicks"`
+	SeriesCandidates []domain.Audio           `json:"seriesCandidates"`
+	TopAuthors       []AuthorHighlightSummary `json:"topAuthors"`
+}
+
+// GetHomeSummary returns only compact aggregated slices for HomePage instead of fetching the full catalog.
+func (h *Handler) GetHomeSummary(c *gin.Context) {
+	var topPopularRaw []domain.Audio
+	if err := h.db.Model(&domain.Audio{}).
+		Preload("Category").
+		Select(catalogAudioSelectColumns).
+		Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
+		Order("COALESCE(vp.v_cnt, 0) DESC, youtube_videos.duration_seconds DESC, youtube_videos.created_at DESC").
+		Limit(3).
+		Find(&topPopularRaw).Error; err != nil {
+		response.Internal(c, "Lỗi truy vấn top phổ biến: "+err.Error())
+		return
+	}
+
+	var marathonRaw []domain.Audio
+	if err := h.db.Model(&domain.Audio{}).
+		Preload("Category").
+		Select(catalogAudioSelectColumns).
+		Where("youtube_videos.duration_seconds > 0").
+		Order("youtube_videos.duration_seconds DESC, youtube_videos.created_at DESC").
+		Limit(13).
+		Find(&marathonRaw).Error; err != nil {
+		response.Internal(c, "Lỗi truy vấn marathon picks: "+err.Error())
+		return
+	}
+
+	var seriesRaw []domain.Audio
+	if err := h.db.Model(&domain.Audio{}).
+		Preload("Category").
+		Select(catalogAudioSelectColumns).
+		Where("LOWER(TRIM(COALESCE(NULLIF(youtube_videos.author_name, ''), youtube_videos.channel_id, ''))) IN (SELECT LOWER(TRIM(COALESCE(NULLIF(author_name, ''), channel_id, ''))) FROM youtube_videos WHERE TRIM(COALESCE(NULLIF(author_name, ''), channel_id, '')) != '' GROUP BY LOWER(TRIM(COALESCE(NULLIF(author_name, ''), channel_id, ''))) HAVING COUNT(*) >= 2)").
+		Order("youtube_videos.created_at DESC").
+		Find(&seriesRaw).Error; err != nil {
+		response.Internal(c, "Lỗi truy vấn danh sách series: "+err.Error())
+		return
+	}
+
+	// Enrich unique audio IDs in one batch and fan out back cleanly
+	combinedByID := make(map[uint]domain.Audio)
+	combinedSlice := make([]domain.Audio, 0, len(topPopularRaw)+len(marathonRaw)+len(seriesRaw))
+	for _, list := range [][]domain.Audio{topPopularRaw, marathonRaw, seriesRaw} {
+		for _, a := range list {
+			if _, exists := combinedByID[a.ID]; !exists {
+				combinedByID[a.ID] = a
+				combinedSlice = append(combinedSlice, a)
+			}
+		}
+	}
+	enrichedList := h.enrichCatalogAudios(combinedSlice)
+	for _, a := range enrichedList {
+		combinedByID[a.ID] = a
+	}
+
+	hydrateSlice := func(src []domain.Audio) []domain.Audio {
+		out := make([]domain.Audio, 0, len(src))
+		for _, a := range src {
+			if enriched, ok := combinedByID[a.ID]; ok {
+				out = append(out, enriched)
+			}
+		}
+		return out
+	}
+
+	// Compute top 15 authors across all audios via lightweight scalar aggregation
+	type authorAggRow struct {
+		ID              uint   `gorm:"column:id"`
+		AuthorName      string `gorm:"column:author_name"`
+		ChannelID       string `gorm:"column:channel_id"`
+		ThumbnailURL    string `gorm:"column:thumbnail_url"`
+		EpisodeCount    int    `gorm:"column:ep_count"`
+		ViewCount       int64  `gorm:"column:v_cnt"`
+	}
+	var aggRows []authorAggRow
+	_ = h.db.Model(&domain.Audio{}).
+		Select("youtube_videos.id, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, COALESCE(ep.ep_count, 1) as ep_count, COALESCE(vp.v_cnt, 0) as v_cnt").
+		Joins("LEFT JOIN (SELECT audio_id, COUNT(*) as ep_count FROM episodes GROUP BY audio_id) ep ON ep.audio_id = youtube_videos.id").
+		Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
+		Where("TRIM(COALESCE(NULLIF(youtube_videos.author_name, ''), youtube_videos.channel_id, '')) != ''").
+		Scan(&aggRows).Error
+
+	authorMap := make(map[string]*AuthorHighlightSummary)
+	for _, row := range aggRows {
+		rawName := strings.TrimSpace(row.AuthorName)
+		if rawName == "" {
+			rawName = strings.TrimSpace(row.ChannelID)
+		}
+		if rawName == "" {
+			continue
+		}
+		key := strings.ToLower(rawName)
+		epCnt := row.EpisodeCount
+		if epCnt <= 0 {
+			epCnt = 1
+		}
+		if entry, ok := authorMap[key]; ok {
+			entry.AudioCount++
+			entry.TotalEpisodes += epCnt
+			entry.TotalViews += row.ViewCount
+			if entry.SampleThumbnail == "" && row.ThumbnailURL != "" {
+				entry.SampleThumbnail = row.ThumbnailURL
+			}
+		} else {
+			thumb := row.ThumbnailURL
+			if thumb == "" {
+				thumb = "/wavelink-icon.png"
+			}
+			authorMap[key] = &AuthorHighlightSummary{
+				Name:            rawName,
+				AudioCount:      1,
+				TotalEpisodes:   epCnt,
+				TotalViews:      row.ViewCount,
+				SampleThumbnail: thumb,
+			}
+		}
+	}
+
+	topAuthors := make([]AuthorHighlightSummary, 0, len(authorMap))
+	for _, entry := range authorMap {
+		topAuthors = append(topAuthors, *entry)
+	}
+	sort.Slice(topAuthors, func(i, j int) bool {
+		if topAuthors[i].AudioCount != topAuthors[j].AudioCount {
+			return topAuthors[i].AudioCount > topAuthors[j].AudioCount
+		}
+		return topAuthors[i].TotalViews > topAuthors[j].TotalViews
+	})
+	if len(topAuthors) > 15 {
+		topAuthors = topAuthors[:15]
+	}
+
+	c.Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+	response.OK(c, HomeSummaryResponse{
+		TopPopular:       hydrateSlice(topPopularRaw),
+		MarathonPicks:    hydrateSlice(marathonRaw),
+		SeriesCandidates: hydrateSlice(seriesRaw),
+		TopAuthors:       topAuthors,
+	}, nil)
 }
 
 func (h *Handler) ListAudios(c *gin.Context) {
@@ -154,7 +367,7 @@ func (h *Handler) ListAudios(c *gin.Context) {
 	if isCatalog {
 		query = h.db.Model(&domain.Audio{}).
 			Preload("Category").
-			Select("youtube_videos.id, youtube_videos.youtube_video_id, youtube_videos.youtube_url, youtube_videos.title, youtube_videos.author_name, youtube_videos.thumbnail_url, youtube_videos.duration_seconds, youtube_videos.category_id, youtube_videos.status, youtube_videos.is_vip_only, youtube_videos.free_episodes_count, youtube_videos.created_at")
+			Select(catalogAudioSelectColumns)
 	} else {
 		query = h.db.Model(&domain.Audio{}).Preload("Category").Preload("Tags")
 		if isLite {
@@ -317,52 +530,8 @@ func (h *Handler) ListAudios(c *gin.Context) {
 		return
 	}
 
-	audioIDs := lo.Map(audios, func(a domain.Audio, _ int) uint { return a.ID })
-
 	if isCatalog {
-		type epCountRow struct {
-			AudioID uint `gorm:"column:audio_id"`
-			Total   int  `gorm:"column:total"`
-		}
-		var epCounts []epCountRow
-		h.db.Model(&domain.Episode{}).
-			Select("audio_id, COUNT(*) as total").
-			Where("audio_id IN ?", audioIDs).
-			Group("audio_id").
-			Scan(&epCounts)
-		epCountMap := make(map[uint]int, len(epCounts))
-		for _, r := range epCounts {
-			epCountMap[r.AudioID] = r.Total
-		}
-
-		type catalogViewStat struct {
-			AudioID uint  `gorm:"column:audio_id"`
-			Views   int64 `gorm:"column:views"`
-		}
-		var viewStats []catalogViewStat
-		h.db.Model(&domain.ListeningProgress{}).
-			Select("audio_id, COUNT(DISTINCT user_id) as views").
-			Where("audio_id IN ? AND progress_percent >= 15.0", audioIDs).
-			Group("audio_id").
-			Scan(&viewStats)
-		viewMap := make(map[uint]int64, len(viewStats))
-		for _, vs := range viewStats {
-			viewMap[vs.AudioID] = vs.Views
-		}
-
-		result := make([]domain.Audio, 0, len(audios))
-		for _, a := range audios {
-			a.ViewCount = viewMap[a.ID]
-			if a.Category != nil {
-				a.CategoryName = a.Category.Name
-			}
-			a.FormattedDuration = logic.FormatDuration(a.TotalDurationSeconds)
-			a.TotalEpisodes = epCountMap[a.ID]
-			if a.TotalEpisodes <= 0 {
-				a.TotalEpisodes = 1
-			}
-			result = append(result, a)
-		}
+		result := h.enrichCatalogAudios(audios)
 
 		c.Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
 		response.OK(c, result, gin.H{
@@ -373,6 +542,8 @@ func (h *Handler) ListAudios(c *gin.Context) {
 		})
 		return
 	}
+
+	audioIDs := lo.Map(audios, func(a domain.Audio, _ int) uint { return a.ID })
 
 	// Tối ưu N+1: Lấy danh sách favorites theo batch
 	favMap := make(map[uint]bool)
@@ -848,7 +1019,31 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 		}
 	}
 
-	// 6. Transactional Persistence (GORM Atomic Transaction)
+	// 6. Auto-classify missing CategoryID and/or Tags using DB + metadata signals
+	categoryID := req.CategoryID
+	var catCheck domain.Category
+	hasValidCat := categoryID > 0 && h.db.First(&catCheck, categoryID).Error == nil
+
+	shouldAutoTags := len(req.Tags) == 0 || (req.AutoClassify != nil && *req.AutoClassify)
+	finalTags := req.Tags
+	if !hasValidCat || shouldAutoTags {
+		cls := h.classifyWithDB(logic.ClassifyInput{
+			Title:           meta.Title,
+			Description:     meta.Description,
+			Author:          meta.Author,
+			Keywords:        meta.Keywords,
+			DurationSeconds: duration,
+			ExistingTags:    req.Tags,
+		})
+		if !hasValidCat && cls.CategoryID > 0 {
+			categoryID = cls.CategoryID
+		}
+		if shouldAutoTags && len(cls.Tags) > 0 {
+			finalTags = suggestedTagNames(cls.Tags)
+		}
+	}
+
+	// 7. Transactional Persistence (GORM Atomic Transaction)
 	var newAudio domain.Audio
 	err = h.db.Transaction(func(tx *gorm.DB) error {
 		freeCount := 1
@@ -870,7 +1065,7 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 			Description:          meta.Description,
 			ThumbnailURL:         meta.ThumbnailURL,
 			TotalDurationSeconds: duration,
-			CategoryID:           req.CategoryID,
+			CategoryID:           categoryID,
 			Status:               domain.StatusActive,
 			IsVIPOnly:            isVIPOnly,
 			FreeEpisodesCount:    &freeCount,
@@ -903,32 +1098,11 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 			}
 		}
 
-		// Gắn tags tương thích chuẩn GORM Association (Hoàn toàn không dùng raw SQL INSERT OR IGNORE)
-		var tagsToAdd []domain.Tag
-		seenTags := make(map[string]bool)
-		for _, rawTagName := range req.Tags {
-			tagName := strings.TrimSpace(rawTagName)
-			tagName = strings.TrimPrefix(tagName, "#")
-			tagName = strings.TrimSpace(tagName)
-			if tagName == "" {
-				continue
-			}
-			slug := logic.FormatSlug(tagName)
-			if slug == "" {
-				continue
-			}
-			if seenTags[slug] {
-				continue
-			}
-			seenTags[slug] = true
-
-			var tag domain.Tag
-			tx.Where(domain.Tag{Name: tagName}).Attrs(domain.Tag{Slug: slug}).FirstOrCreate(&tag)
-			if tag.ID > 0 {
-				tagsToAdd = append(tagsToAdd, tag)
-			}
+		// Gắn & tự tạo các tags còn thiếu theo slug chuẩn hóa
+		tagsToAdd, tagErr := ResolveOrCreateTags(tx, finalTags)
+		if tagErr != nil {
+			return tagErr
 		}
-
 		if len(tagsToAdd) > 0 {
 			if err := tx.Model(&newAudio).Association("Tags").Append(tagsToAdd); err != nil {
 				return err
@@ -947,6 +1121,10 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 	h.db.Preload("Category").Preload("Tags").Preload("Episodes").First(&newAudio, newAudio.ID)
 	newAudio.TotalEpisodes = len(newAudio.Episodes)
 	newAudio.FormattedDuration = logic.FormatDuration(newAudio.TotalDurationSeconds)
+	newAudio.TagNames = lo.Map(newAudio.Tags, func(t domain.Tag, _ int) string { return t.Name })
+	if newAudio.Category != nil {
+		newAudio.CategoryName = newAudio.Category.Name
+	}
 
 	// Gửi thông báo an toàn về audio mới vào Notification Center (tự lọc trùng và kiểm tra cài đặt)
 	newNotif := domain.Notification{
@@ -1083,35 +1261,20 @@ func (h *Handler) UpdateAudio(c *gin.Context) {
 
 	// Cập nhật Tags nếu có truyền req.Tags
 	if req.Tags != nil {
-		var tagsToAdd []domain.Tag
-		seenTags := make(map[string]bool)
-		for _, rawTagName := range req.Tags {
-			tagName := strings.TrimSpace(rawTagName)
-			tagName = strings.TrimPrefix(tagName, "#")
-			tagName = strings.TrimSpace(tagName)
-			if tagName == "" {
-				continue
-			}
-			slug := logic.FormatSlug(tagName)
-			if slug == "" {
-				continue
-			}
-			if seenTags[slug] {
-				continue
-			}
-			seenTags[slug] = true
-
-			var tag domain.Tag
-			h.db.Where(domain.Tag{Name: tagName}).Attrs(domain.Tag{Slug: slug}).FirstOrCreate(&tag)
-			if tag.ID > 0 {
-				tagsToAdd = append(tagsToAdd, tag)
-			}
+		tagsToAdd, tagErr := ResolveOrCreateTags(h.db, req.Tags)
+		if tagErr != nil {
+			response.Internal(c, "Không thể cập nhật thẻ: "+tagErr.Error())
+			return
 		}
 		_ = h.db.Model(&audio).Association("Tags").Replace(tagsToAdd)
 		h.notifyTaxonomyChanged()
 	}
 
 	h.db.Preload("Category").Preload("Tags").First(&audio, id)
+	audio.TagNames = lo.Map(audio.Tags, func(t domain.Tag, _ int) string { return t.Name })
+	if audio.Category != nil {
+		audio.CategoryName = audio.Category.Name
+	}
 	response.OK(c, audio, nil)
 }
 
@@ -1230,7 +1393,25 @@ func (h *Handler) PreviewYouTube(c *gin.Context) {
 		return
 	}
 
-	response.OK(c, meta, nil)
+	classification := h.classifyWithDB(logic.ClassifyInput{
+		Title:           meta.Title,
+		Description:     meta.Description,
+		Author:          meta.Author,
+		Keywords:        meta.Keywords,
+		DurationSeconds: meta.DurationSeconds,
+	})
+
+	response.OK(c, gin.H{
+		"videoId":           meta.VideoID,
+		"title":             meta.Title,
+		"author":            meta.Author,
+		"thumbnailUrl":      meta.ThumbnailURL,
+		"durationSeconds":   meta.DurationSeconds,
+		"formattedDuration": meta.FormattedDuration,
+		"description":       meta.Description,
+		"keywords":          meta.Keywords,
+		"classification":    classification,
+	}, nil)
 }
 
 type streamTokenRequest struct {

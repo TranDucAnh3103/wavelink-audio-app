@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
-import { Link, useParams, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   UserX,
@@ -30,15 +30,19 @@ import {
   Clock,
   UploadCloud,
   Flame,
+  ImagePlus,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { buildPlayerPath } from '@/lib/slug';
 import { useRecentHistory } from '@/hooks/useHistory';
 import { useAudios, useImportQuota } from '@/hooks/useAudio';
 import { useMembershipOrders, useCancelMembershipOrder } from '@/hooks/useMembership';
+import { getOrderRemainingSeconds } from '@/services/membershipService';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { usePlayerStore } from '@/stores/playerStore';
 import { OrderDetailModal } from '@/components/membership/OrderDetailModal';
+import { CoverImageModal } from '@/components/profile/CoverImageModal';
+import { validateCoverImageInput } from '@/lib/coverImage';
 import { Modal } from '@/components/ui/Modal';
 import { toast } from '@/components/ui/Toast';
 import { Pagination } from '@/components/ui/Pagination';
@@ -49,20 +53,60 @@ import { formatVND } from '@/lib/utils';
 import { api } from '@/services/api';
 import { MembershipOrder, UserProfileData } from '@/types';
 
+type ProfileContentTab = 'history' | 'uploads' | 'orders';
+type HistoryStatusFilter = 'all' | 'listening' | 'completed';
+type OrderStatusFilter = 'all' | 'pending' | 'paid' | 'other';
+
+function parseProfileTabParam(value: string | null): ProfileContentTab {
+  if (value === 'orders' || value === 'uploads' || value === 'history') {
+    return value;
+  }
+  return 'history';
+}
+
+function getOrderHistoryStatusMeta(status: MembershipOrder['status']) {
+  switch (status) {
+    case 'PAID':
+      return { label: 'ĐÃ THANH TOÁN', badgeClass: 'badge-comic-teal' };
+    case 'REFUNDED':
+      return { label: 'ĐÃ HOÀN TIỀN', badgeClass: 'badge-comic-purple' };
+    case 'CANCELLED':
+      return { label: 'ĐÃ HỦY', badgeClass: 'badge-comic-white' };
+    case 'EXPIRED':
+      return { label: 'HẾT HẠN', badgeClass: 'badge-comic-red' };
+    case 'FAILED':
+      return { label: 'THẤT BẠI', badgeClass: 'badge-comic-red' };
+    default:
+      return { label: status, badgeClass: 'badge-comic-yellow' };
+  }
+}
+
 export const ProfilePage: React.FC = () => {
   const { id: paramId } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { user, isLive, logout, refreshUser, isLoading, isInitialized } = useAuthStore();
   const play = usePlayerStore((s) => s.play);
 
   const isViewingOther = Boolean(paramId && (!user?.id || String(user.id) !== String(paramId)));
 
+  const activeContentTab = parseProfileTabParam(searchParams.get('tab'));
+  const handleSelectContentTab = (tab: ProfileContentTab) => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (tab === 'history') {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', tab);
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
+
   const { data: ordersData } = useMembershipOrders();
   const cancelOrderMutation = useCancelMembershipOrder();
   const [selectedOrderDetail, setSelectedOrderDetail] = useState<MembershipOrder | null>(null);
   const [isCheckingOrder, setIsCheckingOrder] = useState(false);
-  const [pendingRemainingSec, setPendingRemainingSec] = useState(0);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const autoExpiredHandledRef = useRef<string | null>(null);
 
   const [publicUser, setPublicUser] = useState<UserProfileData | null>(null);
@@ -90,20 +134,38 @@ export const ProfilePage: React.FC = () => {
   const { data: importQuota } = useImportQuota();
 
   const pageSize = DEFAULT_PAGE_SIZE;
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<HistoryStatusFilter>('all');
   const [historyPage, setHistoryPage] = useState(1);
   const [showAllHistory, setShowAllHistory] = useState(false);
-  const totalHistoryPages = Math.max(1, Math.ceil(history.length / pageSize));
+
+  const filteredHistory = useMemo(() => {
+    if (historyStatusFilter === 'listening') {
+      return history.filter((item) => (item.progressPercent || 0) < 99);
+    }
+    if (historyStatusFilter === 'completed') {
+      return history.filter((item) => (item.progressPercent || 0) >= 99);
+    }
+    return history;
+  }, [history, historyStatusFilter]);
+
+  const totalHistoryPages = Math.max(1, Math.ceil(filteredHistory.length / pageSize));
   const safeHistoryPage = Math.min(Math.max(1, historyPage), totalHistoryPages);
-  const paginatedHistory = history.slice(
+  const paginatedHistory = filteredHistory.slice(
     (safeHistoryPage - 1) * pageSize,
     safeHistoryPage * pageSize
   );
-  const displayedHistory = showAllHistory ? history : paginatedHistory;
+  const displayedHistory = showAllHistory ? filteredHistory : paginatedHistory;
 
+  const [uploadSearch, setUploadSearch] = useState('');
   const [myAudiosPage, setMyAudiosPage] = useState(1);
-  const totalMyAudiosPages = Math.max(1, Math.ceil(myAudios.length / pageSize));
+  const filteredMyAudios = useMemo(() => {
+    const q = uploadSearch.trim().toLowerCase();
+    if (!q) return myAudios;
+    return myAudios.filter((a) => (a.title || '').toLowerCase().includes(q));
+  }, [myAudios, uploadSearch]);
+  const totalMyAudiosPages = Math.max(1, Math.ceil(filteredMyAudios.length / pageSize));
   const safeMyAudiosPage = Math.min(Math.max(1, myAudiosPage), totalMyAudiosPages);
-  const paginatedMyAudios = myAudios.slice(
+  const paginatedMyAudios = filteredMyAudios.slice(
     (safeMyAudiosPage - 1) * pageSize,
     safeMyAudiosPage * pageSize
   );
@@ -116,10 +178,42 @@ export const ProfilePage: React.FC = () => {
     safeOtherAudiosPage * pageSize
   );
 
+  const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatusFilter>('all');
+  const [ordersPage, setOrdersPage] = useState(1);
+
+  const activePendingOrder = ordersData?.activePendingOrder || null;
+  const allOrders = ordersData?.orders || [];
+  const paidOrders = useMemo(() => allOrders.filter((o) => o.status === 'PAID'), [allOrders]);
+  const nonPendingOrders = useMemo(
+    () =>
+      allOrders.filter(
+        (o) => (!activePendingOrder || o.orderCode !== activePendingOrder.orderCode) && o.status !== 'PENDING'
+      ),
+    [allOrders, activePendingOrder]
+  );
+  const otherOrdersCount = useMemo(
+    () => nonPendingOrders.filter((o) => o.status !== 'PAID').length,
+    [nonPendingOrders]
+  );
+  const filteredOrderHistory = useMemo(() => {
+    if (orderStatusFilter === 'pending') return [];
+    if (orderStatusFilter === 'paid') return nonPendingOrders.filter((o) => o.status === 'PAID');
+    if (orderStatusFilter === 'other') return nonPendingOrders.filter((o) => o.status !== 'PAID');
+    return nonPendingOrders;
+  }, [nonPendingOrders, orderStatusFilter]);
+
+  const totalOrdersPages = Math.max(1, Math.ceil(filteredOrderHistory.length / pageSize));
+  const safeOrdersPage = Math.min(Math.max(1, ordersPage), totalOrdersPages);
+  const paginatedOrders = filteredOrderHistory.slice(
+    (safeOrdersPage - 1) * pageSize,
+    safeOrdersPage * pageSize
+  );
+
   useEffect(() => {
     if (historyPage > totalHistoryPages) setHistoryPage(totalHistoryPages);
     if (myAudiosPage > totalMyAudiosPages) setMyAudiosPage(totalMyAudiosPages);
     if (otherAudiosPage > totalOtherAudiosPages) setOtherAudiosPage(totalOtherAudiosPages);
+    if (ordersPage > totalOrdersPages) setOrdersPage(totalOrdersPages);
   }, [
     historyPage,
     totalHistoryPages,
@@ -127,10 +221,15 @@ export const ProfilePage: React.FC = () => {
     totalMyAudiosPages,
     otherAudiosPage,
     totalOtherAudiosPages,
+    ordersPage,
+    totalOrdersPages,
   ]);
 
   const [isEditNameOpen, setIsEditNameOpen] = useState(false);
   const [newUsername, setNewUsername] = useState(user?.username || '');
+
+  const [isCoverOpen, setIsCoverOpen] = useState(false);
+  const [coverInput, setCoverInput] = useState(user?.coverUrl || '');
 
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [oldPassword, setOldPassword] = useState('');
@@ -138,28 +237,18 @@ export const ProfilePage: React.FC = () => {
 
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
 
-  const activePendingOrder = ordersData?.activePendingOrder || null;
-  const paidOrders = (ordersData?.orders || []).filter((o) => o.status === 'PAID');
+  const pendingRemainingSec = getOrderRemainingSeconds(activePendingOrder, nowMs);
 
   // Keep live countdown synced for active pending VIP order and auto-clean once when expired
   useEffect(() => {
     if (!activePendingOrder || activePendingOrder.status !== 'PENDING') {
-      setPendingRemainingSec(0);
       return;
     }
-
-    const calcRemaining = () => {
-      if (!activePendingOrder.expiresAt) return activePendingOrder.remainingSeconds ?? 0;
-      const diff = Math.floor((new Date(activePendingOrder.expiresAt).getTime() - Date.now()) / 1000);
-      return Math.max(0, diff);
-    };
-
-    setPendingRemainingSec(calcRemaining());
-
+    setNowMs(Date.now());
     const timer = setInterval(() => {
-      const next = calcRemaining();
-      setPendingRemainingSec(next);
-      if (next <= 0) {
+      const nextNow = Date.now();
+      setNowMs(nextNow);
+      if (getOrderRemainingSeconds(activePendingOrder, nextNow) <= 0) {
         clearInterval(timer);
       }
     }, 1000);
@@ -168,7 +257,7 @@ export const ProfilePage: React.FC = () => {
   }, [activePendingOrder]);
 
   useEffect(() => {
-    if (!activePendingOrder || pendingRemainingSec > 0) return;
+    if (!activePendingOrder || activePendingOrder.status !== 'PENDING' || pendingRemainingSec > 0) return;
     if (autoExpiredHandledRef.current === activePendingOrder.orderCode) return;
     autoExpiredHandledRef.current = activePendingOrder.orderCode;
 
@@ -180,9 +269,15 @@ export const ProfilePage: React.FC = () => {
           toast.success('Thanh toán thành công! Gói VIP đã được kích hoạt.');
         } else if (!res || res.deleted || res.status === 'EXPIRED' || res.status === 'CANCELLED') {
           toast.info('Đơn hàng quá hạn thanh toán QR nên đã được tự động hủy và xóa khỏi lịch sử.');
+        } else if (res.status === 'PENDING') {
+          // Server still considers the order valid; reset handled guard and sync clock
+          autoExpiredHandledRef.current = null;
+          setNowMs(Date.now());
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        autoExpiredHandledRef.current = null;
+      })
       .finally(() => {
         queryClient.invalidateQueries({ queryKey: ['membership-orders'] });
         queryClient.invalidateQueries({ queryKey: ['my-membership'] });
@@ -276,6 +371,26 @@ export const ProfilePage: React.FC = () => {
       return true;
     } catch {
       toast.error('Lỗi cập nhật tên');
+      return false;
+    }
+  };
+
+  const handleUpdateCover = async (urlToSave?: string) => {
+    const raw = urlToSave !== undefined ? urlToSave : coverInput;
+    const check = validateCoverImageInput(raw, 'Hình nền');
+    if (!check.ok) {
+      toast.error(check.error || 'Hình nền không hợp lệ');
+      return false;
+    }
+    const finalUrl = check.value ?? '';
+    try {
+      await api.user.updateProfile({ coverUrl: finalUrl }, undefined, isLive);
+      await refreshUser();
+      toast.success(finalUrl ? 'Đã cập nhật hình nền hồ sơ!' : 'Đã xóa hình nền hồ sơ!');
+      setIsCoverOpen(false);
+      return true;
+    } catch (err: unknown) {
+      toast.error((err as Error).message || 'Lỗi cập nhật hình nền');
       return false;
     }
   };
@@ -772,7 +887,19 @@ export const ProfilePage: React.FC = () => {
           {user?.coverUrl && (
             <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/15 to-transparent" />
           )}
-          <div className="absolute top-3 right-3 flex items-center gap-1.5">
+          <div className="absolute top-3 right-3 flex items-center gap-1.5 z-10">
+            <button
+              type="button"
+              data-testid="profile-edit-cover-btn"
+              onClick={() => {
+                setCoverInput(user?.coverUrl || '');
+                setIsCoverOpen(true);
+              }}
+              className="btn-comic text-[10px] py-1 px-2.5 bg-white/95 text-[#111113] font-black shadow-comic-sm"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>Đổi Hình Nền</span>
+            </button>
             <span
               className={`badge-comic ${
                 user?.role === 'ADMIN'
@@ -897,7 +1024,7 @@ export const ProfilePage: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => navigate('/library?status=listening')}
+              onClick={() => handleSelectContentTab('history')}
               className="card-comic-sm p-3 bg-[var(--surface-elevated)] hover:bg-[var(--surface-muted)] flex items-center gap-2.5 text-left transition-colors cursor-pointer"
             >
               <div className="w-9 h-9 rounded-xl border-2 border-[#111113] bg-[#FFE600] text-[#111113] flex items-center justify-center shrink-0 shadow-comic-sm">
@@ -915,7 +1042,7 @@ export const ProfilePage: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => navigate(user?.id ? `/library?userId=${user.id}` : '/library?status=my')}
+              onClick={() => handleSelectContentTab('uploads')}
               className="card-comic-sm p-3 bg-[var(--surface-elevated)] hover:bg-[var(--surface-muted)] flex items-center gap-2.5 text-left transition-colors cursor-pointer"
             >
               <div className="w-9 h-9 rounded-xl border-2 border-[#111113] bg-[#2A9D8F] text-white flex items-center justify-center shrink-0 shadow-comic-sm">
@@ -975,178 +1102,71 @@ export const ProfilePage: React.FC = () => {
         </div>
       )}
 
-      {/* VIP Orders & Payment History Section */}
-      <div className="card-comic p-4 flex flex-col gap-3" data-testid="profile-vip-orders-section">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg border-2 border-[#111113] bg-[#8338EC]/15 text-[#8338EC] flex items-center justify-center shrink-0">
-              <ReceiptText className="w-4 h-4" strokeWidth={2.5} />
-            </div>
-            <span className="font-extrabold text-xs sm:text-sm uppercase text-[var(--ink-primary)]">
-              Đơn Hàng &amp; Lịch Sử VIP
-            </span>
-            <span className="badge-comic badge-comic-teal text-[9px] font-black">
-              {paidOrders.length} ĐÃ THANH TOÁN
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/membership')}
-            className="text-[11px] font-extrabold text-[#3A86FF] hover:underline cursor-pointer"
+      {/* Sub-Tabs Navigation for History, Uploads & Orders */}
+      <nav
+        aria-label="Danh mục trang cá nhân"
+        data-testid="profile-content-tabs"
+        className="card-comic p-2 flex items-center gap-2 overflow-x-auto no-scrollbar"
+      >
+        <button
+          type="button"
+          data-testid="profile-tab-history"
+          aria-pressed={activeContentTab === 'history'}
+          onClick={() => handleSelectContentTab('history')}
+          className={`btn-comic text-xs py-2 px-3.5 min-h-[40px] whitespace-nowrap shrink-0 flex-1 sm:flex-initial justify-center ${
+            activeContentTab === 'history' ? 'btn-comic-yellow font-black' : 'bg-[var(--surface-elevated)]'
+          }`}
+        >
+          <Headphones className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+          <span>Nhật ký cày truyện</span>
+          <span className="badge-comic badge-comic-white text-[9px] py-0 px-1.5 font-black tabular-nums">
+            {history.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="profile-tab-uploads"
+          aria-pressed={activeContentTab === 'uploads'}
+          onClick={() => handleSelectContentTab('uploads')}
+          className={`btn-comic text-xs py-2 px-3.5 min-h-[40px] whitespace-nowrap shrink-0 flex-1 sm:flex-initial justify-center ${
+            activeContentTab === 'uploads' ? 'btn-comic-yellow font-black' : 'bg-[var(--surface-elevated)]'
+          }`}
+        >
+          <Disc3 className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+          <span>Truyện do bạn nhập</span>
+          <span className="badge-comic badge-comic-white text-[9px] py-0 px-1.5 font-black tabular-nums">
+            {myAudios.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="profile-tab-orders"
+          aria-pressed={activeContentTab === 'orders'}
+          onClick={() => handleSelectContentTab('orders')}
+          className={`btn-comic text-xs py-2 px-3.5 min-h-[40px] whitespace-nowrap shrink-0 flex-1 sm:flex-initial justify-center ${
+            activeContentTab === 'orders' ? 'btn-comic-yellow font-black' : 'bg-[var(--surface-elevated)]'
+          }`}
+        >
+          <ReceiptText className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+          <span>Lịch sử đơn hàng</span>
+          <span
+            className={`badge-comic ${
+              activePendingOrder ? 'badge-comic-red' : 'badge-comic-white'
+            } text-[9px] py-0 px-1.5 font-black tabular-nums`}
           >
-            Xem các gói VIP →
-          </button>
-        </div>
+            {allOrders.length}
+          </span>
+        </button>
+      </nav>
 
-        {/* Active Unexpired Pending Order Card */}
-        {activePendingOrder && (
-          <div
-            data-testid="profile-pending-vip-order"
-            className="card-comic-sm p-3.5 bg-[#FFF8CC] text-[#111113] border-2 border-[#111113] flex flex-col gap-2.5"
-          >
-            <div className="flex items-start justify-between gap-2 flex-wrap">
-              <div className="flex flex-col min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="badge-comic badge-comic-yellow text-[9px] font-black">
-                    ĐANG CHỜ THANH TOÁN
-                  </span>
-                  <span className="badge-comic badge-comic-red text-[9px] font-mono font-black inline-flex items-center gap-1">
-                    <Timer className="w-3 h-3" strokeWidth={2.5} />
-                    <span>{formatCountdown(pendingRemainingSec)}</span>
-                  </span>
-                </div>
-                <span className="font-extrabold text-sm mt-1">
-                  {activePendingOrder.packageName || activePendingOrder.packageId}
-                  {activePendingOrder.durationDays ? ` (+${activePendingOrder.durationDays} ngày)` : ''}
-                </span>
-                <span className="text-[11px] font-mono font-semibold text-[#111113]/75">
-                  Mã đơn: {activePendingOrder.orderCode}
-                </span>
-              </div>
-
-              <div className="text-right shrink-0">
-                <span className="font-comic font-extrabold text-lg text-[#E63946]">
-                  {formatVND(activePendingOrder.priceVND || activePendingOrder.amount || 0)}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-[#111113]/20">
-              <button
-                type="button"
-                onClick={() =>
-                  navigate(`/membership?orderCode=${encodeURIComponent(activePendingOrder.orderCode)}`)
-                }
-                className="btn-comic btn-comic-yellow text-xs py-1.5 px-3 font-black"
-              >
-                <QrCode className="w-3.5 h-3.5" strokeWidth={2.5} />
-                <span>Tiếp Tục Thanh Toán QR</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleCheckPendingOrder}
-                disabled={isCheckingOrder}
-                className="btn-comic btn-comic-teal text-xs py-1.5 px-3 font-bold"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${isCheckingOrder ? 'animate-spin' : ''}`}
-                  strokeWidth={2.5}
-                />
-                <span>{isCheckingOrder ? 'Đang kiểm tra...' : 'Kiểm Tra'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedOrderDetail(activePendingOrder)}
-                className="btn-comic text-xs py-1.5 px-3 font-bold bg-white text-[#111113]"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Xem chi tiết</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleCancelPendingOrder}
-                disabled={cancelOrderMutation.isPending}
-                className="btn-comic btn-comic-red text-xs py-1.5 px-3 font-bold ml-auto"
-              >
-                <X className="w-3.5 h-3.5" strokeWidth={2.5} />
-                <span>Hủy Đơn</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Paid VIP Order History */}
-        {paidOrders.length === 0 ? (
-          !activePendingOrder && (
-            <div className="card-comic-sm p-3 bg-[var(--surface-elevated)] flex items-center justify-between gap-3 flex-wrap">
-              <span className="text-xs font-semibold text-[var(--ink-muted)]">
-                {isVipOrAdmin
-                  ? `Tài khoản ${user?.role} đang được mở toàn bộ đặc quyền VIP.`
-                  : 'Bạn chưa có giao dịch nâng cấp VIP nào.'}
-              </span>
-              {!isVipOrAdmin && (
-                <button
-                  type="button"
-                  onClick={() => navigate('/membership')}
-                  className="btn-comic btn-comic-yellow text-xs py-1.5 px-3.5 font-black shrink-0"
-                >
-                  <Crown className="w-3.5 h-3.5" />
-                  <span>Đăng Ký VIP Ngay</span>
-                </button>
-              )}
-            </div>
-          )
-        ) : (
-          <div className="flex flex-col gap-2" data-testid="profile-paid-vip-history">
-            {paidOrders.map((order) => (
-              <div
-                key={order.orderCode}
-                className="card-comic-sm p-3 bg-[var(--surface-elevated)] flex items-center justify-between gap-3 flex-wrap"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl border-2 border-[#111113] bg-[#2A9D8F] text-white flex items-center justify-center shrink-0 shadow-comic-sm">
-                    <CheckCircle2 className="w-4 h-4" strokeWidth={2.5} />
-                  </div>
-                  <div className="flex flex-col min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-extrabold text-xs text-[var(--ink-primary)] truncate">
-                        {order.packageName || order.packageId}
-                      </span>
-                      <span className="badge-comic badge-comic-teal text-[8px] py-0 px-1.5 font-black">
-                        ĐÃ THANH TOÁN
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-semibold text-[var(--ink-secondary)] mt-0.5">
-                      +{order.durationDays || 30} ngày ·{' '}
-                      <strong className="text-[#E63946]">
-                        {formatVND(order.priceVND || order.amount || 0)}
-                      </strong>
-                    </span>
-                    <span className="text-[10px] font-mono text-[var(--ink-muted)]">
-                      Mã: {order.orderCode} · {formatPaidDate(order.paidAt || order.createdAt)}
-                    </span>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedOrderDetail(order)}
-                  data-testid={`view-order-detail-${order.orderCode}`}
-                  className="btn-comic btn-comic-primary text-[11px] py-1.5 px-3 font-bold shrink-0"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span>Xem chi tiết</span>
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* 2-Column Activity Panels on Desktop */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-        {/* Listening History */}
-        <div className="card-comic p-4 flex flex-col gap-3">
+      {/* Active Tab Content */}
+      {activeContentTab === 'history' && (
+        <div
+          className="card-comic p-4 flex flex-col gap-3"
+          data-testid="profile-history-section"
+        >
           <div className="flex items-center justify-between pb-2.5 border-b-2 border-[var(--border-ink)]/15 gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <div className="w-7 h-7 rounded-lg border-2 border-[#111113] bg-[#FFE600] text-[#111113] flex items-center justify-center shrink-0">
@@ -1160,7 +1180,7 @@ export const ProfilePage: React.FC = () => {
               <span className="badge-comic badge-comic-yellow text-[9px] font-black">
                 {history.length} BỘ TRUYỆN
               </span>
-              {history.length > pageSize && (
+              {filteredHistory.length > pageSize && (
                 <button
                   type="button"
                   data-testid="profile-toggle-all-history-btn"
@@ -1173,22 +1193,64 @@ export const ProfilePage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-col gap-2.5">
-            {history.length === 0 ? (
-              <div className="py-6 flex flex-col items-center gap-2 text-center">
-                <span className="text-xs font-semibold text-[var(--ink-muted)]">
-                  Chưa có nhật ký nghe nào
-                </span>
+          {history.length > 0 && (
+            <div
+              data-testid="profile-history-filter-tabs"
+              className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+            >
+              {(
+                [
+                  { id: 'all', label: `Tất cả (${history.length})` },
+                  {
+                    id: 'listening',
+                    label: `Đang nghe (${history.filter((i) => (i.progressPercent || 0) < 99).length})`,
+                  },
+                  {
+                    id: 'completed',
+                    label: `Đã xong (${history.filter((i) => (i.progressPercent || 0) >= 99).length})`,
+                  },
+                ] as const
+              ).map((f) => (
                 <button
+                  key={f.id}
                   type="button"
-                  onClick={() => navigate('/library')}
-                  className="btn-comic btn-comic-yellow text-[11px] py-1.5 px-3"
+                  onClick={() => {
+                    setHistoryStatusFilter(f.id);
+                    setHistoryPage(1);
+                    setShowAllHistory(false);
+                  }}
+                  className={`btn-comic text-[11px] py-1 px-2.5 whitespace-nowrap shrink-0 ${
+                    historyStatusFilter === f.id
+                      ? 'btn-comic-primary font-black'
+                      : 'bg-[var(--surface-elevated)]'
+                  }`}
                 >
-                  Khám phá thư viện
+                  {f.label}
                 </button>
-              </div>
-            ) : (
-              <>
+              ))}
+            </div>
+          )}
+
+          {filteredHistory.length === 0 ? (
+            <div className="py-8 flex flex-col items-center gap-2 text-center">
+              <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                {history.length === 0
+                  ? 'Chưa có nhật ký nghe nào'
+                  : 'Không có truyện phù hợp với bộ lọc này'}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  history.length === 0 ? navigate('/library') : setHistoryStatusFilter('all')
+                }
+                className="btn-comic btn-comic-yellow text-[11px] py-1.5 px-3"
+              >
+                {history.length === 0 ? 'Khám phá thư viện' : 'Xem tất cả nhật ký'}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {displayedHistory.map((item) => {
                   const progress = Math.min(100, Math.round((item.progressPercent || 0) * 100) / 100);
                   const title = item.title || 'Truyện Audio';
@@ -1264,23 +1326,27 @@ export const ProfilePage: React.FC = () => {
                     </article>
                   );
                 })}
+              </div>
 
-                {!showAllHistory && (
-                  <Pagination
-                    currentPage={safeHistoryPage}
-                    totalPages={totalHistoryPages}
-                    totalItems={history.length}
-                    pageSize={pageSize}
-                    onPageChange={(p) => setHistoryPage(p)}
-                  />
-                )}
-              </>
-            )}
-          </div>
+              {!showAllHistory && (
+                <Pagination
+                  currentPage={safeHistoryPage}
+                  totalPages={totalHistoryPages}
+                  totalItems={filteredHistory.length}
+                  pageSize={pageSize}
+                  onPageChange={(p) => setHistoryPage(p)}
+                />
+              )}
+            </>
+          )}
         </div>
+      )}
 
-        {/* My Uploaded Stories */}
-        <div className="card-comic p-4 flex flex-col gap-3">
+      {activeContentTab === 'uploads' && (
+        <div
+          className="card-comic p-4 flex flex-col gap-3"
+          data-testid="profile-uploads-section"
+        >
           <div className="flex items-center justify-between pb-2.5 border-b-2 border-[var(--border-ink)]/15 gap-2 flex-wrap">
             <div className="flex items-center gap-2">
               <div className="w-7 h-7 rounded-lg border-2 border-[#111113] bg-[#2A9D8F] text-white flex items-center justify-center shrink-0">
@@ -1289,11 +1355,18 @@ export const ProfilePage: React.FC = () => {
               <span className="font-extrabold text-xs sm:text-sm uppercase text-[var(--ink-primary)]">
                 Truyện Do Bạn Nhập
               </span>
-            </div>
-            <div className="flex items-center gap-2">
               <span className="badge-comic badge-comic-teal text-[9px] font-black">
                 {myAudios.length} BỘ
               </span>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => navigate('/upload')}
+                className="btn-comic btn-comic-yellow text-[10px] py-1 px-2.5 font-black"
+              >
+                + Nhập Link YouTube
+              </button>
               {user?.id && (
                 <button
                   type="button"
@@ -1306,22 +1379,51 @@ export const ProfilePage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex flex-col gap-2.5">
-            {myAudios.length === 0 ? (
-              <div className="py-6 flex flex-col items-center gap-2 text-center">
-                <span className="text-xs font-semibold text-[var(--ink-muted)]">
-                  Bạn chưa nhập video YouTube nào
-                </span>
+          {myAudios.length > 0 && (
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={uploadSearch}
+                onChange={(e) => {
+                  setUploadSearch(e.target.value);
+                  setMyAudiosPage(1);
+                }}
+                placeholder="Lọc nhanh truyện đã nhập..."
+                className="input-comic text-xs py-1.5 flex-1"
+              />
+              {uploadSearch && (
                 <button
                   type="button"
-                  onClick={() => navigate('/upload')}
-                  className="btn-comic btn-comic-yellow text-[11px] py-1.5 px-3"
+                  onClick={() => {
+                    setUploadSearch('');
+                    setMyAudiosPage(1);
+                  }}
+                  className="btn-comic text-[11px] py-1.5 px-2.5 shrink-0"
                 >
-                  + Nhập Link YouTube
+                  Xóa lọc
                 </button>
-              </div>
-            ) : (
-              <>
+              )}
+            </div>
+          )}
+
+          {filteredMyAudios.length === 0 ? (
+            <div className="py-8 flex flex-col items-center gap-2 text-center">
+              <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                {myAudios.length === 0
+                  ? 'Bạn chưa nhập video YouTube nào'
+                  : 'Không tìm thấy truyện phù hợp'}
+              </span>
+              <button
+                type="button"
+                onClick={() => (myAudios.length === 0 ? navigate('/upload') : setUploadSearch(''))}
+                className="btn-comic btn-comic-yellow text-[11px] py-1.5 px-3"
+              >
+                {myAudios.length === 0 ? '+ Nhập Link YouTube' : 'Hiển thị tất cả'}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {paginatedMyAudios.map((audio) => (
                   <article
                     key={audio.id}
@@ -1357,19 +1459,234 @@ export const ProfilePage: React.FC = () => {
                     </span>
                   </article>
                 ))}
+              </div>
 
-                <Pagination
-                  currentPage={safeMyAudiosPage}
-                  totalPages={totalMyAudiosPages}
-                  totalItems={myAudios.length}
-                  pageSize={pageSize}
-                  onPageChange={(p) => setMyAudiosPage(p)}
-                />
-              </>
-            )}
-          </div>
+              <Pagination
+                currentPage={safeMyAudiosPage}
+                totalPages={totalMyAudiosPages}
+                totalItems={filteredMyAudios.length}
+                pageSize={pageSize}
+                onPageChange={(p) => setMyAudiosPage(p)}
+              />
+            </>
+          )}
         </div>
-      </div>
+      )}
+
+      {activeContentTab === 'orders' && (
+        <div className="card-comic p-4 flex flex-col gap-3" data-testid="profile-vip-orders-section">
+          <div className="flex items-center justify-between pb-2.5 border-b-2 border-[var(--border-ink)]/15 gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <div className="w-7 h-7 rounded-lg border-2 border-[#111113] bg-[#8338EC]/15 text-[#8338EC] flex items-center justify-center shrink-0">
+                <ReceiptText className="w-4 h-4" strokeWidth={2.5} />
+              </div>
+              <span className="font-extrabold text-xs sm:text-sm uppercase text-[var(--ink-primary)]">
+                Đơn Hàng &amp; Lịch Sử VIP
+              </span>
+              <span className="badge-comic badge-comic-teal text-[9px] font-black">
+                {paidOrders.length} ĐÃ THANH TOÁN
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/membership')}
+              className="text-[11px] font-extrabold text-[#3A86FF] hover:underline cursor-pointer"
+            >
+              Xem các gói VIP →
+            </button>
+          </div>
+
+          <div
+            data-testid="profile-order-filter-tabs"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5"
+          >
+            {(
+              [
+                { id: 'all', label: `Tất cả (${allOrders.length})` },
+                { id: 'pending', label: `Chờ thanh toán (${activePendingOrder ? 1 : 0})` },
+                { id: 'paid', label: `Đã thanh toán (${paidOrders.length})` },
+                ...(otherOrdersCount > 0
+                  ? [{ id: 'other', label: `Đã hủy / Khác (${otherOrdersCount})` } as const]
+                  : []),
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                data-testid={`profile-order-filter-${f.id}`}
+                onClick={() => {
+                  setOrderStatusFilter(f.id);
+                  setOrdersPage(1);
+                }}
+                className={`btn-comic text-[11px] py-1 px-2.5 whitespace-nowrap shrink-0 ${
+                  orderStatusFilter === f.id
+                    ? 'btn-comic-primary font-black'
+                    : 'bg-[var(--surface-elevated)]'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Active Unexpired Pending Order Card */}
+          {activePendingOrder && (orderStatusFilter === 'all' || orderStatusFilter === 'pending') && (
+            <div
+              data-testid="profile-pending-vip-order"
+              className="card-comic-sm p-3.5 bg-[#FFF8CC] text-[#111113] border-2 border-[#111113] flex flex-col gap-2.5"
+            >
+              <div className="flex items-start justify-between gap-2 flex-wrap">
+                <div className="flex flex-col min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="badge-comic badge-comic-yellow text-[9px] font-black">
+                      ĐANG CHỜ THANH TOÁN
+                    </span>
+                    <span className="badge-comic badge-comic-red text-[9px] font-mono font-black inline-flex items-center gap-1">
+                      <Timer className="w-3 h-3" strokeWidth={2.5} />
+                      <span>{formatCountdown(pendingRemainingSec)}</span>
+                    </span>
+                  </div>
+                  <span className="font-extrabold text-sm mt-1">
+                    {activePendingOrder.packageName || activePendingOrder.packageId}
+                    {activePendingOrder.durationDays ? ` (+${activePendingOrder.durationDays} ngày)` : ''}
+                  </span>
+                  <span className="text-[11px] font-mono font-semibold text-[#111113]/75">
+                    Mã đơn: {activePendingOrder.orderCode}
+                  </span>
+                </div>
+
+                <div className="text-right shrink-0">
+                  <span className="font-comic font-extrabold text-lg text-[#E63946]">
+                    {formatVND(activePendingOrder.priceVND || activePendingOrder.amount || 0)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-[#111113]/20">
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate(`/membership?orderCode=${encodeURIComponent(activePendingOrder.orderCode)}`)
+                  }
+                  className="btn-comic btn-comic-yellow text-xs py-1.5 px-3 font-black"
+                >
+                  <QrCode className="w-3.5 h-3.5" strokeWidth={2.5} />
+                  <span>Tiếp Tục Thanh Toán QR</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCheckPendingOrder}
+                  disabled={isCheckingOrder}
+                  className="btn-comic btn-comic-teal text-xs py-1.5 px-3 font-bold"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${isCheckingOrder ? 'animate-spin' : ''}`}
+                    strokeWidth={2.5}
+                  />
+                  <span>{isCheckingOrder ? 'Đang kiểm tra...' : 'Kiểm Tra'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrderDetail(activePendingOrder)}
+                  className="btn-comic text-xs py-1.5 px-3 font-bold bg-white text-[#111113]"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Xem chi tiết</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCancelPendingOrder}
+                  disabled={cancelOrderMutation.isPending}
+                  className="btn-comic btn-comic-red text-xs py-1.5 px-3 font-bold ml-auto"
+                >
+                  <X className="w-3.5 h-3.5" strokeWidth={2.5} />
+                  <span>Hủy Đơn</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Filtered VIP Order History */}
+          {filteredOrderHistory.length === 0 ? (
+            !(activePendingOrder && (orderStatusFilter === 'all' || orderStatusFilter === 'pending')) && (
+              <div className="card-comic-sm p-3 bg-[var(--surface-elevated)] flex items-center justify-between gap-3 flex-wrap">
+                <span className="text-xs font-semibold text-[var(--ink-muted)]">
+                  {orderStatusFilter === 'pending'
+                    ? 'Hiện không có đơn nào đang chờ thanh toán.'
+                    : isVipOrAdmin
+                      ? `Tài khoản ${user?.role} đang được mở toàn bộ đặc quyền VIP.`
+                      : 'Bạn chưa có giao dịch nâng cấp VIP nào phù hợp.'}
+                </span>
+                {!isVipOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/membership')}
+                    className="btn-comic btn-comic-yellow text-xs py-1.5 px-3.5 font-black shrink-0"
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    <span>Đăng Ký VIP Ngay</span>
+                  </button>
+                )}
+              </div>
+            )
+          ) : (
+            <div className="flex flex-col gap-2" data-testid="profile-paid-vip-history">
+              {paginatedOrders.map((order) => {
+                const statusMeta = getOrderHistoryStatusMeta(order.status);
+                return (
+                  <div
+                    key={order.orderCode}
+                    className="card-comic-sm p-3 bg-[var(--surface-elevated)] flex items-center justify-between gap-3 flex-wrap"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl border-2 border-[#111113] bg-[#2A9D8F] text-white flex items-center justify-center shrink-0 shadow-comic-sm">
+                        <CheckCircle2 className="w-4 h-4" strokeWidth={2.5} />
+                      </div>
+                      <div className="flex flex-col min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-extrabold text-xs text-[var(--ink-primary)] truncate">
+                            {order.packageName || order.packageId}
+                          </span>
+                          <span className={`badge-comic ${statusMeta.badgeClass} text-[8px] py-0 px-1.5 font-black`}>
+                            {statusMeta.label}
+                          </span>
+                        </div>
+                        <span className="text-[11px] font-semibold text-[var(--ink-secondary)] mt-0.5">
+                          +{order.durationDays || 30} ngày ·{' '}
+                          <strong className="text-[#E63946]">
+                            {formatVND(order.priceVND || order.amount || 0)}
+                          </strong>
+                        </span>
+                        <span className="text-[10px] font-mono text-[var(--ink-muted)]">
+                          Mã: {order.orderCode} · {formatPaidDate(order.paidAt || order.createdAt)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderDetail(order)}
+                      data-testid={`view-order-detail-${order.orderCode}`}
+                      className="btn-comic btn-comic-primary text-[11px] py-1.5 px-3 font-bold shrink-0"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Xem chi tiết</span>
+                    </button>
+                  </div>
+                );
+              })}
+
+              <Pagination
+                currentPage={safeOrdersPage}
+                totalPages={totalOrdersPages}
+                totalItems={filteredOrderHistory.length}
+                pageSize={pageSize}
+                onPageChange={(p) => setOrdersPage(p)}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Edit Name Modal */}
       <Modal
@@ -1440,6 +1757,16 @@ export const ProfilePage: React.FC = () => {
           Bạn có chắc chắn muốn đăng xuất khỏi ứng dụng?
         </p>
       </Modal>
+
+      {/* Cover Wallpaper Modal */}
+      <CoverImageModal
+        isOpen={isCoverOpen}
+        onClose={() => setIsCoverOpen(false)}
+        coverInput={coverInput}
+        onChangeCoverInput={setCoverInput}
+        currentCoverUrl={user?.coverUrl}
+        onSave={handleUpdateCover}
+      />
 
       {/* Order Receipt Detail Modal */}
       <OrderDetailModal

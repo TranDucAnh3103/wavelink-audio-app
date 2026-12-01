@@ -391,3 +391,87 @@ func ResolveBankNameByBIN(bin string, fallback string) string {
 	}
 	return "VietQR / payOS"
 }
+
+var bankBINAliases = []struct {
+	keywords []string
+	bin      string
+}{
+	{[]string{"vietcombank", "vcb", "ngoại thương", "ngoai thuong"}, "970436"},
+	{[]string{"techcombank", "tcb", "kỹ thương", "ky thuong"}, "970407"},
+	{[]string{"vietinbank", "ctg", "công thương", "cong thuong"}, "970415"},
+	{[]string{"bidv", "đầu tư và phát triển", "dau tu va phat trien"}, "970418"},
+	{[]string{"acb", "á châu", "a chau"}, "970416"},
+	{[]string{"vpbank", "vpb", "việt nam thịnh vượng", "viet nam thinh vuong"}, "970432"},
+	{[]string{"tpbank", "tpb", "tiên phong", "tien phong"}, "970423"},
+	{[]string{"sacombank", "stb", "sài gòn thương tín", "sai gon thuong tin"}, "970403"},
+	{[]string{"agribank", "nông nghiệp", "nong nghiep"}, "970405"},
+	{[]string{"ocb", "phương đông", "phuong dong"}, "970448"},
+	{[]string{"hdbank", "hdb", "phát triển tp", "phat trien tp"}, "970437"},
+	{[]string{"vib", "quốc tế", "quoc te"}, "970441"},
+	{[]string{"msb", "hàng hải", "hang hai"}, "970426"},
+	{[]string{"shb", "sài gòn - hà nội", "sai gon - ha noi"}, "970443"},
+	{[]string{"bvbank", "timo"}, "970454"},
+	{[]string{"eximbank", "eib"}, "970431"},
+	{[]string{"nam a", "nam á"}, "970428"},
+	{[]string{"lpbank", "lienviet", "liên việt"}, "970449"},
+	{[]string{"seabank", "seab", "đông nam á", "dong nam a"}, "970440"},
+	{[]string{"abbank", "an bình", "an binh"}, "970425"},
+	{[]string{"pvcombank"}, "970412"},
+	{[]string{"bac a", "bắc á"}, "970409"},
+	{[]string{"ncb", "quốc dân", "quoc dan"}, "970419"},
+	{[]string{"kienlong"}, "970452"},
+	{[]string{"cake"}, "546034"},
+	{[]string{"ubank"}, "546035"},
+	{[]string{"mb bank", "mbbank", "mbb", "quân đội", "quan doi", "mb"}, "970422"},
+}
+
+// ResolveBINByBankName resolves a Vietnamese bank BIN from its display name or abbreviation.
+func ResolveBINByBankName(bankName string) string {
+	lower := strings.ToLower(strings.TrimSpace(bankName))
+	if lower == "" {
+		return "970422"
+	}
+	for bin := range vnBankByBIN {
+		if lower == bin {
+			return bin
+		}
+	}
+	// Tokenize on spaces/punctuation for short abbreviations like "mb", "acb", "vib", "ocb", "msb", "shb", "ncb"
+	tokens := strings.FieldsFunc(lower, func(r rune) bool {
+		return r == ' ' || r == '(' || r == ')' || r == '-' || r == '/' || r == ',' || r == '.'
+	})
+	hasToken := func(tok string) bool {
+		for _, t := range tokens {
+			if t == tok {
+				return true
+			}
+		}
+		return false
+	}
+	for _, entry := range bankBINAliases {
+		for _, kw := range entry.keywords {
+			if len(kw) <= 3 {
+				if hasToken(kw) {
+					return entry.bin
+				}
+			} else if strings.Contains(lower, kw) {
+				return entry.bin
+			}
+		}
+	}
+	return "970422"
+}
+
+// IsKnownBankBIN reports whether bin is a 6-digit numeric Vietnamese bank BIN.
+func IsValidBankBIN(bin string) bool {
+	b := strings.TrimSpace(bin)
+	if len(b) != 6 {
+		return false
+	}
+	for _, ch := range b {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}

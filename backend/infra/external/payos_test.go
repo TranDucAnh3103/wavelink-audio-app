@@ -146,3 +146,19 @@ func TestSanitizePayOSBuyerEmail(t *testing.T) {
 		t.Fatalf("expected valid email preserved, got %q", got)
 	}
 }
+
+func TestResolveBINByBankName(t *testing.T) {
+	cases := map[string]string{
+		"Vietcombank (Ngoại Thương)": "970436",
+		"Techcombank":                "970407",
+		"Sacombank":                  "970403",
+		"Eximbank":                   "970431",
+		"ACB":                        "970416",
+		"MB Bank (Quân Đội)":         "970422",
+	}
+	for name, want := range cases {
+		if got := ResolveBINByBankName(name); got != want {
+			t.Fatalf("ResolveBINByBankName(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

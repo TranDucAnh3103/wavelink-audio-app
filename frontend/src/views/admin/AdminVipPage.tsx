@@ -1,11 +1,10 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Landmark, Tag, RotateCcw, Save, Plus, X } from 'lucide-react';
+import { Landmark, Tag, RotateCcw, Save, Plus, X, Lock, Trash2, ShieldCheck } from 'lucide-react';
 import {
   useMembershipPackages,
   usePaymentInfo,
-  useUpdatePaymentInfo,
   useUpdatePackages,
   useResetPackages,
 } from '@/hooks/useMembership';
@@ -18,64 +17,41 @@ import { errMessage } from '@/lib/adminFormat';
 import { AdminVipSkeleton } from '@/components/common/Skeletons';
 import { AdminPage, Field, PageTitle } from '@/components/admin/AdminUI';
 
-const BANK_BIN_MAP: Array<[RegExp, string]> = [
-  [/vietcombank|\bvcb\b/i, '970436'],
-  [/techcombank|\btcb\b/i, '970407'],
-  [/bidv/i, '970418'],
-  [/vietinbank|\bctg\b/i, '970415'],
-  [/\bacb\b/i, '970416'],
-  [/tpbank|\btpb\b/i, '970423'],
-  [/vpbank|\bvpb\b/i, '970432'],
-  [/sacombank|\bstb\b/i, '970403'],
-  [/hdbank|\bhdb\b/i, '970437'],
-  [/\bvib\b/i, '970441'],
-  [/\bocb\b/i, '970448'],
-  [/\bmsb\b/i, '970426'],
-  [/\bshb\b/i, '970443'],
-  [/eximbank|\beib\b/i, '970431'],
-  [/seabank|\bseab\b/i, '970440'],
-  [/mb\s*bank|\bmbb\b|\bmb\b/i, '970422'],
-];
-
-function resolveBankBin(bankName: string): string {
-  const trimmed = bankName.trim();
-  for (const [pattern, bin] of BANK_BIN_MAP) {
-    if (pattern.test(trimmed)) return bin;
-  }
-  return '970422';
-}
-
 type VipTab = 'packages' | 'bank';
+
+const PACKAGE_ID_REGEX = /^[A-Z0-9_-]{2,30}$/;
+
+type EditablePackage = Omit<MembershipPackage, 'priceVND' | 'durationDays' | 'originalCost'> & {
+  priceVND: number | '';
+  durationDays: number | '';
+  originalCost: number | '';
+  isNew?: boolean;
+};
+
+function toEditablePackages(list: MembershipPackage[]): EditablePackage[] {
+  return list.map((p) => ({
+    ...p,
+    priceVND: p.priceVND || p.amount || 0,
+    durationDays: p.durationDays || 30,
+    originalCost: p.originalCost || 0,
+    perks: Array.isArray(p.perks) ? [...p.perks] : [],
+  }));
+}
 
 export const AdminVipPage: React.FC = () => {
   const { data: serverPackages = [], isLoading: pkgsLoading } = useMembershipPackages();
   const { data: serverPaymentInfo, isLoading: payLoading } = usePaymentInfo();
 
-  const updatePaymentInfo = useUpdatePaymentInfo();
   const updatePackages = useUpdatePackages();
   const resetPackages = useResetPackages();
 
   const [tab, setTab] = useState<VipTab>('packages');
   const [resetOpen, setResetOpen] = useState(false);
-
-  const [bankName, setBankName] = useState('');
-  const [accountNumber, setAccountNumber] = useState('');
-  const [accountName, setAccountName] = useState('');
-  const [notePrefix, setNotePrefix] = useState('VIP');
-  const [packages, setPackages] = useState<MembershipPackage[]>([]);
-
-  useEffect(() => {
-    if (serverPaymentInfo) {
-      setBankName(serverPaymentInfo.bankName || '');
-      setAccountNumber(serverPaymentInfo.accountNumber || '');
-      setAccountName(serverPaymentInfo.accountName || '');
-      setNotePrefix(serverPaymentInfo.notePrefix || 'VIP');
-    }
-  }, [serverPaymentInfo]);
+  const [packages, setPackages] = useState<EditablePackage[]>([]);
 
   useEffect(() => {
     if (serverPackages.length > 0) {
-      setPackages(JSON.parse(JSON.stringify(serverPackages)));
+      setPackages(toEditablePackages(serverPackages));
     }
   }, [serverPackages]);
 
@@ -84,32 +60,69 @@ export const AdminVipPage: React.FC = () => {
     180
   );
 
-  const saveBank = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!bankName.trim() || !accountNumber.trim() || !accountName.trim()) {
-      toast.error('Vui lòng điền đầy đủ ngân hàng, số tài khoản và chủ tài khoản');
-      return;
-    }
-    try {
-      await updatePaymentInfo.mutateAsync({
-        bankName: bankName.trim(),
-        accountNumber: accountNumber.trim(),
-        accountName: accountName.trim().toUpperCase(),
-        notePrefix: notePrefix.trim().toUpperCase() || 'VIP',
-      });
-      toast.success('Đã lưu thông tin thanh toán');
-    } catch (err) {
-      toast.error(errMessage(err, 'Không thể lưu thông tin thanh toán'));
-    }
-  };
-
-  const updateField = (index: number, field: keyof MembershipPackage, val: unknown) =>
+  const updateField = (index: number, field: keyof EditablePackage, val: unknown) =>
     setPackages((prev) => prev.map((pkg, idx) => (idx === index ? { ...pkg, [field]: val } : pkg)));
 
-  const updatePrice = (index: number, val: number) =>
+  const updateNumericField = (
+    index: number,
+    field: 'priceVND' | 'durationDays' | 'originalCost',
+    raw: string
+  ) => {
+    if (raw === '') {
+      updateField(index, field, '');
+      return;
+    }
+    const parsed = Math.floor(Number(raw));
+    if (Number.isNaN(parsed) || parsed < 0) return;
     setPackages((prev) =>
-      prev.map((pkg, idx) => (idx === index ? { ...pkg, priceVND: val, amount: val } : pkg))
+      prev.map((pkg, idx) =>
+        idx === index
+          ? {
+              ...pkg,
+              [field]: parsed,
+              ...(field === 'priceVND' ? { amount: parsed } : {}),
+            }
+          : pkg
+      )
     );
+  };
+
+  const addPackage = () => {
+    if (packages.length >= 20) {
+      toast.error('Tối đa 20 gói VIP trong hệ thống');
+      return;
+    }
+    const existingIds = new Set(packages.map((p) => p.id.toUpperCase()));
+    let seq = packages.length + 1;
+    let nextId = `VIP_CUSTOM_${seq}`;
+    while (existingIds.has(nextId)) {
+      seq += 1;
+      nextId = `VIP_CUSTOM_${seq}`;
+    }
+    setPackages((prev) => [
+      ...prev,
+      {
+        id: nextId,
+        name: `Gói VIP Mới ${seq}`,
+        priceVND: 99000,
+        amount: 99000,
+        durationDays: 60,
+        originalCost: 0,
+        discount: '',
+        description: 'Gói hội viên VIP tùy chỉnh',
+        perks: ['Mở khóa 100% truyện độc quyền VIP'],
+        isNew: true,
+      },
+    ]);
+  };
+
+  const removePackage = (index: number) => {
+    if (packages.length <= 1) {
+      toast.error('Phải có ít nhất 1 gói VIP trong hệ thống');
+      return;
+    }
+    setPackages((prev) => prev.filter((_, idx) => idx !== index));
+  };
 
   const updatePerk = (pkgIndex: number, perkIndex: number, val: string) =>
     setPackages((prev) =>
@@ -120,12 +133,18 @@ export const AdminVipPage: React.FC = () => {
       )
     );
 
-  const addPerk = (pkgIndex: number) =>
+  const addPerk = (pkgIndex: number) => {
+    const currentCount = packages[pkgIndex]?.perks?.length || 0;
+    if (currentCount >= 20) {
+      toast.error('Mỗi gói chỉ được tối đa 20 đặc quyền');
+      return;
+    }
     setPackages((prev) =>
       prev.map((pkg, i) =>
         i === pkgIndex ? { ...pkg, perks: [...(pkg.perks || []), ''] } : pkg
       )
     );
+  };
 
   const removePerk = (pkgIndex: number, perkIndex: number) =>
     setPackages((prev) =>
@@ -137,28 +156,93 @@ export const AdminVipPage: React.FC = () => {
     );
 
   const savePackages = async () => {
+    if (packages.length === 0) {
+      toast.error('Danh sách gói VIP không được để trống');
+      return;
+    }
+    if (packages.length > 20) {
+      toast.error('Tối đa 20 gói VIP trong hệ thống');
+      return;
+    }
+
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    const sanitized: MembershipPackage[] = [];
+
     for (let i = 0; i < packages.length; i++) {
       const p = packages[i];
-      const price = p.priceVND || p.amount || 0;
-      if (!p.name?.trim()) {
-        toast.error(`Gói thứ ${i + 1} chưa có tên`);
+      const cleanId = (p.id || '').trim().toUpperCase();
+      const cleanName = (p.name || '').trim();
+      const cleanDesc = (p.description || '').trim();
+      const cleanDiscount = (p.discount || '').trim();
+      const price = p.priceVND === '' ? 0 : Number(p.priceVND) || 0;
+      const days = p.durationDays === '' ? 0 : Number(p.durationDays) || 0;
+      const orig = p.originalCost === '' ? 0 : Number(p.originalCost) || 0;
+
+      if (!PACKAGE_ID_REGEX.test(cleanId)) {
+        toast.error(`Mã gói thứ ${i + 1} chỉ được gồm 2–30 ký tự A-Z, 0-9, '_' hoặc '-'`);
         return;
       }
-      if (!p.durationDays || p.durationDays < 1) {
-        toast.error(`Gói "${p.name}" phải có thời hạn tối thiểu 1 ngày`);
+      if (cleanName.length < 2 || cleanName.length > 100) {
+        toast.error(`Tên gói "${cleanId}" phải từ 2 đến 100 ký tự`);
         return;
       }
-      if (price < 2000) {
-        toast.error(`Gói "${p.name}" phải có giá tối thiểu 2.000đ`);
+      if (seenIds.has(cleanId)) {
+        toast.error(`Mã gói "${cleanId}" bị trùng`);
         return;
       }
+      if (seenNames.has(cleanName.toLowerCase())) {
+        toast.error(`Tên gói "${cleanName}" bị trùng`);
+        return;
+      }
+      seenIds.add(cleanId);
+      seenNames.add(cleanName.toLowerCase());
+
+      if (!Number.isInteger(days) || days < 1 || days > 3650) {
+        toast.error(`Gói "${cleanName}" phải có thời hạn từ 1 đến 3.650 ngày`);
+        return;
+      }
+      if (!Number.isInteger(price) || price < 2000 || price > 100_000_000) {
+        toast.error(`Gói "${cleanName}" phải có giá từ 2.000đ đến 100.000.000đ`);
+        return;
+      }
+      if (!Number.isInteger(orig) || orig < 0 || orig > 500_000_000) {
+        toast.error(`Giá gốc của gói "${cleanName}" không hợp lệ`);
+        return;
+      }
+      if (orig > 0 && orig < price) {
+        toast.error(`Giá gốc của gói "${cleanName}" không được nhỏ hơn giá bán`);
+        return;
+      }
+      if (cleanDesc.length > 300) {
+        toast.error(`Mô tả của gói "${cleanName}" tối đa 300 ký tự`);
+        return;
+      }
+      if (cleanDiscount.length > 80) {
+        toast.error(`Nhãn ưu đãi của gói "${cleanName}" tối đa 80 ký tự`);
+        return;
+      }
+
+      const cleanPerks = (p.perks || []).map((x) => x.trim()).filter(Boolean);
+      if (cleanPerks.some((x) => x.length > 200)) {
+        toast.error(`Mỗi đặc quyền của gói "${cleanName}" tối đa 200 ký tự`);
+        return;
+      }
+
+      sanitized.push({
+        id: cleanId,
+        name: cleanName,
+        priceVND: price,
+        amount: price,
+        durationDays: days,
+        originalCost: orig,
+        discount: cleanDiscount,
+        description: cleanDesc,
+        perks: cleanPerks,
+      });
     }
+
     try {
-      const sanitized = packages.map(({ isLocked: _l, isCurrent: _c, canUpgrade: _u, ...rest }) => ({
-        ...rest,
-        name: rest.name.trim(),
-        perks: (rest.perks || []).map((p) => p.trim()).filter(Boolean),
-      }));
       await updatePackages.mutateAsync(sanitized);
       toast.success('Đã lưu cấu hình gói VIP');
     } catch (err) {
@@ -185,12 +269,7 @@ export const AdminVipPage: React.FC = () => {
     );
   }
 
-  const bankBin = resolveBankBin(bankName);
-  const qrUrl = accountNumber.trim()
-    ? `https://img.vietqr.io/image/${bankBin}-${encodeURIComponent(accountNumber.trim())}-compact2.png?amount=49000&addInfo=${encodeURIComponent(
-        `${notePrefix.trim() || 'VIP'}-12345`
-      )}&accountName=${encodeURIComponent(accountName.trim())}`
-    : '';
+  const payosActive = Boolean(serverPaymentInfo?.payosConfigured);
 
   return (
     <AdminPage active="vip">
@@ -199,6 +278,14 @@ export const AdminVipPage: React.FC = () => {
         action={
           tab === 'packages' ? (
             <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={addPackage}
+                className="btn-comic text-xs py-2 px-2.5 min-h-[40px]"
+              >
+                <Plus className="w-4 h-4" />
+                <span className="hidden sm:inline">Thêm gói</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setResetOpen(true)}
@@ -246,185 +333,235 @@ export const AdminVipPage: React.FC = () => {
               : 'text-[var(--ink-secondary)]'
           )}
         >
-          <Landmark className="w-4 h-4" /> VietQR
+          <Landmark className="w-4 h-4" /> PayOS (Chỉ xem)
         </button>
       </div>
 
       {tab === 'packages' ? (
         <div className="flex flex-col gap-4">
-          {packages.map((pkg, pIdx) => (
-            <div key={pkg.id} className="card-comic p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-ink)]/25">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="badge-comic badge-comic-yellow text-[10px] font-black shrink-0">
-                    {pkg.id}
-                  </span>
-                  <span className="font-extrabold text-sm text-[var(--ink-primary)] truncate">
-                    {pkg.name}
-                  </span>
-                </div>
-                <span className="font-mono font-black text-sm text-[#E63946] shrink-0">
-                  {formatVND(pkg.priceVND || pkg.amount || 0)}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                <Field label="Tên gói">
-                  <input
-                    type="text"
-                    value={pkg.name}
-                    onChange={(e) => updateField(pIdx, 'name', e.target.value)}
-                    className="input-comic text-sm font-bold min-h-[42px]"
-                  />
-                </Field>
-                <Field label="Giá bán (VNĐ)">
-                  <input
-                    type="number"
-                    min={0}
-                    value={pkg.priceVND || pkg.amount || 0}
-                    onChange={(e) => updatePrice(pIdx, Math.max(0, Number(e.target.value) || 0))}
-                    className="input-comic text-sm font-mono font-bold min-h-[42px]"
-                  />
-                </Field>
-                <Field label="Thời hạn (ngày)">
-                  <input
-                    type="number"
-                    min={1}
-                    value={pkg.durationDays}
-                    onChange={(e) =>
-                      updateField(pIdx, 'durationDays', Math.max(1, Number(e.target.value) || 1))
-                    }
-                    className="input-comic text-sm font-mono font-bold min-h-[42px]"
-                  />
-                </Field>
-                <Field label="Giá gốc (VNĐ)">
-                  <input
-                    type="number"
-                    min={0}
-                    value={pkg.originalCost || 0}
-                    onChange={(e) =>
-                      updateField(pIdx, 'originalCost', Math.max(0, Number(e.target.value) || 0))
-                    }
-                    className="input-comic text-sm font-mono font-bold min-h-[42px]"
-                  />
-                </Field>
-                <Field label="Nhãn ưu đãi">
-                  <input
-                    type="text"
-                    value={pkg.discount || ''}
-                    onChange={(e) => updateField(pIdx, 'discount', e.target.value)}
-                    className="input-comic text-sm font-bold min-h-[42px]"
-                  />
-                </Field>
-                <Field label="Mô tả">
-                  <input
-                    type="text"
-                    value={pkg.description}
-                    onChange={(e) => updateField(pIdx, 'description', e.target.value)}
-                    className="input-comic text-sm min-h-[42px]"
-                  />
-                </Field>
-              </div>
-
-              <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border-ink)]/20">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-extrabold uppercase text-[var(--ink-secondary)]">
-                    Đặc quyền ({pkg.perks?.length || 0})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => addPerk(pIdx)}
-                    className="btn-comic text-xs py-1 px-2.5 min-h-[34px]"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Thêm
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  {(pkg.perks || []).map((perk, perkIdx) => (
-                    <div key={perkIdx} className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={perk}
-                        onChange={(e) => updatePerk(pIdx, perkIdx, e.target.value)}
-                        className="input-comic text-xs py-2 flex-1 min-h-[40px]"
-                      />
+          {packages.map((pkg, pIdx) => {
+            const displayPrice = pkg.priceVND === '' ? 0 : Number(pkg.priceVND) || 0;
+            return (
+              <div key={`${pIdx}-${pkg.isNew ? 'new' : pkg.id}`} className="card-comic p-4 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-ink)]/25">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="badge-comic badge-comic-yellow text-[10px] font-black shrink-0">
+                      {pkg.id || 'MÃ GÓI'}
+                    </span>
+                    <span className="font-extrabold text-sm text-[var(--ink-primary)] truncate">
+                      {pkg.name || 'Gói chưa đặt tên'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono font-black text-sm text-[#E63946]">
+                      {formatVND(displayPrice)}
+                    </span>
+                    {packages.length > 1 && (
                       <button
                         type="button"
-                        onClick={() => removePerk(pIdx, perkIdx)}
-                        aria-label="Xóa đặc quyền"
-                        className="w-10 h-10 rounded-lg border-2 border-[var(--border-ink)] bg-[var(--surface-card)] flex items-center justify-center text-[#E63946] shrink-0 cursor-pointer"
+                        onClick={() => removePackage(pIdx)}
+                        aria-label={`Xóa gói ${pkg.name || pkg.id}`}
+                        className="w-8 h-8 rounded-lg border-2 border-[var(--border-ink)] bg-[var(--surface-card)] flex items-center justify-center text-[#E63946] cursor-pointer"
                       >
-                        <X className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
-                    </div>
-                  ))}
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <Field label="Mã gói (A-Z, 0-9, _)">
+                    <input
+                      type="text"
+                      value={pkg.id}
+                      maxLength={30}
+                      onChange={(e) =>
+                        updateField(
+                          pIdx,
+                          'id',
+                          e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, '')
+                        )
+                      }
+                      className="input-comic text-sm font-mono font-bold min-h-[42px]"
+                    />
+                  </Field>
+                  <Field label="Tên gói">
+                    <input
+                      type="text"
+                      value={pkg.name}
+                      maxLength={100}
+                      onChange={(e) => updateField(pIdx, 'name', e.target.value)}
+                      className="input-comic text-sm font-bold min-h-[42px]"
+                    />
+                  </Field>
+                  <Field label="Giá bán (VNĐ, tối thiểu 2.000đ)">
+                    <input
+                      type="number"
+                      min={2000}
+                      max={100000000}
+                      value={pkg.priceVND}
+                      onChange={(e) => updateNumericField(pIdx, 'priceVND', e.target.value)}
+                      className="input-comic text-sm font-mono font-bold min-h-[42px]"
+                    />
+                  </Field>
+                  <Field label="Thời hạn (1–3.650 ngày)">
+                    <input
+                      type="number"
+                      min={1}
+                      max={3650}
+                      value={pkg.durationDays}
+                      onChange={(e) => updateNumericField(pIdx, 'durationDays', e.target.value)}
+                      className="input-comic text-sm font-mono font-bold min-h-[42px]"
+                    />
+                  </Field>
+                  <Field label="Giá gốc (VNĐ, 0 nếu không giảm)">
+                    <input
+                      type="number"
+                      min={0}
+                      max={500000000}
+                      value={pkg.originalCost}
+                      onChange={(e) => updateNumericField(pIdx, 'originalCost', e.target.value)}
+                      className="input-comic text-sm font-mono font-bold min-h-[42px]"
+                    />
+                  </Field>
+                  <Field label="Nhãn ưu đãi">
+                    <input
+                      type="text"
+                      value={pkg.discount || ''}
+                      maxLength={80}
+                      onChange={(e) => updateField(pIdx, 'discount', e.target.value)}
+                      className="input-comic text-sm font-bold min-h-[42px]"
+                    />
+                  </Field>
+                  <div className="md:col-span-3">
+                    <Field label="Mô tả">
+                      <input
+                        type="text"
+                        value={pkg.description}
+                        maxLength={300}
+                        onChange={(e) => updateField(pIdx, 'description', e.target.value)}
+                        className="input-comic text-sm min-h-[42px]"
+                      />
+                    </Field>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border-ink)]/20">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold uppercase text-[var(--ink-secondary)]">
+                      Đặc quyền ({pkg.perks?.length || 0}/20)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => addPerk(pIdx)}
+                      className="btn-comic text-xs py-1 px-2.5 min-h-[34px]"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Thêm
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    {(pkg.perks || []).map((perk, perkIdx) => (
+                      <div key={perkIdx} className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={perk}
+                          maxLength={200}
+                          onChange={(e) => updatePerk(pIdx, perkIdx, e.target.value)}
+                          className="input-comic text-xs py-2 flex-1 min-h-[40px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removePerk(pIdx, perkIdx)}
+                          aria-label="Xóa đặc quyền"
+                          className="w-10 h-10 rounded-lg border-2 border-[var(--border-ink)] bg-[var(--surface-card)] flex items-center justify-center text-[#E63946] shrink-0 cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ) : (
-        <form onSubmit={saveBank} className="card-comic p-4 flex flex-col gap-3.5 max-w-2xl">
+        <div className="card-comic p-4 flex flex-col gap-3.5 max-w-2xl" data-testid="admin-payos-readonly-panel">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#2A9D8F]" strokeWidth={2.5} />
+              <span className="font-extrabold text-sm uppercase text-[var(--ink-primary)]">
+                Thông Tin Ngân Hàng &amp; PayOS
+              </span>
+            </div>
+            <span
+              className={cn(
+                'badge-comic text-[10px] font-black',
+                payosActive ? 'badge-comic-teal' : 'badge-comic-yellow'
+              )}
+            >
+              {payosActive ? 'PAYOS ĐANG HOẠT ĐỘNG' : 'CHẾ ĐỘ DEV (KHÔNG PHẢI PAYOS LIVE)'}
+            </span>
+          </div>
+
+          <div className="card-comic-sm p-3 bg-[var(--surface-accent-soft)] flex items-start gap-2.5 text-xs font-semibold text-[var(--ink-primary)]">
+            <Lock className="w-4 h-4 text-[#E63946] shrink-0 mt-0.5" strokeWidth={2.5} />
+            <span className="leading-relaxed">
+              Ngân hàng và số tài khoản thanh toán thuộc quyền quản lý của cổng <strong>payOS</strong> (cấu hình trên PayOS Merchant Dashboard / biến môi trường máy chủ) nên <strong>không thể chỉnh sửa</strong> tại trang quản trị.
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <Field label="Ngân hàng">
+            <Field label="Ngân hàng (PayOS)">
               <input
                 type="text"
-                value={bankName}
-                onChange={(e) => setBankName(e.target.value)}
-                className="input-comic text-sm font-bold min-h-[44px]"
-                required
+                value={
+                  payosActive
+                    ? 'Tự động theo ngân hàng liên kết payOS'
+                    : serverPaymentInfo?.bankName || 'MB Bank (Quân Đội)'
+                }
+                readOnly
+                disabled
+                className="input-comic text-sm font-bold min-h-[44px] opacity-75 cursor-not-allowed"
               />
             </Field>
-            <Field label="Số tài khoản">
+            <Field label="Số tài khoản (PayOS)">
               <input
                 type="text"
-                value={accountNumber}
-                onChange={(e) => setAccountNumber(e.target.value)}
-                className="input-comic text-sm font-mono font-bold min-h-[44px]"
-                required
+                value={
+                  payosActive
+                    ? 'Tài khoản ảo (VA) do payOS cấp theo từng đơn'
+                    : serverPaymentInfo?.accountNumber || '0987654321'
+                }
+                readOnly
+                disabled
+                className="input-comic text-sm font-mono font-bold min-h-[44px] opacity-75 cursor-not-allowed"
               />
             </Field>
-            <Field label="Chủ tài khoản">
+            <Field label="Chủ tài khoản (PayOS)">
               <input
                 type="text"
-                value={accountName}
-                onChange={(e) => setAccountName(e.target.value)}
-                className="input-comic text-sm font-bold uppercase min-h-[44px]"
-                required
+                value={
+                  payosActive
+                    ? 'Theo tài khoản Merchant payOS'
+                    : serverPaymentInfo?.accountName || 'COMIC AUDIO HUB'
+                }
+                readOnly
+                disabled
+                className="input-comic text-sm font-bold uppercase min-h-[44px] opacity-75 cursor-not-allowed"
               />
             </Field>
-            <Field label="Tiền tố nội dung">
+            <Field label="Thời hạn mỗi đơn QR">
               <input
                 type="text"
-                value={notePrefix}
-                onChange={(e) => setNotePrefix(e.target.value)}
-                className="input-comic text-sm font-mono font-bold uppercase min-h-[44px]"
+                value="15 phút (tự hủy nếu chưa thanh toán)"
+                readOnly
+                disabled
+                className="input-comic text-sm font-mono font-bold min-h-[44px] opacity-75 cursor-not-allowed"
               />
             </Field>
           </div>
-
-          {qrUrl && (
-            <div className="card-comic-sm p-3 bg-[var(--surface-elevated)] flex items-center gap-3">
-              <div className="w-20 h-20 rounded-lg border-2 border-[var(--border-ink)] bg-white p-1 shrink-0 overflow-hidden">
-                <img src={qrUrl} alt="VietQR" className="w-full h-full object-contain" />
-              </div>
-              <div className="flex flex-col min-w-0 text-xs font-semibold text-[var(--ink-secondary)] gap-0.5">
-                <span className="font-extrabold text-[var(--ink-primary)] truncate">{bankName}</span>
-                <span className="font-mono truncate">{accountNumber}</span>
-                <span className="truncate uppercase">{accountName}</span>
-              </div>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={updatePaymentInfo.isPending}
-            className="btn-comic btn-comic-teal w-full sm:w-fit sm:ml-auto justify-center text-sm py-2.5 px-5 min-h-[44px]"
-          >
-            <Save className="w-4 h-4" />
-            <span>{updatePaymentInfo.isPending ? 'Đang lưu...' : 'Lưu tài khoản'}</span>
-          </button>
-        </form>
+        </div>
       )}
 
       <Modal

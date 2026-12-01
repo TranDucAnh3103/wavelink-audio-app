@@ -148,6 +148,7 @@ func SetupRouterWithStream(cfg *config.Config, db *gorm.DB, deps *StreamDeps) *g
 		audioGroup := v1.Group("/audios")
 		{
 			audioGroup.GET("", audioHandler.ListAudios)
+			audioGroup.GET("/home-summary", audioHandler.GetHomeSummary)
 			audioGroup.GET("/quota", audioHandler.GetImportQuota)
 			audioGroup.GET("/preview-youtube", audioHandler.PreviewYouTube)
 			audioGroup.POST("/preview-youtube", audioHandler.PreviewYouTube)

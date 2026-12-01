@@ -29,8 +29,8 @@ type User struct {
 	Username     string     `json:"username" gorm:"size:100;uniqueIndex;not null"`
 	Email        string     `json:"email" gorm:"size:100;uniqueIndex"`
 	PasswordHash string     `json:"-" gorm:"size:255"`
-	AvatarURL    string     `json:"avatarUrl" gorm:"size:500;column:avatar_url"`
-	CoverURL     string     `json:"coverUrl,omitempty" gorm:"size:500;column:cover_url"`
+	AvatarURL    string     `json:"avatarUrl" gorm:"type:text;column:avatar_url"`
+	CoverURL     string     `json:"coverUrl,omitempty" gorm:"type:text;column:cover_url"`
 	GoogleID     string     `json:"googleId,omitempty" gorm:"size:100;column:google_id;index"`
 	IsGuest      bool       `json:"isGuest" gorm:"default:false;not null"`
 	Role         string     `json:"role" gorm:"size:20;default:'USER';not null"`
@@ -220,7 +220,8 @@ type CommunityMessage struct {
 	ID            uint      `json:"id" gorm:"primaryKey"`
 	UserID        uint      `json:"userId" gorm:"column:user_id;index;not null"`
 	Username      string    `json:"username" gorm:"size:100;not null"`
-	AvatarURL     string    `json:"avatarUrl" gorm:"size:500;column:avatar_url"`
+	AvatarURL     string    `json:"avatarUrl" gorm:"type:text;column:avatar_url"`
+	CoverURL      string    `json:"coverUrl,omitempty" gorm:"type:text;column:cover_url"`
 	IsVIP         bool      `json:"isVip" gorm:"column:is_vip;default:false"`
 	Role          string    `json:"role" gorm:"size:20;default:'USER'"`
 	Message       string    `json:"message" gorm:"type:text;not null"`
@@ -276,6 +277,7 @@ type TopListener struct {
 	UserID         uint    `json:"userId"`
 	Username       string  `json:"username"`
 	AvatarURL      string  `json:"avatarUrl"`
+	CoverURL       string  `json:"coverUrl,omitempty"`
 	TotalSeconds   int64   `json:"totalSeconds"`
 	TotalHours     float64 `json:"totalHours"`
 	IsVIP          bool    `json:"isVip"`
@@ -289,6 +291,7 @@ type VipRankingMember struct {
 	UserID       uint       `json:"userId"`
 	Username     string     `json:"username"`
 	AvatarURL    string     `json:"avatarUrl"`
+	CoverURL     string     `json:"coverUrl,omitempty"`
 	Role         string     `json:"role"`
 	Membership   string     `json:"membership"`
 	VipExpiresAt *time.Time `json:"vipExpiresAt,omitempty"`

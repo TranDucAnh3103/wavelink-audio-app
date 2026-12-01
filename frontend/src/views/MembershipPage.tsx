@@ -29,6 +29,7 @@ import {
   useCreateMembershipOrder,
   useCancelMembershipOrder,
 } from '@/hooks/useMembership';
+import { getOrderRemainingSeconds } from '@/services/membershipService';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { api } from '@/services/api';
 import { MembershipOrder } from '@/types';
@@ -41,7 +42,7 @@ export const MembershipPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
-  const { user, refreshUser } = useAuthStore();
+  const { user, refreshUser, isInitialized } = useAuthStore();
   const { data: packages = [], isLoading: pkgLoading } = useMembershipPackages();
   const { data: myMembership } = useMyMembership();
   const { data: ordersData } = useMembershipOrders();
@@ -56,10 +57,20 @@ export const MembershipPage: React.FC = () => {
 
   const [selectedPkgId, setSelectedPkgId] = useState<string>('VIP_3M');
   const [activeOrder, setActiveOrder] = useState<MembershipOrder | null>(null);
-  const [countdownSec, setCountdownSec] = useState<number>(15 * 60);
-  const [bannerCountdownSec, setBannerCountdownSec] = useState<number>(0);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [isCheckingStatus, setIsCheckingStatus] = useState<boolean>(false);
+  const [qrImageError, setQrImageError] = useState<boolean>(false);
   const autoExpiredHandledRef = useRef<string | null>(null);
+  const creatingOrderRef = useRef<boolean>(false);
+  const handledQueryOrderRef = useRef<string | null>(null);
+
+  const countdownSec = getOrderRemainingSeconds(activeOrder, nowMs);
+  const bannerCountdownSec = !activeOrder ? getOrderRemainingSeconds(pendingOrderOnAccount, nowMs) : 0;
+
+  useEffect(() => {
+    setQrImageError(false);
+    autoExpiredHandledRef.current = null;
+  }, [activeOrder?.orderCode]);
 
   const handlePaymentConfirmed = useCallback(
     async (paidOrder: MembershipOrder) => {
@@ -89,9 +100,14 @@ export const MembershipPage: React.FC = () => {
 
   // Kiểm tra trạng thái đơn hàng khi quay về từ PayOS hoặc mở QR từ trang Profile (?orderCode=...)
   useEffect(() => {
+    if (!isInitialized) return;
     const paymentStatus = searchParams.get('payment');
     const returnedOrderCode = searchParams.get('orderCode');
     if (!paymentStatus && !returnedOrderCode) return;
+
+    const dedupKey = `${paymentStatus || ''}:${returnedOrderCode || ''}`;
+    if (handledQueryOrderRef.current === dedupKey) return;
+    handledQueryOrderRef.current = dedupKey;
 
     const cleanParams = new URLSearchParams(searchParams);
     cleanParams.delete('payment');
@@ -118,6 +134,7 @@ export const MembershipPage: React.FC = () => {
           if (order?.status === 'PAID') {
             handlePaymentConfirmed(order);
           } else if (order && order.status === 'PENDING' && !order.deleted) {
+            setNowMs(Date.now());
             setActiveOrder(order);
           } else {
             queryClient.invalidateQueries({ queryKey: ['membership-orders'] });
@@ -125,10 +142,24 @@ export const MembershipPage: React.FC = () => {
             toast.info('Đơn hàng đã hết hạn hoặc bị hủy và đã được xóa khỏi lịch sử.');
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (pendingOrderOnAccount && pendingOrderOnAccount.orderCode === returnedOrderCode) {
+            setNowMs(Date.now());
+            setActiveOrder(pendingOrderOnAccount);
+          } else {
+            toast.error('Không thể tải thông tin mã QR đơn hàng lúc này. Vui lòng thử lại.');
+          }
+        });
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [
+    isInitialized,
+    searchParams,
+    setSearchParams,
+    cancelOrderMutation,
+    handlePaymentConfirmed,
+    queryClient,
+    pendingOrderOnAccount,
+  ]);
 
   useEffect(() => {
     if (packages.length > 0) {
@@ -144,54 +175,24 @@ export const MembershipPage: React.FC = () => {
     }
   }, [packages, selectedPkgId]);
 
-  // Countdown timer synced to order expiresAt
+  // 1-second ticker while there is an active or banner PENDING order
+  const trackedPendingOrder = activeOrder || pendingOrderOnAccount;
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval> | null = null;
-    if (activeOrder) {
-      const calcRemaining = () => {
-        if (!activeOrder.expiresAt) return 15 * 60;
-        const diff = Math.floor((new Date(activeOrder.expiresAt).getTime() - Date.now()) / 1000);
-        return Math.max(0, diff);
-      };
-      setCountdownSec(calcRemaining());
-      interval = setInterval(() => {
-        setCountdownSec((prev) => {
-          if (prev <= 1) {
-            if (interval) clearInterval(interval);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-    }
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [activeOrder]);
-
-  // Banner countdown when QR modal is closed but user has a pending order on account
-  useEffect(() => {
-    if (!pendingOrderOnAccount || activeOrder) {
-      setBannerCountdownSec(0);
+    if (!trackedPendingOrder || trackedPendingOrder.status !== 'PENDING') {
       return;
     }
-    const calcRemaining = () => {
-      if (!pendingOrderOnAccount.expiresAt) return pendingOrderOnAccount.remainingSeconds ?? 0;
-      return Math.max(
-        0,
-        Math.floor((new Date(pendingOrderOnAccount.expiresAt).getTime() - Date.now()) / 1000)
-      );
-    };
-    setBannerCountdownSec(calcRemaining());
-    const timer = setInterval(() => {
-      const next = calcRemaining();
-      setBannerCountdownSec(next);
-      if (next <= 0) clearInterval(timer);
+    setNowMs(Date.now());
+    const interval = setInterval(() => {
+      const nextNow = Date.now();
+      setNowMs(nextNow);
+      if (getOrderRemainingSeconds(trackedPendingOrder, nextNow) <= 0) {
+        clearInterval(interval);
+      }
     }, 1000);
-    return () => clearInterval(timer);
-  }, [pendingOrderOnAccount, activeOrder]);
+    return () => clearInterval(interval);
+  }, [trackedPendingOrder]);
 
-  // Immediately reconcile & auto-purge expired QR order when countdown reaches 0
+  // Reconcile only when the live countdown for the tracked pending order genuinely reaches 0
   const expiringTarget = activeOrder || pendingOrderOnAccount;
   const expiringSec = activeOrder ? countdownSec : bannerCountdownSec;
   useEffect(() => {
@@ -205,18 +206,27 @@ export const MembershipPage: React.FC = () => {
       .then(async (latest) => {
         if (latest?.status === 'PAID') {
           await handlePaymentConfirmed(latest);
+        } else if (latest && latest.status === 'PENDING' && !latest.deleted) {
+          // Server still considers the QR valid; sync timer instead of falsely closing QR
+          autoExpiredHandledRef.current = null;
+          setNowMs(Date.now());
+          if (activeOrder?.orderCode === latest.orderCode) {
+            setActiveOrder(latest);
+          }
         } else {
           setActiveOrder(null);
-          toast.error('Mã QR đã quá hạn thanh toán, đơn hàng đã tự động hủy và xóa khỏi lịch sử.');
+          toast.error('Mã QR đã quá hạn thanh toán (15 phút), đơn hàng đã tự động hủy và xóa khỏi lịch sử.');
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        autoExpiredHandledRef.current = null;
+      })
       .finally(() => {
         queryClient.invalidateQueries({ queryKey: ['membership-orders'] });
         queryClient.invalidateQueries({ queryKey: ['my-membership'] });
         queryClient.invalidateQueries({ queryKey: ['membership-packages'] });
       });
-  }, [expiringTarget, expiringSec, handlePaymentConfirmed, queryClient]);
+  }, [expiringTarget, expiringSec, activeOrder, handlePaymentConfirmed, queryClient]);
 
   // Auto-poll PayOS payment confirmation every 3 seconds while modal is open
   useEffect(() => {
@@ -275,15 +285,36 @@ export const MembershipPage: React.FC = () => {
       navigate('/login');
       return;
     }
+    if (creatingOrderRef.current || createOrderMutation.isPending) {
+      return;
+    }
+
+    // Reuse active pending order immediately if it matches the selected package and still has time
+    if (
+      pendingOrderOnAccount &&
+      pendingOrderOnAccount.status === 'PENDING' &&
+      pendingOrderOnAccount.packageId === selectedPkgId &&
+      getOrderRemainingSeconds(pendingOrderOnAccount, Date.now()) > 15
+    ) {
+      setNowMs(Date.now());
+      setActiveOrder(pendingOrderOnAccount);
+      toast.info('Đang mở lại mã QR thanh toán còn hạn của bạn.');
+      return;
+    }
+
+    creatingOrderRef.current = true;
     try {
       toast.info('Đang khởi tạo mã QR thanh toán qua payOS...');
       const order = await createOrderMutation.mutateAsync(selectedPkgId);
+      setNowMs(Date.now());
       setActiveOrder(order);
       if (order.reused) {
         toast.info('Đang mở lại đơn hàng chờ thanh toán hiện tại của bạn.');
       }
     } catch (err: unknown) {
       toast.error((err as Error).message || 'Lỗi khi tạo đơn hàng payOS');
+    } finally {
+      creatingOrderRef.current = false;
     }
   };
 
@@ -433,7 +464,10 @@ export const MembershipPage: React.FC = () => {
           <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
-              onClick={() => setActiveOrder(pendingOrderOnAccount)}
+              onClick={() => {
+                setNowMs(Date.now());
+                setActiveOrder(pendingOrderOnAccount);
+              }}
               className="btn-comic btn-comic-yellow text-xs py-1.5 px-3 font-black"
             >
               <QrCode className="w-3.5 h-3.5" strokeWidth={2.5} />
@@ -687,7 +721,7 @@ export const MembershipPage: React.FC = () => {
       >
         {activeOrder && (
           <div className="flex flex-col items-center text-center gap-3">
-            <div className="relative p-3 bg-white rounded-xl border-2 border-[var(--border-ink)] shadow-comic-sm flex items-center justify-center overflow-hidden shrink-0">
+            <div className="relative p-3 bg-white rounded-xl border-2 border-[var(--border-ink)] shadow-comic-sm flex items-center justify-center overflow-hidden shrink-0 min-w-[196px] min-h-[196px]">
               {activeOrder.qrCode ? (
                 <QRCodeSVG
                   value={activeOrder.qrCode}
@@ -695,12 +729,20 @@ export const MembershipPage: React.FC = () => {
                   level="M"
                   includeMargin={false}
                 />
-              ) : (
+              ) : activeOrder.qrCodeUrl && !qrImageError ? (
                 <img
                   src={activeOrder.qrCodeUrl}
                   alt="Mã QR thanh toán payOS"
                   className="w-44 h-44 object-contain"
+                  onError={() => setQrImageError(true)}
                 />
+              ) : (
+                <div className="w-44 h-44 flex flex-col items-center justify-center gap-2 text-[#111113] p-2">
+                  <QrCode className="w-10 h-10 text-[#E63946]" strokeWidth={2.25} />
+                  <span className="text-[11px] font-bold leading-snug">
+                    Không tải được ảnh QR. Vui lòng chuyển khoản theo thông tin bên dưới hoặc mở trang payOS.
+                  </span>
+                </div>
               )}
             </div>
 
@@ -770,7 +812,7 @@ export const MembershipPage: React.FC = () => {
               Mở ứng dụng ngân hàng bất kỳ và quét mã QR payOS phía trên. Giữ đúng <strong>số tiền</strong> &amp; <strong>nội dung chuyển khoản</strong> để hệ thống tự kích hoạt VIP ngay sau khi giao dịch thành công!
             </div>
 
-            {activeOrder.checkoutUrl && (
+            {activeOrder.checkoutUrl && /^https?:\/\//i.test(activeOrder.checkoutUrl) && (
               <a
                 href={activeOrder.checkoutUrl}
                 target="_blank"

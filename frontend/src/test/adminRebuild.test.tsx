@@ -2,6 +2,7 @@ import React from 'react';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AdminOverviewPage } from '@/views/admin/AdminOverviewPage';
 import { AdminAccountsPage } from '@/views/admin/AdminAccountsPage';
 import { AdminOrdersPage } from '@/views/admin/AdminOrdersPage';
@@ -307,6 +308,48 @@ describe('Rebuilt Admin Views', () => {
     unmount();
     useSiteStatusStore.setState({ maintenanceMode: false, maintenanceMessage: '' });
 
-    expect(typeof AdminVipPage).toBe('function');
+    vi.spyOn(api.membership, 'getPackages').mockResolvedValue([
+      {
+        id: 'VIP_1M',
+        name: 'Gói 1 Tháng',
+        durationDays: 30,
+        priceVND: 49000,
+        amount: 49000,
+        originalCost: 59000,
+        discount: 'Tiết kiệm 17%',
+        description: 'Gói cơ bản',
+        perks: ['Mở khóa VIP'],
+      },
+    ]);
+    vi.spyOn(api.membership, 'getPaymentInfo').mockResolvedValue({
+      bankName: 'MB Bank (Quân Đội)',
+      accountNumber: '0987654321',
+      accountName: 'COMIC AUDIO HUB',
+      notePrefix: 'VIP',
+      provider: 'PAYOS',
+      payosConfigured: true,
+      bankReadOnly: true,
+    });
+    const updatePkgSpy = vi.spyOn(api.membership, 'updatePackages').mockImplementation(async (pkgs) => pkgs);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/admin/vip']}>
+          <AdminVipPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => expect(screen.getByDisplayValue('Gói 1 Tháng')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: /Thêm gói/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Lưu$/i }));
+    await waitFor(() => expect(updatePkgSpy).toHaveBeenCalledTimes(1));
+    expect(updatePkgSpy.mock.calls[0][0]).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('button', { name: /PayOS \(Chỉ xem\)/i }));
+    await waitFor(() => expect(screen.getByTestId('admin-payos-readonly-panel')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /Lưu tài khoản/i })).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue(/Tự động theo ngân hàng liên kết payOS/i)).toBeDisabled();
   });
 });

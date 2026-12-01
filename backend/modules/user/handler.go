@@ -1,8 +1,13 @@
 package user
 
 import (
+	"encoding/base64"
+	"fmt"
 	"math"
+	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"audio-app-backend/core/domain"
@@ -140,6 +145,54 @@ func (h *Handler) GetUsers(c *gin.Context) {
 	response.OK(c, users, nil)
 }
 
+const (
+	MaxImageBase64Bytes = 64 * 1024
+	MaxImageURLLength   = 2048
+)
+
+var safeDataImagePattern = regexp.MustCompile(`^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$`)
+
+// validateImageInput validates an image URL or bounded base64 data URI (max 64KB decoded).
+func validateImageInput(raw string, label string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+
+	if strings.HasPrefix(strings.ToLower(trimmed), "data:") {
+		matches := safeDataImagePattern.FindStringSubmatch(trimmed)
+		if len(matches) != 3 {
+			return "", fmt.Errorf("%s chỉ hỗ trợ ảnh PNG/JPG/WEBP/GIF ở định dạng Base64 hợp lệ", label)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(matches[2])
+		if err != nil {
+			return "", fmt.Errorf("%s chứa dữ liệu Base64 không hợp lệ", label)
+		}
+		if len(decoded) == 0 {
+			return "", fmt.Errorf("%s không chứa dữ liệu ảnh", label)
+		}
+		if len(decoded) > MaxImageBase64Bytes {
+			return "", fmt.Errorf("%s dạng Base64 vượt quá giới hạn 64KB (%dKB)", label, (len(decoded)+1023)/1024)
+		}
+		return trimmed, nil
+	}
+
+	if len(trimmed) > MaxImageURLLength {
+		return "", fmt.Errorf("Link %s không được vượt quá %d ký tự", label, MaxImageURLLength)
+	}
+
+	if strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, "//") {
+		return trimmed, nil
+	}
+
+	parsed, err := url.ParseRequestURI(trimmed)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return "", fmt.Errorf("Link %s phải bắt đầu bằng http://, https:// hoặc là ảnh Base64 tối đa 64KB", label)
+	}
+
+	return trimmed, nil
+}
+
 func (h *Handler) UpdateProfile(c *gin.Context) {
 	userID := middleware.GetCurrentUserID(c)
 	var req UpdateProfileRequest
@@ -149,17 +202,31 @@ func (h *Handler) UpdateProfile(c *gin.Context) {
 	}
 
 	updates := map[string]interface{}{}
-	if req.Username != "" {
-		updates["username"] = req.Username
+	if trimmedName := strings.TrimSpace(req.Username); trimmedName != "" {
+		if len([]rune(trimmedName)) > 50 {
+			response.BadRequest(c, "Tên hiển thị không được vượt quá 50 ký tự")
+			return
+		}
+		updates["username"] = trimmedName
 	}
-	if req.Email != "" {
-		updates["email"] = req.Email
+	if trimmedEmail := strings.TrimSpace(req.Email); trimmedEmail != "" {
+		updates["email"] = trimmedEmail
 	}
 	if req.AvatarURL != "" {
-		updates["avatar_url"] = req.AvatarURL
+		validAvatar, err := validateImageInput(req.AvatarURL, "Ảnh đại diện")
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		updates["avatar_url"] = validAvatar
 	}
 	if req.CoverURL != nil {
-		updates["cover_url"] = *req.CoverURL
+		validCover, err := validateImageInput(*req.CoverURL, "Hình nền")
+		if err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
+		updates["cover_url"] = validCover
 	}
 
 	if len(updates) > 0 {

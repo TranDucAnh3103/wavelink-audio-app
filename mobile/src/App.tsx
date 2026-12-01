@@ -6,47 +6,80 @@ import {
   View,
   Text,
   TouchableOpacity,
-  ActivityIndicator,
+  Image,
   BackHandler,
   AppState,
   AppStateStatus,
   Animated,
   Linking,
+  Modal,
+  Platform,
+  PermissionsAndroid,
+  ToastAndroid,
+  useColorScheme,
 } from 'react-native';
 import { WebView, WebViewMessageEvent, WebViewNavigation } from 'react-native-webview';
 import { getActiveWebUrl } from './config/appConfig';
 import { MediaPlayback, MediaActionEvent, MediaMetadata } from './modules/MediaPlayback';
 
-// User Agent giả lập chuẩn Chrome Mobile trên Android 14 để vượt qua bảo mật Google OAuth
+const WAVELINK_ICON = require('./assets/wavelink-icon.png');
+
+// User Agent chuẩn Chrome Mobile Android 14 (tương thích Google OAuth & PWA media)
 const CHROME_MOBILE_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36';
 
+const THEME_PALETTE = {
+  light: {
+    bg: '#F6F5F0',
+    card: '#FFFFFF',
+    ink: '#111113',
+    sub: '#4B5563',
+    border: '#111113',
+    accentBlue: '#1D4ED8',
+    yellow: '#FFE600',
+  },
+  dark: {
+    bg: '#141418',
+    card: '#1D1D24',
+    ink: '#F4F4F7',
+    sub: '#B4B4C0',
+    border: '#444452',
+    accentBlue: '#60A5FA',
+    yellow: '#FFE600',
+  },
+} as const;
+
 /**
- * WAVELINK BIDIRECTIONAL MEDIA BRIDGE & BACKGROUND ENGINE
- * 1. Chặn đứng cơ chế tự ngắt của YouTube IFrame khi tắt màn hình (Page Visibility Spoofing)
- * 2. Lắng nghe YT.PlayerState, currentTime, duration và gửi về React Native qua postMessage
- * 3. Tiếp nhận lệnh điều khiển (Play, Pause, Next, Prev, Seek) từ Media Notification qua window.__wavelinkControl
+ * WAVELINK BIDIRECTIONAL MEDIA BRIDGE & PWA SHELL PARITY
+ * 1. Đồng bộ class standalone PWA, khóa pinch-zoom nhẹ (không dùng selector *) & đồng bộ theme sáng/tối
+ * 2. Chặn cơ chế tự ngắt của YouTube IFrame khi tắt màn hình (Page Visibility Spoofing)
+ * 3. Lắng nghe YT.PlayerState / Stream và tiếp nhận điều khiển từ Media Notification
  */
 const INJECTED_MEDIA_BRIDGE_SCRIPT = `
 (function() {
-  // 0a. Xóa session MiniPlayer cũ khi app mở mới hoàn toàn (giữ nguyên wavelink_progress_* và wavelink_guest_progress)
-  if (!window.__WAVELINK_SESSION_CLEARED__) {
-    window.__WAVELINK_SESSION_CLEARED__ = true;
-    try {
-      if (window.localStorage) {
-        window.localStorage.removeItem('wavelink_last_playback_session');
-      }
-    } catch (e) {}
-  }
-
-  // 0. Khóa zoom trên Mobile WebView (meta viewport MutationObserver + CSS touch-action + chặn pinch-zoom đa điểm)
+  // 0. Khóa zoom trên Mobile WebView giống hệt PWA Standalone + đồng bộ theme sớm
   if (!window.__WAVELINK_ZOOM_LOCKED__) {
     window.__WAVELINK_ZOOM_LOCKED__ = true;
     var VIEWPORT_LOCK = 'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+    function syncThemeToNative() {
+      try {
+        var t = window.localStorage ? window.localStorage.getItem('setting_theme') : null;
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var isDark = document.documentElement
+          ? document.documentElement.classList.contains('dark') || t === 'dark' || (t === 'system' && prefersDark)
+          : (t === 'dark' || (t === 'system' && prefersDark));
+        if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'WAVELINK_THEME_CHANGE',
+            payload: { theme: isDark ? 'dark' : 'light' }
+          }));
+        }
+      } catch (e) {}
+    }
     function applyViewportLock() {
       try {
         if (document.documentElement) {
-          document.documentElement.classList.add('wavelink-mobile-webview');
+          document.documentElement.classList.add('wavelink-mobile-webview', 'wavelink-no-zoom', 'wavelink-pwa-standalone');
         }
         var head = document.head || document.getElementsByTagName('head')[0];
         if (!head) return;
@@ -62,13 +95,17 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
         if (!document.getElementById('wavelink-webview-touch-lock')) {
           var st = document.createElement('style');
           st.id = 'wavelink-webview-touch-lock';
-          st.textContent = 'html,body{touch-action:pan-x pan-y!important;overscroll-behavior:none!important;}html.wavelink-mobile-webview *:not(input[type="range"]):not(.touch-none):not(.touch-pan-y){touch-action:pan-x pan-y;}';
+          st.textContent = 'html,body{touch-action:pan-x pan-y!important;overscroll-behavior:none!important;}html.wavelink-mobile-webview :is(body,main,section,header,nav,footer,article,aside,div,ul,li,p,span,button,a,img):not(input[type="range"]):not(.touch-none):not(.touch-pan-y){touch-action:pan-x pan-y;}';
           head.appendChild(st);
         }
       } catch (e) {}
     }
     applyViewportLock();
-    document.addEventListener('DOMContentLoaded', applyViewportLock);
+    syncThemeToNative();
+    document.addEventListener('DOMContentLoaded', function() {
+      applyViewportLock();
+      syncThemeToNative();
+    });
     if (typeof MutationObserver !== 'undefined') {
       try {
         var obs = new MutationObserver(function() { applyViewportLock(); });
@@ -134,7 +171,7 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     });
   } catch(e) {}
 
-  // 2. Chặn các sự kiện ngắt tín hiệu khi màn hình tắt (CHỈ cho chế độ YouTube IFrame, luôn cho phép lưu tiến trình trước khi chặn)
+  // 2. Chặn sự kiện ngắt tín hiệu khi màn hình tắt (CHỈ cho chế độ YouTube IFrame)
   function onYouTubeVisibilityHide(e) {
     if (isStreamMode()) return;
     if (document.hidden && window.__wavelinkMobileDispatch) {
@@ -184,7 +221,7 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     };
   }
 
-  // 6. Cung cấp API điều khiển 2 chiều cho Native Android
+  // 6. API điều khiển 2 chiều cho Native Android
   window.__wavelinkControl = {
     play: function() {
       window.__wavelinkUserWantsPause = false;
@@ -254,7 +291,6 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     }
   };
 
-  // Helper gửi tiến trình phát về Native
   function postPlaybackUpdate(isPlaying, title, artist, artwork, currentTime, duration) {
     try {
       if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
@@ -291,7 +327,7 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     if (_origOnYTReady) _origOnYTReady();
   };
 
-  // 8. Lắng nghe iframe YouTube message
+  // 8. Lắng nghe iframe YouTube message (fallback khi YouTube mode)
   window.addEventListener('message', function(event) {
     if (isStreamMode()) return;
     try {
@@ -299,7 +335,7 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
         var data = JSON.parse(event.data);
         if (data.event === 'onStateChange') {
           var state = data.info;
-          var isPlaying = state === 1; // 1 = PLAYING
+          var isPlaying = state === 1;
           if (isPlaying) {
             window.__wavelinkUserWantsPause = false;
           }
@@ -310,7 +346,6 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
 
           postPlaybackUpdate(isPlaying, meta ? meta.title : 'WaveLink Audio', meta ? meta.artist : 'Đang phát âm thanh', art, curTime, dur);
 
-          // Cưỡng chế phát lại nếu YouTube tự pause khi tắt màn hình mà user không ấn dừng
           if (state === 2 && !window.__wavelinkUserWantsPause) {
             setTimeout(function() {
               window.__wavelinkControl.play();
@@ -328,7 +363,6 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     } catch(e) {}
   }, true);
 
-  // 9. Lắng nghe HTML5 Audio/Video sự kiện (chỉ khi không ở chế độ stream — stream do mobileBridge.ts quản lý)
   document.addEventListener('play', function() {
     window.__wavelinkUserWantsPause = false;
     if (isStreamMode()) return;
@@ -336,53 +370,31 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     var art = (meta && meta.artwork && meta.artwork.length > 0) ? meta.artwork[meta.artwork.length - 1].src : '';
     postPlaybackUpdate(true, meta ? meta.title : 'WaveLink Audio', meta ? meta.artist : 'Đang phát âm thanh', art, 0, 0);
   }, true);
-
-  // 10. Heartbeat tracking định kỳ 1 giây: Cập nhật vị trí thanh Seekbar cho Media Notification (chỉ khi mobileBridge chưa khởi tạo)
-  setInterval(function() {
-    if (isStreamMode() || window.__wavelinkMobileDispatch) return;
-    try {
-      var curTime = 0;
-      var dur = 0;
-      var isPlaying = false;
-
-      if (window.__wavelinkYTPlayer && typeof window.__wavelinkYTPlayer.getCurrentTime === 'function') {
-        curTime = window.__wavelinkYTPlayer.getCurrentTime() || 0;
-        dur = window.__wavelinkYTPlayer.getDuration() || 0;
-        isPlaying = window.__wavelinkYTPlayer.getPlayerState() === 1;
-      } else {
-        var media = document.querySelectorAll('audio, video');
-        for (var i = 0; i < media.length; i++) {
-          if (!media[i].paused && media[i].currentTime > 0) {
-            isPlaying = true;
-            curTime = media[i].currentTime;
-            dur = media[i].duration || 0;
-            break;
-          }
-        }
-      }
-
-      if (isPlaying) {
-        var meta = (navigator && navigator.mediaSession) ? navigator.mediaSession.metadata : null;
-        var art = (meta && meta.artwork && meta.artwork.length > 0) ? meta.artwork[meta.artwork.length - 1].src : '';
-        postPlaybackUpdate(true, meta ? meta.title : 'WaveLink Audio', meta ? meta.artist : 'Đang phát âm thanh', art, curTime, dur);
-      }
-    } catch(e) {}
-  }, 1000);
-
 })();
 true;
 `;
 
 export default function App() {
+  const systemColorScheme = useColorScheme();
   const webViewRef = useRef<WebView>(null);
   const [webViewKey, setWebViewKey] = useState(0);
   const [canGoBack, setCanGoBack] = useState(false);
+  const [themeMode, setThemeMode] = useState<'light' | 'dark'>(
+    systemColorScheme === 'dark' ? 'dark' : 'light'
+  );
+  const [hasLoadError, setHasLoadError] = useState(false);
+  const [loadErrorMessage, setLoadErrorMessage] = useState(
+    'Không thể kết nối tới WaveLink. Vui lòng kiểm tra Wi-Fi hoặc dữ liệu di động.'
+  );
 
-  // Hiệu ứng Fade mượt mà cho Splash Screen khởi động
+  // Hiệu ứng Fade giống hệt PWA vector splash
   const splashFadeAnim = useRef(new Animated.Value(1)).current;
+  const eqAnim1 = useRef(new Animated.Value(0.55)).current;
+  const eqAnim2 = useRef(new Animated.Value(1)).current;
+  const eqAnim3 = useRef(new Animated.Value(0.65)).current;
   const [showSplash, setShowSplash] = useState(true);
+  const splashDismissedRef = useRef(false);
 
-  // Trạng thái track hiện tại
   const [currentTrack, setCurrentTrack] = useState<MediaMetadata>({
     title: 'WaveLink Audio',
     artist: 'Sẵn sàng phát',
@@ -395,15 +407,68 @@ export default function App() {
   currentTrackRef.current = currentTrack;
   const hasStartedServiceRef = useRef(false);
   const lastMetadataKeyRef = useRef('');
-  const [showBatteryBanner, setShowBatteryBanner] = useState(false);
-  const batteryBannerDismissedRef = useRef(false);
+  const lastBackPressRef = useRef(0);
 
-  // Kiểm tra tối ưu hóa pin & đồng bộ tiến trình ngay khi chuyển app ra nền
+  const [showBatteryModal, setShowBatteryModal] = useState(false);
+  const palette = THEME_PALETTE[themeMode];
+
+  const dismissSplash = useCallback(() => {
+    if (splashDismissedRef.current) return;
+    splashDismissedRef.current = true;
+    Animated.timing(splashFadeAnim, {
+      toValue: 0,
+      duration: 240,
+      useNativeDriver: true,
+    }).start(() => {
+      setShowSplash(false);
+    });
+  }, [splashFadeAnim]);
+
+  // Đồng bộ StatusBar & NavigationBar Android theo theme PWA
+  useEffect(() => {
+    MediaPlayback.setSystemTheme(themeMode === 'dark');
+  }, [themeMode]);
+
+  // Animation 3 thanh equalizer giống #wl-vector-splash của PWA + fallback timeout 4.5s
+  useEffect(() => {
+    if (!showSplash) return;
+    const makePulse = (val: Animated.Value, delay: number) =>
+      Animated.loop(
+        Animated.sequence([
+          Animated.delay(delay),
+          Animated.timing(val, { toValue: 1, duration: 420, useNativeDriver: true }),
+          Animated.timing(val, { toValue: 0.45, duration: 420, useNativeDriver: true }),
+        ])
+      );
+    const a1 = makePulse(eqAnim1, 0);
+    const a2 = makePulse(eqAnim2, 120);
+    const a3 = makePulse(eqAnim3, 240);
+    a1.start();
+    a2.start();
+    a3.start();
+    const safetyTimer = setTimeout(dismissSplash, 4500);
+    return () => {
+      clearTimeout(safetyTimer);
+      a1.stop();
+      a2.stop();
+      a3.stop();
+    };
+  }, [showSplash, eqAnim1, eqAnim2, eqAnim3, dismissSplash]);
+
+  // Xin quyền Notification Android 13+, kiểm tra tối ưu pin (nhớ trạng thái dismiss) & AppState
   useEffect(() => {
     MediaPlayback.lockWebViewZoom();
-    MediaPlayback.isBatteryOptimizationIgnored().then((ignored) => {
-      if (!ignored && !batteryBannerDismissedRef.current) {
-        setShowBatteryBanner(true);
+
+    if (Platform.OS === 'android' && Platform.Version >= 33) {
+      PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS).catch(() => {});
+    }
+
+    Promise.all([
+      MediaPlayback.isBatteryOptimizationIgnored(),
+      MediaPlayback.hasDismissedBatteryPrompt(),
+    ]).then(([ignored, dismissed]) => {
+      if (!ignored && !dismissed) {
+        setShowBatteryModal(true);
       }
     });
 
@@ -438,7 +503,7 @@ export default function App() {
         }
         MediaPlayback.isBatteryOptimizationIgnored().then((ignored) => {
           if (ignored) {
-            setShowBatteryBanner(false);
+            setShowBatteryModal(false);
           }
         });
       }
@@ -448,7 +513,7 @@ export default function App() {
     return () => appStateSub.remove();
   }, []);
 
-  // 1. Lắng nghe các action từ Android Media Notification
+  // Lắng nghe các action từ Android Media Notification
   useEffect(() => {
     const subscription = MediaPlayback.addMediaActionListener((event: MediaActionEvent) => {
       if (!webViewRef.current) return;
@@ -459,25 +524,21 @@ export default function App() {
             'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("play"); } else if (window.__wavelinkControl) { window.__wavelinkControl.play(); } true;'
           );
           break;
-
         case 'pause':
           webViewRef.current.injectJavaScript(
             'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("pause"); } else if (window.__wavelinkControl) { window.__wavelinkControl.pause(); } true;'
           );
           break;
-
         case 'next':
           webViewRef.current.injectJavaScript(
             'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("next"); } else if (window.__wavelinkControl) { window.__wavelinkControl.next(); } true;'
           );
           break;
-
         case 'previous':
           webViewRef.current.injectJavaScript(
             'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("prev"); } else if (window.__wavelinkControl) { window.__wavelinkControl.previous(); } true;'
           );
           break;
-
         case 'seek': {
           const seekPos = Number(event.value || 0);
           webViewRef.current.injectJavaScript(
@@ -485,7 +546,6 @@ export default function App() {
           );
           break;
         }
-
         case 'rewind': {
           const delta = Number(event.value || 15);
           webViewRef.current.injectJavaScript(
@@ -493,7 +553,6 @@ export default function App() {
           );
           break;
         }
-
         case 'forward': {
           const delta = Number(event.value || 30);
           webViewRef.current.injectJavaScript(
@@ -501,7 +560,6 @@ export default function App() {
           );
           break;
         }
-
         case 'stop':
           webViewRef.current.injectJavaScript(
             'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("pause"); } else if (window.__wavelinkControl) { window.__wavelinkControl.pause(); } true;'
@@ -515,27 +573,46 @@ export default function App() {
     return () => subscription.remove();
   }, []);
 
-  // 2. Xử lý nút Back vật lý của Android
+  // Nút Back vật lý: quay lại trang trước -> hoặc thu nền nếu đang phát audio -> hoặc nhấn 2 lần để thoát
   useEffect(() => {
     const onBackPress = () => {
       if (canGoBack && webViewRef.current) {
         webViewRef.current.goBack();
         return true;
       }
-      return false;
+      if (currentTrackRef.current.isPlaying) {
+        MediaPlayback.moveTaskToBackground();
+        return true;
+      }
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        return false;
+      }
+      lastBackPressRef.current = now;
+      if (Platform.OS === 'android') {
+        ToastAndroid.show('Nhấn quay lại lần nữa để thoát WaveLink', ToastAndroid.SHORT);
+      }
+      return true;
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', onBackPress);
     return () => backHandler.remove();
   }, [canGoBack]);
 
-  // 3. Nhận thông điệp từ WaveLink Web chuyển sang
+  // Nhận thông điệp từ WaveLink Web (Playback + Theme Sync)
   const handleWebMessage = (event: WebViewMessageEvent) => {
     try {
       const data = JSON.parse(event.nativeEvent.data);
       if (!data || !data.type) return;
 
+      if (data.type === 'WAVELINK_THEME_CHANGE') {
+        const nextTheme = data.payload?.theme === 'dark' ? 'dark' : 'light';
+        setThemeMode(nextTheme);
+        return;
+      }
+
       if (data.type === 'WAVELINK_PLAYBACK_STATE') {
-        const { isPlaying, title, artist, artwork, duration, currentTime, playbackSpeed } = data.payload || {};
+        const { isPlaying, title, artist, artwork, duration, currentTime, playbackSpeed } =
+          data.payload || {};
         const updatedTrack: MediaMetadata = {
           title: title || 'WaveLink Audio',
           artist: artist || 'Đang phát âm thanh',
@@ -549,7 +626,6 @@ export default function App() {
 
         const metadataKey = `${updatedTrack.title}|${updatedTrack.artist}|${updatedTrack.artwork}|${updatedTrack.duration}`;
 
-        // Khởi động hoặc Cập nhật Media Notification hệ thống
         if (updatedTrack.isPlaying) {
           if (!hasStartedServiceRef.current) {
             MediaPlayback.startService(updatedTrack);
@@ -572,87 +648,131 @@ export default function App() {
               });
             }
           }
-        } else {
-          if (hasStartedServiceRef.current) {
-            MediaPlayback.updateState(
-              false,
-              updatedTrack.currentTime || 0,
-              updatedTrack.duration || 0,
-              updatedTrack.playbackSpeed || 1.0
-            );
-          }
+        } else if (hasStartedServiceRef.current) {
+          MediaPlayback.updateState(
+            false,
+            updatedTrack.currentTime || 0,
+            updatedTrack.duration || 0,
+            updatedTrack.playbackSpeed || 1.0
+          );
         }
       }
-    } catch (e) {
-      // Ignored
+    } catch {
+      // Ignore malformed payloads
     }
   };
 
-  // 4. Kết thúc tải trang -> Khóa zoom native + Fade out Splash mượt mà
   const handleLoadEnd = () => {
     MediaPlayback.lockWebViewZoom();
-    Animated.timing(splashFadeAnim, {
-      toValue: 0,
-      duration: 350,
-      useNativeDriver: true,
-    }).start(() => {
-      setShowSplash(false);
-    });
+    setHasLoadError(false);
+    dismissSplash();
   };
 
-  return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#0F0F12" />
+  const handleRetryWebView = () => {
+    setHasLoadError(false);
+    if (webViewRef.current) {
+      webViewRef.current.reload();
+    } else {
+      setWebViewKey((k) => k + 1);
+    }
+  };
 
-      {showBatteryBanner && (
-        <View style={styles.batteryBanner}>
-          <Text style={styles.batteryText} numberOfLines={2}>
-            Cho phép WaveLink chạy nền không giới hạn pin để tránh bị tắt audio khi khóa màn hình.
-          </Text>
-          <View style={styles.batteryActions}>
-            <TouchableOpacity
-              style={styles.batteryEnableBtn}
-              onPress={() => {
-                void MediaPlayback.requestIgnoreBatteryOptimizations();
-              }}
-            >
-              <Text style={styles.batteryEnableText}>Bật ngay</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.batteryDismissBtn}
-              onPress={() => {
-                batteryBannerDismissedRef.current = true;
-                setShowBatteryBanner(false);
-              }}
-            >
-              <Text style={styles.batteryDismissText}>✕</Text>
-            </TouchableOpacity>
-          </View>
+  const handleResetToHome = () => {
+    setHasLoadError(false);
+    setWebViewKey((k) => k + 1);
+  };
+
+  const renderOfflineFallback = () => (
+    <View style={[styles.offlineOverlay, { backgroundColor: palette.bg }]}>
+      <View
+        style={[
+          styles.comicCard,
+          { backgroundColor: palette.card, borderColor: palette.border },
+        ]}
+      >
+        <View style={[styles.comicBadge, { backgroundColor: palette.yellow }]}>
+          <Text style={styles.comicBadgeText}>MẤT KẾT NỐI</Text>
         </View>
-      )}
+        <Image source={WAVELINK_ICON} style={styles.offlineLogo} resizeMode="contain" />
+        <Text style={[styles.offlineTitle, { color: palette.ink }]}>
+          Không thể tải WaveLink
+        </Text>
+        <Text style={[styles.offlineSub, { color: palette.sub }]}>{loadErrorMessage}</Text>
+
+        <View style={styles.offlineActions}>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.comicBtn, styles.comicBtnYellow]}
+            onPress={handleRetryWebView}
+          >
+            <Text style={styles.comicBtnTextDark}>Thử lại</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.comicBtn, { backgroundColor: palette.card, borderColor: palette.border }]}
+            onPress={handleResetToHome}
+          >
+            <Text style={[styles.comicBtnText, { color: palette.ink }]}>Về Trang chủ</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    </View>
+  );
+
+  return (
+    <SafeAreaView style={[styles.container, { backgroundColor: palette.bg }]}>
+      <StatusBar
+        barStyle={themeMode === 'dark' ? 'light-content' : 'dark-content'}
+        backgroundColor={palette.bg}
+      />
 
       <WebView
         key={webViewKey}
         ref={webViewRef}
         source={{ uri: getActiveWebUrl() }}
-        style={styles.webView}
+        style={[styles.webView, { backgroundColor: palette.bg }]}
         injectedJavaScriptBeforeContentLoaded={INJECTED_MEDIA_BRIDGE_SCRIPT}
-        injectedJavaScript={INJECTED_MEDIA_BRIDGE_SCRIPT}
         onMessage={handleWebMessage}
         onShouldStartLoadWithRequest={(request) => {
-          if (/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(request.url)) {
-            Linking.openURL(request.url).catch(() => {});
+          const url = request.url || '';
+          if (!url || url === 'about:blank') return true;
+          if (/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(url)) {
+            Linking.openURL(url).catch(() => {});
+            return false;
+          }
+          if (!/^https?:\/\//i.test(url)) {
+            Linking.openURL(url).catch(() => {});
             return false;
           }
           return true;
         }}
         onNavigationStateChange={(navState: WebViewNavigation) => setCanGoBack(navState.canGoBack)}
-        onLoadStart={() => MediaPlayback.lockWebViewZoom()}
+        onLoadStart={() => {
+          MediaPlayback.lockWebViewZoom();
+        }}
         onLoadEnd={handleLoadEnd}
+        onError={(syntheticEvent) => {
+          const desc = syntheticEvent.nativeEvent?.description;
+          if (desc) {
+            setLoadErrorMessage(`Lỗi mạng: ${desc}`);
+          }
+          setHasLoadError(true);
+          dismissSplash();
+        }}
+        onHttpError={(syntheticEvent) => {
+          if (syntheticEvent.nativeEvent?.statusCode >= 502) {
+            setLoadErrorMessage(
+              `Máy chủ tạm thời gián đoạn (HTTP ${syntheticEvent.nativeEvent.statusCode}). Vui lòng thử lại.`
+            );
+            setHasLoadError(true);
+            dismissSplash();
+          }
+        }}
+        renderError={() => renderOfflineFallback()}
         onRenderProcessGone={() => {
           setWebViewKey((k) => k + 1);
         }}
-        // Tối ưu hóa hiệu năng & bộ nhớ đệm
+        pullToRefreshEnabled={true}
         cacheEnabled={true}
         cacheMode="LOAD_DEFAULT"
         domStorageEnabled={true}
@@ -675,16 +795,111 @@ export default function App() {
         userAgent={CHROME_MOBILE_USER_AGENT}
       />
 
-      {/* Splash Screen khởi động nhanh, mượt mà */}
-      {showSplash && (
-        <Animated.View style={[styles.splashContainer, { opacity: splashFadeAnim }]} pointerEvents="none">
-          <View style={styles.splashIconBox}>
-            <Text style={styles.splashIcon}>🎵</Text>
+      {hasLoadError && renderOfflineFallback()}
+
+      {/* Modal nhắc tối ưu pin theo phong cách Comic PWA (chỉ hiện 1 lần nếu cần) */}
+      <Modal
+        visible={showBatteryModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          MediaPlayback.setDismissedBatteryPrompt(true);
+          setShowBatteryModal(false);
+        }}
+      >
+        <View style={styles.modalBackdrop}>
+          <View
+            style={[
+              styles.comicCard,
+              { backgroundColor: palette.card, borderColor: palette.border },
+            ]}
+          >
+            <View style={[styles.comicBadge, { backgroundColor: palette.yellow }]}>
+              <Text style={styles.comicBadgeText}>PHÁT NỀN TẮT MÀN HÌNH</Text>
+            </View>
+            <Text style={[styles.modalTitle, { color: palette.ink }]}>
+              Không giới hạn pin cho WaveLink
+            </Text>
+            <Text style={[styles.modalDesc, { color: palette.sub }]}>
+              Để Android không tự ngắt audio khi khóa màn hình hoặc nghe xuyên đêm, hãy cho phép WaveLink chạy nền không giới hạn pin.
+            </Text>
+            <View style={styles.offlineActions}>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                style={[styles.comicBtn, styles.comicBtnYellow]}
+                onPress={() => {
+                  MediaPlayback.setDismissedBatteryPrompt(true);
+                  setShowBatteryModal(false);
+                  void MediaPlayback.requestIgnoreBatteryOptimizations();
+                }}
+              >
+                <Text style={styles.comicBtnTextDark}>Bật ngay</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                activeOpacity={0.85}
+                style={[
+                  styles.comicBtn,
+                  { backgroundColor: palette.card, borderColor: palette.border },
+                ]}
+                onPress={() => {
+                  MediaPlayback.setDismissedBatteryPrompt(true);
+                  setShowBatteryModal(false);
+                }}
+              >
+                <Text style={[styles.comicBtnText, { color: palette.ink }]}>Để sau</Text>
+              </TouchableOpacity>
+            </View>
           </View>
-          <Text style={styles.splashTitle}>WaveLink Mobile</Text>
-          <Text style={styles.splashSubtitle}>Âm thanh & Podcast không giới hạn</Text>
-          <View style={styles.splashSpinnerBox}>
-            <ActivityIndicator size="small" color="#6366F1" />
+        </View>
+      </Modal>
+
+      {/* Splash Screen đồng bộ giao diện #wl-vector-splash của PWA */}
+      {showSplash && (
+        <Animated.View
+          style={[
+            styles.splashContainer,
+            { backgroundColor: palette.bg, opacity: splashFadeAnim },
+          ]}
+          pointerEvents="none"
+        >
+          <View style={styles.splashLogoWrap}>
+            <View style={styles.splashLogoShadow} />
+            <View style={styles.splashLogoTile}>
+              <Image source={WAVELINK_ICON} style={styles.splashIconImg} resizeMode="contain" />
+            </View>
+          </View>
+          <View style={styles.splashWordmark}>
+            <Text style={[styles.splashTitle, { color: palette.ink }]}>
+              WAVE<Text style={{ color: palette.accentBlue }}>LINK</Text>
+            </Text>
+            <Text style={[styles.splashSubtitle, { color: palette.sub }]}>
+              Audio · Podcast · Tắt màn hình
+            </Text>
+          </View>
+          <View style={styles.splashBars}>
+            <Animated.View
+              style={[
+                styles.splashBar,
+                { backgroundColor: palette.ink, borderColor: palette.border },
+                { transform: [{ scaleY: eqAnim1 }] },
+              ]}
+            />
+            <Animated.View
+              style={[
+                styles.splashBar,
+                styles.splashBarMid,
+                { backgroundColor: palette.yellow, borderColor: '#111113' },
+                { transform: [{ scaleY: eqAnim2 }] },
+              ]}
+            />
+            <Animated.View
+              style={[
+                styles.splashBar,
+                styles.splashBarShort,
+                { backgroundColor: palette.accentBlue, borderColor: '#111113' },
+                { transform: [{ scaleY: eqAnim3 }] },
+              ]}
+            />
           </View>
         </Animated.View>
       )}
@@ -695,92 +910,182 @@ export default function App() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0F0F12',
   },
   webView: {
     flex: 1,
-    backgroundColor: '#0F0F12',
   },
   splashContainer: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#0F0F12',
     justifyContent: 'center',
     alignItems: 'center',
+    gap: 16,
     zIndex: 999,
   },
-  splashIconBox: {
-    width: 84,
-    height: 84,
-    borderRadius: 24,
-    backgroundColor: 'rgba(99, 102, 241, 0.15)',
-    borderWidth: 1.5,
-    borderColor: 'rgba(99, 102, 241, 0.4)',
+  splashLogoWrap: {
+    width: 88,
+    height: 88,
+    position: 'relative',
+  },
+  splashLogoShadow: {
+    position: 'absolute',
+    top: 5,
+    left: 5,
+    width: 82,
+    height: 82,
+    borderRadius: 20,
+    backgroundColor: '#111113',
+  },
+  splashLogoTile: {
+    width: 82,
+    height: 82,
+    borderRadius: 20,
+    backgroundColor: '#FFE600',
+    borderWidth: 3,
+    borderColor: '#111113',
+    overflow: 'hidden',
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 20,
-    shadowColor: '#6366F1',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.35,
-    shadowRadius: 12,
-    elevation: 8,
   },
-  splashIcon: {
-    fontSize: 40,
+  splashIconImg: {
+    width: 78,
+    height: 78,
+  },
+  splashWordmark: {
+    alignItems: 'center',
+    gap: 4,
   },
   splashTitle: {
-    color: '#FFFFFF',
-    fontSize: 22,
-    fontWeight: '700',
-    letterSpacing: 0.5,
+    fontSize: 26,
+    fontWeight: '900',
+    letterSpacing: -0.5,
   },
   splashSubtitle: {
-    color: '#9CA3AF',
-    fontSize: 13,
-    marginTop: 6,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
-  splashSpinnerBox: {
-    marginTop: 32,
-  },
-  batteryBanner: {
-    backgroundColor: '#1E1B4B',
-    borderBottomWidth: 1,
-    borderBottomColor: '#4338CA',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+  splashBars: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+    alignItems: 'flex-end',
+    gap: 5,
+    height: 16,
+    marginTop: 2,
   },
-  batteryText: {
+  splashBar: {
+    width: 5,
+    height: 12,
+    borderRadius: 99,
+    borderWidth: 1,
+  },
+  splashBarMid: {
+    height: 16,
+  },
+  splashBarShort: {
+    height: 10,
+  },
+  offlineOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+    zIndex: 900,
+  },
+  modalBackdrop: {
     flex: 1,
-    color: '#E0E7FF',
-    fontSize: 12,
-    lineHeight: 16,
-  },
-  batteryActions: {
-    flexDirection: 'row',
+    backgroundColor: 'rgba(17, 17, 19, 0.72)',
+    justifyContent: 'center',
     alignItems: 'center',
-    gap: 6,
+    padding: 20,
   },
-  batteryEnableBtn: {
-    backgroundColor: '#FFE600',
+  comicCard: {
+    width: '100%',
+    maxWidth: 360,
+    borderRadius: 18,
+    borderWidth: 2.5,
+    padding: 20,
+    alignItems: 'center',
+    gap: 10,
+    shadowColor: '#111113',
+    shadowOffset: { width: 4, height: 4 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 6,
+  },
+  comicBadge: {
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-  },
-  batteryEnableText: {
-    color: '#111113',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  batteryDismissBtn: {
-    paddingHorizontal: 6,
     paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: '#111113',
   },
-  batteryDismissText: {
-    color: '#A5B4FC',
-    fontSize: 14,
-    fontWeight: '700',
+  comicBadgeText: {
+    fontSize: 10,
+    fontWeight: '900',
+    color: '#111113',
+    letterSpacing: 0.5,
+  },
+  offlineLogo: {
+    width: 64,
+    height: 64,
+    borderRadius: 14,
+    borderWidth: 2,
+    borderColor: '#111113',
+    marginTop: 4,
+  },
+  offlineTitle: {
+    fontSize: 18,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  offlineSub: {
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: '900',
+    textAlign: 'center',
+    marginTop: 4,
+  },
+  modalDesc: {
+    fontSize: 13,
+    fontWeight: '600',
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  offlineActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 8,
+    width: '100%',
+  },
+  comicBtn: {
+    flex: 1,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: '#111113',
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#111113',
+    shadowOffset: { width: 2, height: 2 },
+    shadowOpacity: 1,
+    shadowRadius: 0,
+    elevation: 3,
+  },
+  comicBtnYellow: {
+    backgroundColor: '#FFE600',
+  },
+  comicBtnTextDark: {
+    color: '#111113',
+    fontSize: 13,
+    fontWeight: '900',
+  },
+  comicBtnText: {
+    fontSize: 13,
+    fontWeight: '800',
   },
 });

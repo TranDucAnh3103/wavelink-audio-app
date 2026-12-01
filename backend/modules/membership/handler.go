@@ -12,8 +12,10 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"audio-app-backend/config"
@@ -27,10 +29,24 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	// OrderTTL is the fixed 15-minute payment window for each VIP QR order.
+	OrderTTL = 15 * time.Minute
+	// OrderMinReuseRemaining avoids reusing an order about to expire within seconds.
+	OrderMinReuseRemaining = 15 * time.Second
+)
+
+var (
+	packageIDPattern     = regexp.MustCompile(`^[A-Za-z0-9_-]{2,30}$`)
+	accountNumberPattern = regexp.MustCompile(`^[A-Za-z0-9]{6,20}$`)
+	notePrefixPattern    = regexp.MustCompile(`^[A-Z0-9]{2,12}$`)
+)
+
 type Handler struct {
-	db    *gorm.DB
-	cfg   *config.Config
-	payos *external.PayOSClient
+	db        *gorm.DB
+	cfg       *config.Config
+	payos     *external.PayOSClient
+	userLocks sync.Map
 }
 
 func NewHandler(db *gorm.DB, cfg *config.Config) *Handler {
@@ -39,6 +55,16 @@ func NewHandler(db *gorm.DB, cfg *config.Config) *Handler {
 		payosClient = external.NewPayOSClient(cfg.PayOSClientID, cfg.PayOSAPIKey, cfg.PayOSChecksumKey)
 	}
 	return &Handler{db: db, cfg: cfg, payos: payosClient}
+}
+
+func (h *Handler) lockUser(userID uint) func() {
+	if userID == 0 {
+		return func() {}
+	}
+	muIface, _ := h.userLocks.LoadOrStore(userID, &sync.Mutex{})
+	mu := muIface.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 type VIPPackage struct {
@@ -57,12 +83,14 @@ type VIPPackage struct {
 }
 
 type PaymentInfo struct {
+	BankBIN         string `json:"bankBin,omitempty"`
 	BankName        string `json:"bankName"`
 	AccountNumber   string `json:"accountNumber"`
 	AccountName     string `json:"accountName"`
 	NotePrefix      string `json:"notePrefix"`
 	Provider        string `json:"provider,omitempty"`
 	PayOSConfigured bool   `json:"payosConfigured"`
+	BankReadOnly    bool   `json:"bankReadOnly"`
 }
 
 func (h *Handler) GetSettingValue(key string) string {
@@ -73,6 +101,16 @@ func (h *Handler) GetSettingValue(key string) string {
 	return ""
 }
 
+func sanitizeAccountNumber(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func (h *Handler) GetPaymentSettings() PaymentInfo {
 	payosReady := h.payos != nil && h.payos.IsConfigured()
 	provider := "VIETQR_DEV"
@@ -81,12 +119,14 @@ func (h *Handler) GetPaymentSettings() PaymentInfo {
 	}
 
 	info := PaymentInfo{
+		BankBIN:         "970422",
 		BankName:        "MB Bank (Quân Đội)",
 		AccountNumber:   "0987654321",
 		AccountName:     "COMIC AUDIO HUB",
 		NotePrefix:      "VIP",
 		Provider:        provider,
 		PayOSConfigured: payosReady,
+		BankReadOnly:    payosReady || (h.cfg != nil && h.cfg.IsProduction()),
 	}
 
 	if h.cfg != nil {
@@ -104,17 +144,38 @@ func (h *Handler) GetPaymentSettings() PaymentInfo {
 		}
 	}
 
-	if val := h.GetSettingValue("bank_name"); val != "" {
-		info.BankName = val
+	// Only apply custom DB bank overrides when PayOS is NOT active (PayOS manages its own bank/account)
+	if !payosReady {
+		if val := h.GetSettingValue("bank_name"); val != "" {
+			info.BankName = val
+		}
+		if val := h.GetSettingValue("bank_bin"); external.IsValidBankBIN(val) {
+			info.BankBIN = strings.TrimSpace(val)
+		} else {
+			info.BankBIN = external.ResolveBINByBankName(info.BankName)
+		}
+		if val := h.GetSettingValue("account_number"); val != "" {
+			info.AccountNumber = val
+		}
+		if val := h.GetSettingValue("account_name"); val != "" {
+			info.AccountName = val
+		}
+		if val := h.GetSettingValue("note_prefix"); val != "" {
+			info.NotePrefix = val
+		}
+	} else {
+		info.BankBIN = external.ResolveBINByBankName(info.BankName)
 	}
-	if val := h.GetSettingValue("account_number"); val != "" {
-		info.AccountNumber = val
+
+	info.AccountNumber = sanitizeAccountNumber(info.AccountNumber)
+	if info.AccountNumber == "" {
+		info.AccountNumber = "0987654321"
 	}
-	if val := h.GetSettingValue("account_name"); val != "" {
-		info.AccountName = val
-	}
-	if val := h.GetSettingValue("note_prefix"); val != "" {
-		info.NotePrefix = val
+	info.AccountName = strings.TrimSpace(info.AccountName)
+	info.BankName = strings.TrimSpace(info.BankName)
+	info.NotePrefix = strings.ToUpper(strings.TrimSpace(info.NotePrefix))
+	if info.NotePrefix == "" {
+		info.NotePrefix = "VIP"
 	}
 
 	return info
@@ -125,6 +186,12 @@ func (h *Handler) GetDynamicPackages() []VIPPackage {
 		var pkgs []VIPPackage
 		if err := json.Unmarshal([]byte(val), &pkgs); err == nil && len(pkgs) > 0 {
 			for i := range pkgs {
+				if pkgs[i].PriceVND <= 0 && pkgs[i].Amount > 0 {
+					pkgs[i].PriceVND = pkgs[i].Amount
+				}
+				if pkgs[i].Amount <= 0 && pkgs[i].PriceVND > 0 {
+					pkgs[i].Amount = pkgs[i].PriceVND
+				}
 				pkgs[i].IsLocked = false
 				pkgs[i].IsCurrent = false
 				pkgs[i].CanUpgrade = false
@@ -244,10 +311,14 @@ func (h *Handler) GetPackages(c *gin.Context) {
 	userID := middleware.GetCurrentUserID(c)
 
 	if userID > 0 {
-		h.reconcileUserOrders(userID)
+		unlock := h.lockUser(userID)
+		h.reconcileUserOrdersLocked(userID)
+		unlock()
+
 		var u domain.User
 		if err := h.db.First(&u, userID).Error; err == nil {
-			isVip := (u.Role == domain.RoleVIP || u.Membership == domain.MembershipVIP) &&
+			isVip := u.Role != domain.RoleAdmin &&
+				(u.Role == domain.RoleVIP || u.Membership == domain.MembershipVIP) &&
 				(u.VipExpiresAt == nil || u.VipExpiresAt.After(time.Now().UTC()))
 			if isVip {
 				var latestPaid domain.MembershipOrder
@@ -258,9 +329,9 @@ func (h *Handler) GetPackages(c *gin.Context) {
 				}
 
 				for i := range pkgs {
-					if pkgs[i].DurationDays <= currentDays {
+					if pkgs[i].ID == latestPaid.PackageID || pkgs[i].DurationDays <= currentDays {
 						pkgs[i].IsLocked = true
-						if pkgs[i].DurationDays == currentDays || pkgs[i].ID == latestPaid.PackageID {
+						if pkgs[i].ID == latestPaid.PackageID || pkgs[i].DurationDays == currentDays {
 							pkgs[i].IsCurrent = true
 						}
 					} else {
@@ -280,35 +351,96 @@ func (h *Handler) GetPaymentInfo(c *gin.Context) {
 	response.OK(c, info, nil)
 }
 
+func upsertSystemSetting(tx *gorm.DB, key, value string, now time.Time) error {
+	var s domain.SystemSetting
+	err := tx.Session(&gorm.Session{}).Where("`key` = ?", key).Take(&s).Error
+	if err == nil {
+		return tx.Model(&domain.SystemSetting{}).
+			Where("`key` = ?", key).
+			Updates(map[string]interface{}{"value": value, "updated_at": now}).Error
+	}
+	if err == gorm.ErrRecordNotFound {
+		return tx.Create(&domain.SystemSetting{Key: key, Value: value, UpdatedAt: now}).Error
+	}
+	return err
+}
+
 func (h *Handler) AdminUpdatePaymentInfo(c *gin.Context) {
+	if (h.payos != nil && h.payos.IsConfigured()) || (h.cfg != nil && h.cfg.IsProduction()) {
+		response.BadRequest(c, "Ngân hàng và số tài khoản thanh toán thuộc cổng payOS nên không thể chỉnh sửa")
+		return
+	}
+
 	var req struct {
+		BankBIN       string `json:"bankBin"`
 		BankName      string `json:"bankName" binding:"required"`
 		AccountNumber string `json:"accountNumber" binding:"required"`
 		AccountName   string `json:"accountName" binding:"required"`
 		NotePrefix    string `json:"notePrefix"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Vui lòng nhập đầy đủ thông tin: "+err.Error())
+		response.BadRequest(c, "Vui lòng nhập đầy đủ thông tin ngân hàng, số tài khoản và chủ tài khoản")
+		return
+	}
+
+	bankName := strings.TrimSpace(req.BankName)
+	if len([]rune(bankName)) < 2 || len([]rune(bankName)) > 100 {
+		response.BadRequest(c, "Tên ngân hàng phải từ 2 đến 100 ký tự")
+		return
+	}
+
+	bankBIN := strings.TrimSpace(req.BankBIN)
+	if bankBIN != "" {
+		if !external.IsValidBankBIN(bankBIN) {
+			response.BadRequest(c, "Mã BIN ngân hàng phải gồm đúng 6 chữ số")
+			return
+		}
+	} else {
+		bankBIN = external.ResolveBINByBankName(bankName)
+	}
+
+	rawAccount := strings.TrimSpace(req.AccountNumber)
+	cleanAccount := sanitizeAccountNumber(rawAccount)
+	if rawAccount == "" || cleanAccount != strings.ReplaceAll(rawAccount, " ", "") || !accountNumberPattern.MatchString(cleanAccount) {
+		response.BadRequest(c, "Số tài khoản chỉ được gồm 6–20 ký tự chữ hoặc số, không chứa ký tự đặc biệt")
+		return
+	}
+
+	accountName := strings.ToUpper(strings.TrimSpace(req.AccountName))
+	if len([]rune(accountName)) < 2 || len([]rune(accountName)) > 120 {
+		response.BadRequest(c, "Tên chủ tài khoản phải từ 2 đến 120 ký tự")
+		return
+	}
+
+	notePrefix := strings.ToUpper(strings.TrimSpace(req.NotePrefix))
+	if notePrefix == "" {
+		notePrefix = "VIP"
+	} else if !notePrefixPattern.MatchString(notePrefix) {
+		response.BadRequest(c, "Tiền tố nội dung chuyển khoản chỉ gồm 2–12 ký tự chữ in hoa hoặc số (A-Z, 0-9)")
 		return
 	}
 
 	now := time.Now().UTC()
 	items := map[string]string{
-		"bank_name":      req.BankName,
-		"account_number": req.AccountNumber,
-		"account_name":   req.AccountName,
-		"note_prefix":    req.NotePrefix,
+		"bank_bin":       bankBIN,
+		"bank_name":      bankName,
+		"account_number": cleanAccount,
+		"account_name":   accountName,
+		"note_prefix":    notePrefix,
 	}
-	for k, v := range items {
-		var s domain.SystemSetting
-		if err := h.db.Session(&gorm.Session{}).Where("`key` = ?", k).Take(&s).Error; err == nil {
-			h.db.Model(&domain.SystemSetting{}).Where("`key` = ?", k).Updates(map[string]interface{}{"value": v, "updated_at": now})
-		} else {
-			h.db.Create(&domain.SystemSetting{Key: k, Value: v, UpdatedAt: now})
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		for k, v := range items {
+			if err := upsertSystemSetting(tx, k, v, now); err != nil {
+				return err
+			}
 		}
+		return nil
+	}); err != nil {
+		response.Internal(c, "Không thể lưu thông tin thanh toán: "+err.Error())
+		return
 	}
 
-	middleware.RecordAudit(h.db, c, "vip_payment_info_update", "system", "payment_info", req.BankName, req.AccountNumber)
+	middleware.RecordAudit(h.db, c, "vip_payment_info_update", "system", "payment_info", bankName, cleanAccount)
 	response.OK(c, h.GetPaymentSettings(), nil)
 }
 
@@ -324,36 +456,92 @@ func (h *Handler) AdminUpdatePackages(c *gin.Context) {
 		response.BadRequest(c, "Danh sách gói VIP không được để trống")
 		return
 	}
+	if len(req.Packages) > 20 {
+		response.BadRequest(c, "Tối đa 20 gói VIP trong hệ thống")
+		return
+	}
 
 	// Sanitize and validate packages before saving into system_settings
 	cleaned := make([]VIPPackage, len(req.Packages))
 	seenIDs := make(map[string]bool, len(req.Packages))
+	seenNames := make(map[string]bool, len(req.Packages))
 	for i, p := range req.Packages {
-		p.ID = strings.TrimSpace(p.ID)
+		p.ID = strings.ToUpper(strings.TrimSpace(p.ID))
 		p.Name = strings.TrimSpace(p.Name)
-		if p.ID == "" || p.Name == "" {
-			response.BadRequest(c, fmt.Sprintf("Gói thứ %d thiếu mã hoặc tên gói", i+1))
+		p.Description = strings.TrimSpace(p.Description)
+		p.Discount = strings.TrimSpace(p.Discount)
+
+		if !packageIDPattern.MatchString(p.ID) {
+			response.BadRequest(c, fmt.Sprintf("Mã gói thứ %d ('%s') chỉ được gồm 2–30 ký tự A-Z, 0-9, '_' hoặc '-'", i+1, p.ID))
+			return
+		}
+		if len([]rune(p.Name)) < 2 || len([]rune(p.Name)) > 100 {
+			response.BadRequest(c, fmt.Sprintf("Tên gói '%s' phải từ 2 đến 100 ký tự", p.ID))
+			return
+		}
+		if len([]rune(p.Description)) > 300 {
+			response.BadRequest(c, fmt.Sprintf("Mô tả của gói '%s' tối đa 300 ký tự", p.Name))
+			return
+		}
+		if len([]rune(p.Discount)) > 80 {
+			response.BadRequest(c, fmt.Sprintf("Nhãn ưu đãi của gói '%s' tối đa 80 ký tự", p.Name))
 			return
 		}
 		if seenIDs[p.ID] {
 			response.BadRequest(c, fmt.Sprintf("Mã gói '%s' bị trùng", p.ID))
 			return
 		}
+		nameKey := strings.ToLower(p.Name)
+		if seenNames[nameKey] {
+			response.BadRequest(c, fmt.Sprintf("Tên gói '%s' bị trùng", p.Name))
+			return
+		}
 		seenIDs[p.ID] = true
+		seenNames[nameKey] = true
+
 		if p.Amount <= 0 && p.PriceVND > 0 {
 			p.Amount = p.PriceVND
-		}
-		if p.PriceVND <= 0 && p.Amount > 0 {
+		} else if p.PriceVND <= 0 && p.Amount > 0 {
 			p.PriceVND = p.Amount
-		}
-		if p.DurationDays < 1 {
-			response.BadRequest(c, fmt.Sprintf("Gói '%s' phải có số ngày hiệu lực tối thiểu 1 ngày", p.Name))
+		} else if p.Amount > 0 && p.PriceVND > 0 && p.Amount != p.PriceVND {
+			response.BadRequest(c, fmt.Sprintf("Giá bán và số tiền của gói '%s' không đồng nhất", p.Name))
 			return
 		}
-		if p.Amount < 2000 {
-			response.BadRequest(c, fmt.Sprintf("Gói '%s' phải có giá tối thiểu 2.000đ", p.Name))
+
+		if p.DurationDays < 1 || p.DurationDays > 3650 {
+			response.BadRequest(c, fmt.Sprintf("Gói '%s' phải có thời hạn từ 1 đến 3.650 ngày", p.Name))
 			return
 		}
+		if p.Amount < 2000 || p.Amount > 100000000 {
+			response.BadRequest(c, fmt.Sprintf("Gói '%s' phải có giá từ 2.000đ đến 100.000.000đ", p.Name))
+			return
+		}
+		if p.OriginalCost < 0 || p.OriginalCost > 500000000 {
+			response.BadRequest(c, fmt.Sprintf("Giá gốc của gói '%s' không hợp lệ", p.Name))
+			return
+		}
+		if p.OriginalCost > 0 && p.OriginalCost < p.Amount {
+			response.BadRequest(c, fmt.Sprintf("Giá gốc của gói '%s' không được nhỏ hơn giá bán", p.Name))
+			return
+		}
+
+		cleanPerks := make([]string, 0, len(p.Perks))
+		for _, perk := range p.Perks {
+			trimmedPerk := strings.TrimSpace(perk)
+			if trimmedPerk == "" {
+				continue
+			}
+			if len([]rune(trimmedPerk)) > 200 {
+				response.BadRequest(c, fmt.Sprintf("Đặc quyền của gói '%s' tối đa 200 ký tự", p.Name))
+				return
+			}
+			cleanPerks = append(cleanPerks, trimmedPerk)
+			if len(cleanPerks) > 20 {
+				response.BadRequest(c, fmt.Sprintf("Gói '%s' chỉ được tối đa 20 đặc quyền", p.Name))
+				return
+			}
+		}
+		p.Perks = cleanPerks
 		p.IsLocked = false
 		p.IsCurrent = false
 		p.CanUpgrade = false
@@ -361,17 +549,17 @@ func (h *Handler) AdminUpdatePackages(c *gin.Context) {
 	}
 
 	now := time.Now().UTC()
-	bytes, err := json.Marshal(cleaned)
+	payloadBytes, err := json.Marshal(cleaned)
 	if err != nil {
 		response.BadRequest(c, "Không thể mã hóa dữ liệu: "+err.Error())
 		return
 	}
 
-	var s domain.SystemSetting
-	if err := h.db.Session(&gorm.Session{}).Where("`key` = ?", "vip_packages").Take(&s).Error; err == nil {
-		h.db.Model(&domain.SystemSetting{}).Where("`key` = ?", "vip_packages").Updates(map[string]interface{}{"value": string(bytes), "updated_at": now})
-	} else {
-		h.db.Create(&domain.SystemSetting{Key: "vip_packages", Value: string(bytes), UpdatedAt: now})
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		return upsertSystemSetting(tx, "vip_packages", string(payloadBytes), now)
+	}); err != nil {
+		response.Internal(c, "Không thể lưu cấu hình gói VIP: "+err.Error())
+		return
 	}
 
 	middleware.RecordAudit(h.db, c, "vip_packages_update", "system", "vip_packages", "Gói VIP", fmt.Sprintf("%d gói", len(cleaned)))
@@ -379,9 +567,14 @@ func (h *Handler) AdminUpdatePackages(c *gin.Context) {
 }
 
 func (h *Handler) AdminResetPackages(c *gin.Context) {
-	h.db.Where("`key` = ?", "vip_packages").Delete(&domain.SystemSetting{})
+	if err := h.db.Where("`key` = ?", "vip_packages").Delete(&domain.SystemSetting{}).Error; err != nil {
+		response.Internal(c, "Không thể khôi phục gói VIP mặc định: "+err.Error())
+		return
+	}
 	middleware.RecordAudit(h.db, c, "vip_packages_reset", "system", "vip_packages", "Gói VIP", "Khôi phục mặc định")
-	response.OK(c, AvailablePackages, nil)
+	out := make([]VIPPackage, len(AvailablePackages))
+	copy(out, AvailablePackages)
+	response.OK(c, out, nil)
 }
 
 func (h *Handler) buildAuthSyncUser(u *domain.User) gin.H {
@@ -428,7 +621,9 @@ func (h *Handler) reconcilePendingOrder(order *domain.MembershipOrder) (deleted 
 				statusUpper := strings.ToUpper(info.Status)
 				switch statusUpper {
 				case "PAID":
-					if info.AmountPaid == 0 || info.AmountPaid >= order.Amount {
+					paidOK := info.AmountPaid >= order.Amount ||
+						(info.AmountPaid == 0 && info.AmountRemaining == 0 && (info.Amount == 0 || info.Amount >= order.Amount))
+					if paidOK {
 						if u, _, upErr := h.completeOrderAndUpgradeVIP(order); upErr == nil && u != nil {
 							tok := h.generateRefreshedToken(u)
 							return false, "PAID", u, tok
@@ -455,7 +650,8 @@ func (h *Handler) reconcilePendingOrder(order *domain.MembershipOrder) (deleted 
 	return false, order.Status, nil, ""
 }
 
-func (h *Handler) reconcileUserOrders(userID uint) (*domain.User, string) {
+// reconcileUserOrdersLocked expects the caller to hold lockUser(userID).
+func (h *Handler) reconcileUserOrdersLocked(userID uint) (*domain.User, string) {
 	if userID == 0 {
 		return nil, ""
 	}
@@ -483,6 +679,15 @@ func (h *Handler) reconcileUserOrders(userID uint) (*domain.User, string) {
 	return latestUser, latestToken
 }
 
+func (h *Handler) reconcileUserOrders(userID uint) (*domain.User, string) {
+	if userID == 0 {
+		return nil, ""
+	}
+	unlock := h.lockUser(userID)
+	defer unlock()
+	return h.reconcileUserOrdersLocked(userID)
+}
+
 // CleanupExpiredOrders deletes stale unpaid orders and safely reconciles/cancels expired PENDING orders.
 func (h *Handler) CleanupExpiredOrders() int {
 	cleaned := 0
@@ -499,10 +704,15 @@ func (h *Handler) CleanupExpiredOrders() int {
 	}
 
 	for i := range expiredPending {
-		deleted, _, _, _ := h.reconcilePendingOrder(&expiredPending[i])
-		if deleted {
-			cleaned++
+		unlock := h.lockUser(expiredPending[i].UserID)
+		var latest domain.MembershipOrder
+		if err := h.db.First(&latest, expiredPending[i].ID).Error; err == nil {
+			deleted, _, _, _ := h.reconcilePendingOrder(&latest)
+			if deleted {
+				cleaned++
+			}
 		}
+		unlock()
 	}
 	return cleaned
 }
@@ -534,7 +744,9 @@ func StartExpirationSweeper(ctx context.Context, db *gorm.DB, cfg *config.Config
 
 func (h *Handler) GetMyMembership(c *gin.Context) {
 	userID := middleware.GetCurrentUserID(c)
-	_, refreshedToken := h.reconcileUserOrders(userID)
+	unlock := h.lockUser(userID)
+	_, refreshedToken := h.reconcileUserOrdersLocked(userID)
+	unlock()
 
 	var u domain.User
 	if err := h.db.First(&u, userID).Error; err != nil {
@@ -606,12 +818,16 @@ func (h *Handler) GetMyMembership(c *gin.Context) {
 
 func (h *Handler) GetMyOrders(c *gin.Context) {
 	userID := middleware.GetCurrentUserID(c)
-	updatedUser, refreshedToken := h.reconcileUserOrders(userID)
+	unlock := h.lockUser(userID)
+	updatedUser, refreshedToken := h.reconcileUserOrdersLocked(userID)
 
 	var orders []domain.MembershipOrder
-	if err := h.db.Where("user_id = ? AND status IN ?", userID, []string{"PENDING", "PAID"}).
+	err := h.db.Where("user_id = ? AND status IN ?", userID, []string{"PENDING", "PAID"}).
 		Order("CASE WHEN status = 'PENDING' THEN 0 ELSE 1 END ASC, COALESCE(paid_at, created_at) DESC, created_at DESC").
-		Find(&orders).Error; err != nil {
+		Find(&orders).Error
+	unlock()
+
+	if err != nil {
 		response.Internal(c, "Không thể tải danh sách đơn hàng VIP")
 		return
 	}
@@ -647,10 +863,75 @@ func (h *Handler) GetMyOrders(c *gin.Context) {
 }
 
 func generateNumericOrderCode() int64 {
-	// 11-12 digit safe positive integer: unix seconds (10 digits) * 100 + 2 random digits
-	n, _ := rand.Int(rand.Reader, big.NewInt(90))
-	suffix := n.Int64() + 10
-	return time.Now().UTC().Unix()*100 + suffix
+	// 15-digit safe positive integer (< 2^53-1): unix seconds (10 digits) * 100000 + 5 random digits
+	n, _ := rand.Int(rand.Reader, big.NewInt(90000))
+	suffix := n.Int64() + 10000
+	return time.Now().UTC().Unix()*100000 + suffix
+}
+
+func (h *Handler) generateUniqueNumericOrderCode() (int64, string) {
+	for i := 0; i < 5; i++ {
+		numericCode := generateNumericOrderCode()
+		orderCode := strconv.FormatInt(numericCode, 10)
+		var count int64
+		h.db.Model(&domain.MembershipOrder{}).
+			Where("order_code = ? OR payos_order_code = ?", orderCode, numericCode).
+			Count(&count)
+		if count == 0 {
+			return numericCode, orderCode
+		}
+	}
+	numericCode := generateNumericOrderCode()
+	return numericCode, strconv.FormatInt(numericCode, 10)
+}
+
+func resolveCallbackURLs(c *gin.Context, cfg *config.Config, orderCode string) (string, string) {
+	var baseReturn, baseCancel string
+	if cfg != nil {
+		baseReturn = strings.TrimSpace(cfg.PayOSReturnURL)
+		baseCancel = strings.TrimSpace(cfg.PayOSCancelURL)
+	}
+
+	origin := strings.TrimRight(strings.TrimSpace(c.GetHeader("Origin")), "/")
+	if origin == "" {
+		if ref := strings.TrimSpace(c.GetHeader("Referer")); ref != "" {
+			if parsed, err := url.Parse(ref); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+				origin = parsed.Scheme + "://" + parsed.Host
+			}
+		}
+	}
+	if origin == "" && c.Request != nil && c.Request.Host != "" {
+		scheme := "http"
+		if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		origin = scheme + "://" + c.Request.Host
+	}
+
+	isHTTPURL := func(raw string) bool {
+		u, err := url.Parse(raw)
+		return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+	}
+
+	if origin != "" && (!isHTTPURL(baseReturn) || strings.Contains(baseReturn, "localhost")) {
+		baseReturn = origin + "/membership?payment=success"
+		baseCancel = origin + "/membership?payment=cancelled"
+	}
+	if !isHTTPURL(baseReturn) {
+		baseReturn = "http://localhost:3000/membership?payment=success"
+	}
+	if !isHTTPURL(baseCancel) {
+		baseCancel = "http://localhost:3000/membership?payment=cancelled"
+	}
+
+	appendOrderCode := func(raw string) string {
+		sep := "?"
+		if strings.Contains(raw, "?") {
+			sep = "&"
+		}
+		return raw + sep + "orderCode=" + url.QueryEscape(orderCode)
+	}
+	return appendOrderCode(baseReturn), appendOrderCode(baseCancel)
 }
 
 func (h *Handler) buildOrderResponse(order domain.MembershipOrder, payInfo PaymentInfo) gin.H {
@@ -659,12 +940,14 @@ func (h *Handler) buildOrderResponse(order domain.MembershipOrder, payInfo Payme
 		bankName = external.ResolveBankNameByBIN(order.BankBIN, payInfo.BankName)
 	}
 	accountNumber := order.AccountNumber
-	if accountNumber == "" {
-		accountNumber = payInfo.AccountNumber
-	}
 	accountName := order.AccountName
-	if accountName == "" {
-		accountName = payInfo.AccountName
+	if order.Provider != "PAYOS" {
+		if accountNumber == "" {
+			accountNumber = payInfo.AccountNumber
+		}
+		if accountName == "" {
+			accountName = payInfo.AccountName
+		}
 	}
 	transferContent := order.TransferContent
 	if transferContent == "" {
@@ -708,18 +991,48 @@ func (h *Handler) buildOrderResponse(order domain.MembershipOrder, payInfo Payme
 
 func (h *Handler) CreateOrder(c *gin.Context) {
 	userID := middleware.GetCurrentUserID(c)
-	h.reconcileUserOrders(userID)
+	if userID == 0 {
+		response.Unauthorized(c, "Vui lòng đăng nhập để tạo đơn thanh toán VIP")
+		return
+	}
 
 	var req CreateOrderRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Vui lòng chọn gói VIP hợp lệ")
 		return
 	}
+	req.PackageID = strings.TrimSpace(req.PackageID)
+	if req.PackageID == "" || len(req.PackageID) > 50 {
+		response.BadRequest(c, "Mã gói VIP không hợp lệ")
+		return
+	}
+
+	// Serialize all order mutations per user so double-clicks / multi-tab requests cannot spawn duplicate payments
+	unlock := h.lockUser(userID)
+	defer unlock()
+
+	var u domain.User
+	if err := h.db.First(&u, userID).Error; err != nil {
+		response.NotFound(c, "Tài khoản không tồn tại")
+		return
+	}
+	if u.IsGuest || u.Role == domain.RoleGuest {
+		response.Forbidden(c, "Khách vãng lai không thể mua gói VIP. Vui lòng đăng nhập tài khoản thành viên.")
+		return
+	}
+	if u.IsBanned {
+		response.Forbidden(c, "Tài khoản đã bị khóa, không thể thực hiện thanh toán")
+		return
+	}
+
+	// Reconcile any existing orders first (may upgrade VIP if PayOS just confirmed an earlier order)
+	h.reconcileUserOrdersLocked(userID)
+	_ = h.db.First(&u, userID)
 
 	pkgs := h.GetDynamicPackages()
 	var pkg *VIPPackage
 	for _, p := range pkgs {
-		if p.ID == req.PackageID ||
+		if strings.EqualFold(p.ID, req.PackageID) ||
 			(p.ID == "VIP_1M" && req.PackageID == "1_MONTH") ||
 			(p.ID == "VIP_3M" && req.PackageID == "3_MONTHS") ||
 			(p.ID == "VIP_1Y" && req.PackageID == "12_MONTHS") {
@@ -737,14 +1050,18 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 	if amount <= 0 {
 		amount = pkg.PriceVND
 	}
-	if amount < 2000 {
-		response.BadRequest(c, "Số tiền thanh toán tối thiểu là 2.000đ")
+	if amount < 2000 || amount > 100000000 {
+		response.BadRequest(c, "Số tiền thanh toán phải từ 2.000đ đến 100.000.000đ")
+		return
+	}
+	if pkg.DurationDays < 1 || pkg.DurationDays > 3650 {
+		response.BadRequest(c, "Thời hạn gói VIP không hợp lệ")
 		return
 	}
 
-	var u domain.User
-	if err := h.db.First(&u, userID).Error; err == nil {
-		isVip := (u.Role == domain.RoleVIP || u.Membership == domain.MembershipVIP) && u.VipExpiresAt != nil && u.VipExpiresAt.After(time.Now().UTC())
+	if u.Role != domain.RoleAdmin {
+		isVip := (u.Role == domain.RoleVIP || u.Membership == domain.MembershipVIP) &&
+			u.VipExpiresAt != nil && u.VipExpiresAt.After(time.Now().UTC())
 		if isVip {
 			var latestPaid domain.MembershipOrder
 			h.db.Where("user_id = ? AND status = 'PAID'", userID).Order("paid_at DESC, created_at DESC").First(&latestPaid)
@@ -752,40 +1069,77 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 			if currentDays == 0 {
 				currentDays = 30
 			}
-			if pkg.DurationDays <= currentDays {
+			if pkg.ID == latestPaid.PackageID || pkg.DurationDays <= currentDays {
 				response.BadRequest(c, "Bạn đã đăng ký gói này và gói hiện đang bị khóa. Vui lòng chọn nâng cấp lên các gói cao hơn để cộng dồn thời hạn VIP!")
 				return
 			}
 		}
 	}
 
+	payosActive := h.payos != nil && h.payos.IsConfigured()
+	expectedProvider := "VIETQR_DEV"
+	if payosActive {
+		expectedProvider = "PAYOS"
+	} else if h.cfg != nil && h.cfg.IsProduction() {
+		response.Error(c, http.StatusServiceUnavailable, "PAYOS_NOT_CONFIGURED", "Cổng thanh toán payOS chưa được cấu hình. Vui lòng liên hệ quản trị viên.")
+		return
+	}
+
 	payInfo := h.GetPaymentSettings()
 	now := time.Now().UTC()
 
-	// Reuse existing unexpired PENDING order for same package (> 2m left), or clean up superseded pending orders
+	// Reuse existing unexpired PENDING order for same package (>15s left) & matching provider/bank info,
+	// or safely cancel superseded pending orders so each user only ever has at most 1 active PENDING order.
 	var existingPending []domain.MembershipOrder
 	if err := h.db.Where("user_id = ? AND status = ?", userID, "PENDING").Order("created_at DESC").Find(&existingPending).Error; err == nil {
 		for i := range existingPending {
 			existing := existingPending[i]
-			if existing.PackageID == pkg.ID && existing.Amount == amount && existing.ExpiresAt.Sub(now) > 2*time.Minute {
+			canReuse := existing.PackageID == pkg.ID &&
+				existing.Amount == amount &&
+				existing.Provider == expectedProvider &&
+				existing.ExpiresAt.After(now.Add(OrderMinReuseRemaining))
+			if canReuse && expectedProvider == "VIETQR_DEV" {
+				expectedBIN := payInfo.BankBIN
+				if expectedBIN == "" {
+					expectedBIN = external.ResolveBINByBankName(payInfo.BankName)
+				}
+				if existing.AccountNumber != payInfo.AccountNumber ||
+					existing.BankBIN != expectedBIN ||
+					existing.AccountName != payInfo.AccountName {
+					canReuse = false
+				}
+			}
+			if canReuse {
 				resp := h.buildOrderResponse(existing, payInfo)
 				resp["reused"] = true
 				response.Created(c, resp)
 				return
 			}
-			if existing.Provider == "PAYOS" && h.payos != nil && h.payos.IsConfigured() && existing.PayOSOrderCode > 0 {
-				_ = h.payos.CancelPaymentLink(existing.PayOSOrderCode, "Người dùng tạo đơn thanh toán mới")
+
+			if existing.Provider == "PAYOS" && payosActive && existing.PayOSOrderCode > 0 {
+				if info, infoErr := h.payos.GetPaymentLinkInfo(existing.PayOSOrderCode); infoErr == nil && info != nil && strings.EqualFold(info.Status, "PAID") {
+					if _, _, upErr := h.completeOrderAndUpgradeVIP(&existing); upErr == nil {
+						response.Error(c, http.StatusConflict, "ORDER_ALREADY_PAID", "Đơn hàng trước đó của bạn vừa được thanh toán thành công! Hệ thống đã kích hoạt VIP.")
+						return
+					}
+				}
+				if cancelErr := h.payos.CancelPaymentLink(existing.PayOSOrderCode, "Người dùng tạo đơn thanh toán mới"); cancelErr != nil {
+					slog.Warn("payOS cancel superseded order failed", "orderCode", existing.OrderCode, "error", cancelErr)
+				}
 			}
 			h.db.Delete(&existing)
 		}
 	}
 
-	numericCode := generateNumericOrderCode()
-	orderCode := strconv.FormatInt(numericCode, 10)
-	expiresAt := now.Add(15 * time.Minute)
+	numericCode, orderCode := h.generateUniqueNumericOrderCode()
+	expiresAt := now.Add(OrderTTL)
 
 	shortPkg := strings.ReplaceAll(pkg.ID, "_", "")
-	description := external.SanitizePayOSDescription(fmt.Sprintf("WL %s U%d", shortPkg, userID))
+	prefix := "WL"
+	if !payosActive && payInfo.NotePrefix != "" {
+		prefix = payInfo.NotePrefix
+	}
+	description := external.SanitizePayOSDescription(fmt.Sprintf("%s %s U%d", prefix, shortPkg, userID))
 
 	order := domain.MembershipOrder{
 		OrderCode:       orderCode,
@@ -796,31 +1150,14 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		Amount:          amount,
 		DurationDays:    pkg.DurationDays,
 		Status:          "PENDING",
-		Provider:        "PAYOS",
+		Provider:        expectedProvider,
 		TransferContent: description,
 		ExpiresAt:       expiresAt,
-		CreatedAt:       time.Now().UTC(),
+		CreatedAt:       now,
 	}
 
-	if h.payos != nil && h.payos.IsConfigured() {
-		returnURL := h.cfg.PayOSReturnURL
-		cancelURL := h.cfg.PayOSCancelURL
-		if origin := strings.TrimRight(c.GetHeader("Origin"), "/"); origin != "" &&
-			(strings.Contains(returnURL, "localhost") || returnURL == "") {
-			returnURL = origin + "/membership?payment=success&orderCode=" + orderCode
-			cancelURL = origin + "/membership?payment=cancelled&orderCode=" + orderCode
-		} else {
-			sep := "?"
-			if strings.Contains(returnURL, "?") {
-				sep = "&"
-			}
-			returnURL = returnURL + sep + "orderCode=" + orderCode
-			cSep := "?"
-			if strings.Contains(cancelURL, "?") {
-				cSep = "&"
-			}
-			cancelURL = cancelURL + cSep + "orderCode=" + orderCode
-		}
+	if payosActive {
+		returnURL, cancelURL := resolveCallbackURLs(c, h.cfg, orderCode)
 
 		payData, err := h.payos.CreatePaymentLink(external.PayOSCreatePaymentRequest{
 			OrderCode:   numericCode,
@@ -848,36 +1185,37 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 		order.PaymentLinkID = payData.PaymentLinkID
 		order.CheckoutURL = payData.CheckoutURL
 		order.QRCodeData = payData.QRCode
-		order.BankBIN = payData.BIN
-		order.AccountNumber = payData.AccountNumber
-		order.AccountName = payData.AccountName
+		order.BankBIN = strings.TrimSpace(payData.BIN)
+		order.AccountNumber = sanitizeAccountNumber(payData.AccountNumber)
+		order.AccountName = strings.TrimSpace(payData.AccountName)
 		if payData.Description != "" {
 			order.TransferContent = payData.Description
 		}
-		if payData.BIN != "" && payData.AccountNumber != "" {
+		if order.BankBIN != "" && order.AccountNumber != "" {
 			order.QRCodeURL = fmt.Sprintf(
 				"https://img.vietqr.io/image/%s-%s-compact2.png?amount=%d&addInfo=%s&accountName=%s",
-				payData.BIN,
-				payData.AccountNumber,
+				url.PathEscape(order.BankBIN),
+				url.PathEscape(order.AccountNumber),
 				payData.Amount,
 				url.QueryEscape(order.TransferContent),
-				url.QueryEscape(payData.AccountName),
+				url.QueryEscape(order.AccountName),
 			)
 		}
 	} else {
-		if h.cfg != nil && h.cfg.IsProduction() {
-			response.Error(c, http.StatusServiceUnavailable, "PAYOS_NOT_CONFIGURED", "Cổng thanh toán payOS chưa được cấu hình. Vui lòng liên hệ quản trị viên.")
-			return
-		}
 		// Non-production fallback for offline/unit test environments without PayOS credentials
-		order.Provider = "VIETQR_DEV"
-		order.BankBIN = "970422"
-		order.AccountNumber = payInfo.AccountNumber
+		bankBIN := payInfo.BankBIN
+		if !external.IsValidBankBIN(bankBIN) {
+			bankBIN = external.ResolveBINByBankName(payInfo.BankName)
+		}
+		cleanAcc := sanitizeAccountNumber(payInfo.AccountNumber)
+		order.BankBIN = bankBIN
+		order.AccountNumber = cleanAcc
 		order.AccountName = payInfo.AccountName
 		order.TransferContent = description
 		order.QRCodeURL = fmt.Sprintf(
-			"https://img.vietqr.io/image/970422-%s-compact2.png?amount=%d&addInfo=%s&accountName=%s",
-			payInfo.AccountNumber,
+			"https://img.vietqr.io/image/%s-%s-compact2.png?amount=%d&addInfo=%s&accountName=%s",
+			url.PathEscape(bankBIN),
+			url.PathEscape(cleanAcc),
 			amount,
 			url.QueryEscape(description),
 			url.QueryEscape(payInfo.AccountName),
@@ -885,6 +1223,9 @@ func (h *Handler) CreateOrder(c *gin.Context) {
 	}
 
 	if err := h.db.Create(&order).Error; err != nil {
+		if payosActive && order.PayOSOrderCode > 0 {
+			_ = h.payos.CancelPaymentLink(order.PayOSOrderCode, "Lỗi lưu đơn hàng")
+		}
 		response.Internal(c, "Không thể tạo đơn hàng thanh toán: "+err.Error())
 		return
 	}
@@ -974,6 +1315,13 @@ func (h *Handler) completeOrderAndUpgradeVIP(order *domain.MembershipOrder) (*do
 func (h *Handler) GetOrder(c *gin.Context) {
 	userID := middleware.GetCurrentUserID(c)
 	orderCode := strings.TrimSpace(c.Param("orderCode"))
+	if orderCode == "" || len(orderCode) > 50 {
+		response.BadRequest(c, "Mã đơn hàng không hợp lệ")
+		return
+	}
+
+	unlock := h.lockUser(userID)
+	defer unlock()
 
 	var order domain.MembershipOrder
 	query := h.db.Where("user_id = ? AND order_code = ?", userID, orderCode)
@@ -1011,9 +1359,20 @@ func (h *Handler) GetOrder(c *gin.Context) {
 func (h *Handler) CancelOrder(c *gin.Context) {
 	userID := middleware.GetCurrentUserID(c)
 	orderCode := strings.TrimSpace(c.Param("orderCode"))
+	if orderCode == "" || len(orderCode) > 50 {
+		response.BadRequest(c, "Mã đơn hàng không hợp lệ")
+		return
+	}
+
+	unlock := h.lockUser(userID)
+	defer unlock()
 
 	var order domain.MembershipOrder
-	if err := h.db.Where("user_id = ? AND order_code = ?", userID, orderCode).First(&order).Error; err != nil {
+	query := h.db.Where("user_id = ? AND order_code = ?", userID, orderCode)
+	if numCode, err := strconv.ParseInt(orderCode, 10, 64); err == nil {
+		query = h.db.Where("user_id = ? AND (order_code = ? OR payos_order_code = ?)", userID, orderCode, numCode)
+	}
+	if err := query.First(&order).Error; err != nil {
 		response.NotFound(c, "Không tìm thấy đơn hàng")
 		return
 	}
@@ -1047,7 +1406,25 @@ func (h *Handler) CancelOrder(c *gin.Context) {
 	}
 
 	if order.Provider == "PAYOS" && h.payos != nil && h.payos.IsConfigured() && order.PayOSOrderCode > 0 {
-		_ = h.payos.CancelPaymentLink(order.PayOSOrderCode, "Người dùng hủy đơn thanh toán")
+		if cancelErr := h.payos.CancelPaymentLink(order.PayOSOrderCode, "Người dùng hủy đơn thanh toán"); cancelErr != nil {
+			// Verify live status in case PayOS refused cancel because it was just paid
+			if info, infoErr := h.payos.GetPaymentLinkInfo(order.PayOSOrderCode); infoErr == nil && info != nil && strings.EqualFold(info.Status, "PAID") {
+				if u, _, upErr := h.completeOrderAndUpgradeVIP(&order); upErr == nil && u != nil {
+					payload := gin.H{
+						"message":     "Đơn hàng đã thanh toán thành công, tài khoản VIP đã được kích hoạt!",
+						"orderCode":   order.OrderCode,
+						"status":      "PAID",
+						"alreadyPaid": true,
+						"user":        h.buildAuthSyncUser(u),
+					}
+					if tok := h.generateRefreshedToken(u); tok != "" {
+						payload["token"] = tok
+					}
+					response.OK(c, payload, nil)
+					return
+				}
+			}
+		}
 	}
 
 	h.db.Delete(&order)
@@ -1096,8 +1473,10 @@ func (h *Handler) PayOSWebhook(c *gin.Context) {
 			payosOrderCode, _ = v.Int64()
 		case float64:
 			payosOrderCode = int64(v)
+		case int64:
+			payosOrderCode = v
 		case string:
-			payosOrderCode, _ = strconv.ParseInt(v, 10, 64)
+			payosOrderCode, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 		}
 	}
 
@@ -1117,10 +1496,24 @@ func (h *Handler) PayOSWebhook(c *gin.Context) {
 		return
 	}
 
+	if payosOrderCode <= 0 {
+		response.BadRequest(c, "Mã đơn hàng webhook payOS không hợp lệ")
+		return
+	}
+
 	var order domain.MembershipOrder
 	if err := h.db.Where("payos_order_code = ? OR order_code = ?", payosOrderCode, strconv.FormatInt(payosOrderCode, 10)).First(&order).Error; err != nil {
 		slog.Warn("payOS webhook order not found", "payosOrderCode", payosOrderCode)
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": "order not found"})
+		return
+	}
+
+	unlock := h.lockUser(order.UserID)
+	defer unlock()
+
+	// Reload under user lock
+	if err := h.db.First(&order, order.ID).Error; err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": true, "message": "order already removed"})
 		return
 	}
 
@@ -1135,7 +1528,7 @@ func (h *Handler) PayOSWebhook(c *gin.Context) {
 		return
 	}
 
-	// Verify paid amount matches order amount
+	// Verify paid amount matches order amount strictly
 	var paidAmount int64
 	if rawAmt, ok := payload.Data["amount"]; ok {
 		switch v := rawAmt.(type) {
@@ -1143,11 +1536,15 @@ func (h *Handler) PayOSWebhook(c *gin.Context) {
 			paidAmount, _ = v.Int64()
 		case float64:
 			paidAmount = int64(v)
+		case int64:
+			paidAmount = v
+		case string:
+			paidAmount, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 		}
 	}
-	if paidAmount > 0 && int(paidAmount) < order.Amount {
+	if paidAmount <= 0 || int(paidAmount) < order.Amount {
 		slog.Warn("payOS webhook underpayment detected", "orderCode", order.OrderCode, "expected", order.Amount, "paid", paidAmount)
-		response.BadRequest(c, "Số tiền thanh toán không đủ")
+		response.BadRequest(c, "Số tiền thanh toán không hợp lệ hoặc không đủ")
 		return
 	}
 
@@ -1171,7 +1568,7 @@ func (h *Handler) SimulatePayment(c *gin.Context) {
 		return
 	}
 
-	orderCode := c.Param("orderCode")
+	orderCode := strings.TrimSpace(c.Param("orderCode"))
 
 	var req SimulatePaymentRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1184,6 +1581,10 @@ func (h *Handler) SimulatePayment(c *gin.Context) {
 		response.NotFound(c, "Không tìm thấy đơn hàng")
 		return
 	}
+
+	unlock := h.lockUser(order.UserID)
+	defer unlock()
+	_ = h.db.First(&order, order.ID)
 
 	if order.Status == "PAID" {
 		response.OK(c, gin.H{
@@ -1316,29 +1717,80 @@ func (h *Handler) RequestRefund(c *gin.Context) {
 		return
 	}
 
+	orderCode := strings.TrimSpace(req.OrderCode)
+	reason := strings.TrimSpace(req.Reason)
+	bankInfo := strings.TrimSpace(req.BankInfo)
+
+	if len([]rune(reason)) < 5 || len([]rune(reason)) > 1000 {
+		response.BadRequest(c, "Lý do hoàn tiền phải từ 5 đến 1.000 ký tự")
+		return
+	}
+	if len([]rune(orderCode)) > 50 {
+		response.BadRequest(c, "Mã đơn hàng không hợp lệ")
+		return
+	}
+	if len([]rune(bankInfo)) > 255 {
+		response.BadRequest(c, "Thông tin tài khoản nhận hoàn tối đa 255 ký tự")
+		return
+	}
+
 	var u domain.User
-	_ = h.db.First(&u, userID)
+	if err := h.db.First(&u, userID).Error; err != nil {
+		response.NotFound(c, "Tài khoản không tồn tại")
+		return
+	}
+	if u.IsGuest || u.Role == domain.RoleGuest {
+		response.Forbidden(c, "Khách vãng lai không thể gửi yêu cầu hoàn tiền")
+		return
+	}
+
+	if orderCode != "" {
+		var targetOrder domain.MembershipOrder
+		if err := h.db.Where("user_id = ? AND order_code = ?", userID, orderCode).First(&targetOrder).Error; err != nil {
+			response.BadRequest(c, "Không tìm thấy đơn hàng thuộc tài khoản của bạn")
+			return
+		}
+		if targetOrder.Status != "PAID" {
+			response.BadRequest(c, "Chỉ có thể yêu cầu hoàn tiền cho đơn hàng đã thanh toán")
+			return
+		}
+		var dupCount int64
+		h.db.Model(&domain.SupportTicket{}).
+			Where("user_id = ? AND kind = 'REFUND' AND order_code = ? AND status IN ?", userID, orderCode, []string{"PENDING", "IN_PROGRESS"}).
+			Count(&dupCount)
+		if dupCount > 0 {
+			response.BadRequest(c, "Đơn hàng này đang có yêu cầu hoàn tiền chờ xử lý")
+			return
+		}
+	}
 
 	now := time.Now().UTC()
+	subject := "Yêu cầu hoàn tiền VIP"
+	if orderCode != "" {
+		subject = fmt.Sprintf("Yêu cầu hoàn tiền đơn %s", orderCode)
+	}
 	ticket := domain.SupportTicket{
 		UserID:    userID,
 		Username:  u.Username,
 		Kind:      "REFUND",
 		Category:  "Hoàn tiền",
-		OrderCode: strings.TrimSpace(req.OrderCode),
-		BankInfo:  strings.TrimSpace(req.BankInfo),
-		Subject:   fmt.Sprintf("Yêu cầu hoàn tiền đơn %s", strings.TrimSpace(req.OrderCode)),
-		Content:   strings.TrimSpace(req.Reason),
+		OrderCode: orderCode,
+		BankInfo:  bankInfo,
+		Subject:   subject,
+		Content:   reason,
 		Status:    "PENDING",
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	_ = h.db.Create(&ticket).Error
+	if err := h.db.Create(&ticket).Error; err != nil {
+		response.Internal(c, "Không thể lưu yêu cầu hoàn tiền: "+err.Error())
+		return
+	}
 
 	notif := domain.Notification{
 		UserID:    userID,
 		Title:     "Yêu cầu hoàn tiền đã được tiếp nhận",
-		Message:   fmt.Sprintf("Yêu cầu hoàn tiền cho đơn hàng '%s' (Lý do: %s) đã được gửi tới Ban quản trị.", req.OrderCode, req.Reason),
+		Message:   fmt.Sprintf("Yêu cầu hoàn tiền cho đơn hàng '%s' (Lý do: %s) đã được gửi tới Ban quản trị.", orderCode, reason),
 		Type:      "SYSTEM",
 		Link:      "/settings",
 		IsRead:    false,
@@ -1348,14 +1800,14 @@ func (h *Handler) RequestRefund(c *gin.Context) {
 
 	// Forward refund request details to all Admins so it is never silently dropped
 	h.notifyAdmins(
-		fmt.Sprintf("[Hoàn tiền] Yêu cầu từ %s (Đơn: %s)", u.Username, req.OrderCode),
-		fmt.Sprintf("Người dùng #%d (%s) yêu cầu hoàn tiền đơn '%s'. Lý do: %s. Thông tin nhận hoàn: %s", userID, u.Username, req.OrderCode, req.Reason, req.BankInfo),
+		fmt.Sprintf("[Hoàn tiền] Yêu cầu từ %s (Đơn: %s)", u.Username, orderCode),
+		fmt.Sprintf("Người dùng #%d (%s) yêu cầu hoàn tiền đơn '%s'. Lý do: %s. Thông tin nhận hoàn: %s", userID, u.Username, orderCode, reason, bankInfo),
 		"/admin/tickets",
 	)
 
 	response.OK(c, gin.H{
 		"message":   "Yêu cầu hoàn tiền đã được gửi tới Ban quản trị! Chúng tôi sẽ kiểm tra và liên hệ lại sớm nhất.",
-		"orderCode": req.OrderCode,
+		"orderCode": orderCode,
 	}, nil)
 }
 
@@ -1367,13 +1819,30 @@ func (h *Handler) SubmitComplaint(c *gin.Context) {
 		return
 	}
 
-	category := req.Category
+	category := strings.TrimSpace(req.Category)
 	if category == "" {
 		category = "Chung"
 	}
+	if len([]rune(category)) > 80 {
+		response.BadRequest(c, "Danh mục khiếu nại tối đa 80 ký tự")
+		return
+	}
+	subject := strings.TrimSpace(req.Subject)
+	content := strings.TrimSpace(req.Content)
+	if len([]rune(subject)) < 3 || len([]rune(subject)) > 200 {
+		response.BadRequest(c, "Tiêu đề khiếu nại phải từ 3 đến 200 ký tự")
+		return
+	}
+	if len([]rune(content)) < 5 || len([]rune(content)) > 2000 {
+		response.BadRequest(c, "Nội dung khiếu nại phải từ 5 đến 2.000 ký tự")
+		return
+	}
 
 	var u domain.User
-	_ = h.db.First(&u, userID)
+	if err := h.db.First(&u, userID).Error; err != nil {
+		response.NotFound(c, "Tài khoản không tồn tại")
+		return
+	}
 
 	now := time.Now().UTC()
 	ticket := domain.SupportTicket{
@@ -1381,18 +1850,21 @@ func (h *Handler) SubmitComplaint(c *gin.Context) {
 		Username:  u.Username,
 		Kind:      "COMPLAINT",
 		Category:  category,
-		Subject:   strings.TrimSpace(req.Subject),
-		Content:   strings.TrimSpace(req.Content),
+		Subject:   subject,
+		Content:   content,
 		Status:    "PENDING",
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	_ = h.db.Create(&ticket).Error
+	if err := h.db.Create(&ticket).Error; err != nil {
+		response.Internal(c, "Không thể gửi khiếu nại: "+err.Error())
+		return
+	}
 
 	notif := domain.Notification{
 		UserID:    userID,
 		Title:     fmt.Sprintf("Đã tiếp nhận góp ý/khiếu nại [%s]", category),
-		Message:   fmt.Sprintf("Nội dung: '%s'. Ban quản trị WaveLink đã nhận được phản hồi của bạn và sẽ kiểm tra sớm nhất.", req.Subject),
+		Message:   fmt.Sprintf("Nội dung: '%s'. Ban quản trị WaveLink đã nhận được phản hồi của bạn và sẽ kiểm tra sớm nhất.", subject),
 		Type:      "SYSTEM",
 		Link:      "/notifications",
 		IsRead:    false,
@@ -1402,14 +1874,14 @@ func (h *Handler) SubmitComplaint(c *gin.Context) {
 
 	// Forward complaint to all Admins so it actually reaches moderation
 	h.notifyAdmins(
-		fmt.Sprintf("[Khiếu nại - %s] %s", category, req.Subject),
-		fmt.Sprintf("Từ %s (#%d): %s", u.Username, userID, req.Content),
+		fmt.Sprintf("[Khiếu nại - %s] %s", category, subject),
+		fmt.Sprintf("Từ %s (#%d): %s", u.Username, userID, content),
 		"/admin/tickets",
 	)
 
 	response.OK(c, gin.H{
 		"message":  "Khiếu nại/Góp ý của bạn đã được gửi tới Ban quản trị! Cảm ơn bạn đã đóng góp cho WaveLink.",
 		"category": category,
-		"subject":  req.Subject,
+		"subject":  subject,
 	}, nil)
 }

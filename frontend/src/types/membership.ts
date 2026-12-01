@@ -14,12 +14,14 @@ export interface MembershipPackage {
 }
 
 export interface PaymentInfo {
+  bankBin?: string;
   bankName: string;
   accountNumber: string;
   accountName: string;
   notePrefix?: string;
   provider?: string;
   payosConfigured?: boolean;
+  bankReadOnly?: boolean;
 }
 
 export interface MyMembership {
@@ -60,6 +62,7 @@ export interface MembershipOrder {
   status: string;
   expiresAt?: string;
   remainingSeconds?: number;
+  clientExpiresAtMs?: number;
   reused?: boolean;
   deleted?: boolean;
   alreadyPaid?: boolean;

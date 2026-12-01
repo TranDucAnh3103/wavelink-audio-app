@@ -1,11 +1,64 @@
 import { useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
-import { AudioFilter, AudioItem, Episode, ImportYouTubePayload } from '@/types';
+import { AudioFilter, AudioItem, Episode, HomeSummaryData, ImportYouTubePayload } from '@/types';
 import { useAuthStore } from '@/stores/authStore';
 import { attachAudioListMeta, audioService, getAudioListMeta } from '@/services/audioService';
+import { groupTopAuthors } from '@/lib/seriesGrouping';
 import { reconcileAudioWithLocalSnapshot } from '@/lib/progressSnapshot';
 import { guestSessionService } from '@/services/guestSessionService';
+
+export function buildHomeSummaryFromCatalog(items: AudioItem[]): HomeSummaryData {
+  const byViews = [...items].sort(
+    (a, b) =>
+      (b.viewCount || 0) - (a.viewCount || 0) ||
+      (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0)
+  );
+  const byDuration = [...items]
+    .filter((a) => (a.totalDurationSeconds || 0) > 0)
+    .sort((a, b) => (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0));
+
+  const authorCounts = new Map<string, number>();
+  for (const a of items) {
+    const key = (a.author || a.channel || '').trim().toLowerCase();
+    if (key) authorCounts.set(key, (authorCounts.get(key) || 0) + 1);
+  }
+  const seriesCandidates = items.filter((a) => {
+    const key = (a.author || a.channel || '').trim().toLowerCase();
+    return Boolean(key && (authorCounts.get(key) || 0) >= 2);
+  });
+
+  return {
+    topPopular: byViews.slice(0, 3),
+    marathonPicks: byDuration.slice(0, 13),
+    seriesCandidates,
+    topAuthors: groupTopAuthors(items, 15),
+  };
+}
+
+export function useHomeSummary(options?: {
+  enabled?: boolean;
+  initialCatalogAudios?: AudioItem[];
+}) {
+  const initialData = useMemo(() => {
+    if (!options?.initialCatalogAudios || options.initialCatalogAudios.length === 0) {
+      return undefined;
+    }
+    return buildHomeSummaryFromCatalog(options.initialCatalogAudios);
+  }, [options?.initialCatalogAudios]);
+
+  return useQuery({
+    queryKey: ['audios', 'home-summary'],
+    enabled: options?.enabled ?? true,
+    initialData,
+    structuralSharing: false,
+    staleTime: 5 * 60 * 1000,
+    queryFn: async () => {
+      const { isLive } = useAuthStore.getState();
+      return api.audio.getHomeSummary(isLive);
+    },
+  });
+}
 
 export function useAudios(
   filter: AudioFilter = {},
@@ -104,6 +157,8 @@ export function useImportYouTube() {
       queryClient.invalidateQueries({ queryKey: ['audios'] });
       queryClient.invalidateQueries({ queryKey: ['stats'] });
       queryClient.invalidateQueries({ queryKey: ['import-quota'] });
+      queryClient.invalidateQueries({ queryKey: ['tags'] });
+      queryClient.invalidateQueries({ queryKey: ['categories'] });
     },
   });
 }
@@ -174,6 +229,8 @@ export function useUpdateAudio() {
     onSuccess: (_, { id }) => {
       queryClient.invalidateQueries({ queryKey: ['audios'] });
       queryClient.invalidateQueries({ queryKey: ['audio', id] });
+      queryClient.invalidateQueries({ queryKey: ['tags'] });
+      queryClient.invalidateQueries({ queryKey: ['categories'] });
     },
   });
 }

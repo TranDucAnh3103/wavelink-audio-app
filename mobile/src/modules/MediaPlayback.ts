@@ -121,4 +121,30 @@ export const MediaPlayback = {
       return false;
     }
   },
+
+  setSystemTheme(isDark: boolean): void {
+    if (Platform.OS !== 'android') return;
+    MediaPlaybackModule?.setSystemTheme?.(Boolean(isDark));
+  },
+
+  moveTaskToBackground(): void {
+    if (Platform.OS !== 'android') return;
+    MediaPlaybackModule?.moveTaskToBackground?.();
+  },
+
+  async hasDismissedBatteryPrompt(): Promise<boolean> {
+    if (Platform.OS !== 'android' || !MediaPlaybackModule?.hasDismissedBatteryPrompt) {
+      return false;
+    }
+    try {
+      return Boolean(await MediaPlaybackModule.hasDismissedBatteryPrompt());
+    } catch {
+      return false;
+    }
+  },
+
+  setDismissedBatteryPrompt(dismissed: boolean): void {
+    if (Platform.OS !== 'android') return;
+    MediaPlaybackModule?.setDismissedBatteryPrompt?.(Boolean(dismissed));
+  },
 };

@@ -68,7 +68,7 @@ export const adminService = {
   audios: (params: Record<string, unknown>) => get<Paged<AdminAudio>>('/admin/audios', params),
   bulkAudios: (body: {
     ids: number[];
-    action: 'hide' | 'show' | 'vip' | 'free' | 'delete' | 'set_category' | 'add_tag';
+    action: 'hide' | 'show' | 'vip' | 'free' | 'delete' | 'set_category' | 'add_tag' | 'reclassify';
     categoryId?: number;
     tag?: string;
   }) => send<{ updated: number }>('post', '/admin/audios/bulk', body),

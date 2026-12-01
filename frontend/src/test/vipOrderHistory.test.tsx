@@ -1,11 +1,13 @@
 import React from 'react';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ProfilePage } from '@/views/ProfilePage';
+import { MembershipPage } from '@/views/MembershipPage';
 import { membershipService } from '@/services/membershipService';
 import { useAuthStore } from '@/stores/authStore';
+import { toast } from '@/components/ui/Toast';
 
 function createTestQueryClient() {
   return new QueryClient({
@@ -36,11 +38,11 @@ describe('VIP Order Lifecycle & Profile Payment History', () => {
     });
   });
 
-  const renderProfile = () => {
+  const renderProfile = (initialEntry = '/profile') => {
     const qc = createTestQueryClient();
     return render(
       <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={['/profile']}>
+        <MemoryRouter initialEntries={[initialEntry]}>
           <Routes>
             <Route path="/profile" element={<ProfilePage />} />
             <Route path="/membership" element={<div>Membership Route</div>} />
@@ -50,10 +52,36 @@ describe('VIP Order Lifecycle & Profile Payment History', () => {
     );
   };
 
+  it('switches Profile sub-tabs cleanly without stacking history, uploads, and orders', async () => {
+    await membershipService.createOrder('VIP_1M', false);
+    renderProfile();
+
+    // Default tab is history
+    expect(screen.getByTestId('profile-content-tabs')).toBeInTheDocument();
+    expect(screen.getByTestId('profile-history-section')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-uploads-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('profile-vip-orders-section')).not.toBeInTheDocument();
+
+    // Switch to uploads tab
+    fireEvent.click(screen.getByTestId('profile-tab-uploads'));
+    expect(screen.getByTestId('profile-uploads-section')).toBeInTheDocument();
+    expect(screen.queryByTestId('profile-history-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('profile-vip-orders-section')).not.toBeInTheDocument();
+
+    // Switch to orders tab
+    fireEvent.click(screen.getByTestId('profile-tab-orders'));
+    await waitFor(() => {
+      expect(screen.getByTestId('profile-vip-orders-section')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('profile-history-section')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('profile-uploads-section')).not.toBeInTheDocument();
+  });
+
   it('shows pending VIP 1 Month order in Profile right after placing order', async () => {
     const order = await membershipService.createOrder('VIP_1M', false);
 
     renderProfile();
+    fireEvent.click(screen.getByTestId('profile-tab-orders'));
 
     await waitFor(() => {
       expect(screen.getByTestId('profile-pending-vip-order')).toBeInTheDocument();
@@ -62,6 +90,12 @@ describe('VIP Order Lifecycle & Profile Payment History', () => {
       expect(screen.getByText('Tiếp Tục Thanh Toán QR')).toBeInTheDocument();
       expect(screen.getByText('Hủy Đơn')).toBeInTheDocument();
     });
+
+    // Sub-filter "Đã thanh toán" hides pending order card and shows only paid filter state
+    fireEvent.click(screen.getByTestId('profile-order-filter-paid'));
+    expect(screen.queryByTestId('profile-pending-vip-order')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('profile-order-filter-pending'));
+    expect(screen.getByTestId('profile-pending-vip-order')).toBeInTheDocument();
   });
 
   it('automatically purges expired QR pending order and removes it from Profile history', async () => {
@@ -88,7 +122,7 @@ describe('VIP Order Lifecycle & Profile Payment History', () => {
     expect(ordersRes.orders).toHaveLength(0);
     expect(ordersRes.activePendingOrder).toBeNull();
 
-    renderProfile();
+    renderProfile('/profile?tab=orders');
 
     await waitFor(() => {
       expect(screen.getByTestId('profile-vip-orders-section')).toBeInTheDocument();
@@ -100,7 +134,7 @@ describe('VIP Order Lifecycle & Profile Payment History', () => {
   it('deletes pending order immediately when user clicks cancel in Profile', async () => {
     const order = await membershipService.createOrder('VIP_1M', false);
 
-    renderProfile();
+    renderProfile('/profile?tab=orders');
 
     await waitFor(() => {
       expect(screen.getByTestId('profile-pending-vip-order')).toBeInTheDocument();
@@ -121,7 +155,7 @@ describe('VIP Order Lifecycle & Profile Payment History', () => {
     const order = await membershipService.createOrder('VIP_1M', false);
     await membershipService.simulatePayment(order.orderCode, 'SUCCESS', false);
 
-    renderProfile();
+    renderProfile('/profile?tab=orders');
 
     await waitFor(() => {
       expect(screen.getByTestId('profile-paid-vip-history')).toBeInTheDocument();
@@ -140,5 +174,29 @@ describe('VIP Order Lifecycle & Profile Payment History', () => {
       expect(modal).toHaveTextContent('49.000');
       expect(modal).toHaveTextContent(order.transferContent);
     });
+  });
+
+  it('keeps unexpired 15m pending order QR open on MembershipPage without false expiration error', async () => {
+    const order = await membershipService.createOrder('VIP_1M', false);
+    const toastErrSpy = vi.spyOn(toast, 'error');
+
+    const qc = createTestQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[`/membership?orderCode=${encodeURIComponent(order.orderCode)}`]}>
+          <Routes>
+            <Route path="/membership" element={<MembershipPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('THANH TOÁN VIETQR • PAYOS')).toBeInTheDocument();
+      expect(screen.getByText(order.transferContent)).toBeInTheDocument();
+    });
+
+    expect(toastErrSpy).not.toHaveBeenCalled();
+    toastErrSpy.mockRestore();
   });
 });

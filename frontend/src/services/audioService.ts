@@ -1,11 +1,14 @@
 import axios from 'axios';
 import { axiosClient } from '@/lib/axiosClient';
-import { AudioItem, AudioFilter, YouTubePreviewData, ImportYouTubePayload, ImportResult, ImportQuota, User, StreamTokenResponse } from '@/types';
+import { AudioItem, AudioFilter, HomeSummaryData, YouTubePreviewData, ImportYouTubePayload, ImportResult, ImportQuota, User, StreamTokenResponse, StoryClassification } from '@/types';
 import { localDb, isMockAudio } from './localDb';
 import { extractYouTubeId, formatTime, formatDuration } from '@/lib/utils';
+import { slugifyVietnamese } from '@/lib/slug';
+import { classifyStoryMetadata, ClassifyStoryInput } from '@/lib/storyClassifier';
 import { guestSessionService } from './guestSessionService';
 import { progressService } from './progressService';
 import { reconcileAudioWithLocalSnapshot } from '@/lib/progressSnapshot';
+import { buildHomeSummaryFromAudios } from '@/lib/seriesGrouping';
 import { useAuthStore } from '@/stores/authStore';
 
 export interface AudioListPaginationMeta {
@@ -17,7 +20,7 @@ export interface AudioListPaginationMeta {
 
 const audioListMetaMap = new WeakMap<AudioItem[], AudioListPaginationMeta>();
 const audioListMetaByFilterKey = new Map<string, AudioListPaginationMeta>();
-const MAX_AUDIO_META_CACHE = 200;
+const MAX_AUDIO_META_CACHE = 40;
 
 export function buildAudioListMetaKey(
   filter: AudioFilter = {},
@@ -154,6 +157,28 @@ export function sortListeningAudiosByDurationAndRecency(list: AudioItem[]): Audi
 }
 
 export const audioService = {
+  async getHomeSummary(isLive = true): Promise<HomeSummaryData> {
+    if (isLive) {
+      try {
+        const res = await axiosClient.get<{ success: boolean; data: HomeSummaryData }>('/audios/home-summary');
+        if (res.data.success && res.data.data) {
+          return {
+            topPopular: Array.isArray(res.data.data.topPopular) ? res.data.data.topPopular : [],
+            marathonPicks: Array.isArray(res.data.data.marathonPicks) ? res.data.data.marathonPicks : [],
+            seriesCandidates: Array.isArray(res.data.data.seriesCandidates) ? res.data.data.seriesCandidates : [],
+            topAuthors: Array.isArray(res.data.data.topAuthors) ? res.data.data.topAuthors : [],
+          };
+        }
+      } catch (err) {
+        console.warn('getHomeSummary live API failed, fallback to local', err);
+      }
+    }
+
+    const db = localDb.get();
+    const list = [...(db.audios || [])].filter((a) => !isMockAudio(a));
+    return buildHomeSummaryFromAudios(list);
+  },
+
   async getAudios(filter: AudioFilter = {}, isLive = true, currentUserId?: number): Promise<AudioItem[]> {
     const token = typeof localStorage !== 'undefined' ? localStorage.getItem('auth_token') : null;
     const normalizedSearch = filter.search
@@ -454,6 +479,9 @@ export const audioService = {
             durationSeconds: res.data.data.durationSeconds || 0,
             formattedDuration: res.data.data.formattedDuration || '',
             thumbnailUrl: res.data.data.thumbnailUrl || `https://img.youtube.com/vi/${videoId}/hqdefault.jpg`,
+            description: res.data.data.description,
+            keywords: res.data.data.keywords,
+            classification: res.data.data.classification,
           };
         }
       } catch (err: unknown) {
@@ -488,6 +516,85 @@ export const audioService = {
     throw new Error('Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát');
   },
 
+  async classifyMetadata(
+    input: ClassifyStoryInput,
+    isLive = true
+  ): Promise<StoryClassification> {
+    if (isLive) {
+      try {
+        const res = await axiosClient.post<{ success: boolean; data: StoryClassification }>(
+          '/audios/classify',
+          input
+        );
+        if (res.data.success && res.data.data) {
+          return res.data.data;
+        }
+      } catch (err) {
+        console.warn('classifyMetadata live API error, fallback to local classifier', err);
+      }
+    }
+    const db = localDb.get();
+    return classifyStoryMetadata(input, db.categories || [], db.tags || []);
+  },
+
+  async reclassifyAudio(
+    id: number | string,
+    payload: {
+      title?: string;
+      description?: string;
+      author?: string;
+      keywords?: string[];
+      durationSeconds?: number;
+      applyCategory?: boolean;
+      applyTags?: boolean;
+      mergeExisting?: boolean;
+    } = {},
+    isLive = true
+  ): Promise<{ audio: AudioItem | null; classification: StoryClassification }> {
+    if (isLive) {
+      const res = await axiosClient.post<{
+        success: boolean;
+        data: { audio: AudioItem; classification: StoryClassification };
+      }>(`/audios/${id}/reclassify`, payload);
+      if (res.data.success && res.data.data) {
+        return res.data.data;
+      }
+      throw new Error('Không thể tự động phân loại lại audio');
+    }
+
+    const db = localDb.get();
+    const audio = db.audios.find((a) => String(a.id) === String(id)) || null;
+    const cls = classifyStoryMetadata(
+      {
+        title: payload.title || audio?.title || '',
+        description: payload.description || audio?.description || '',
+        author: payload.author || audio?.author || '',
+        keywords: payload.keywords,
+        durationSeconds: payload.durationSeconds || audio?.totalDurationSeconds || 0,
+        existingTags: payload.mergeExisting !== false ? audio?.tags || [] : [],
+      },
+      db.categories || [],
+      db.tags || []
+    );
+
+    if (audio) {
+      if (payload.applyCategory !== false && cls.categoryId > 0) {
+        audio.categoryId = cls.categoryId;
+        audio.categoryName = cls.categoryName;
+      }
+      if (payload.applyTags !== false) {
+        audio.tags = cls.tags.map((t) => t.name);
+        cls.tags.forEach((st) => {
+          if (!db.tags.some((existing) => existing.slug === st.slug)) {
+            db.tags.push({ id: Date.now() + Math.floor(Math.random() * 1000), name: st.name, slug: st.slug });
+          }
+        });
+      }
+      localDb.save();
+    }
+    return { audio, classification: cls };
+  },
+
   async importYouTube(payload: ImportYouTubePayload, isLive = true, currentUserId?: number): Promise<ImportResult> {
     const videoId = extractYouTubeId(payload.url);
     if (!videoId) throw new Error('URL YouTube không hợp lệ!');
@@ -505,6 +612,7 @@ export const audioService = {
           url: payload.url,
           categoryId: payload.categoryId,
           tags: payload.tags || [],
+          autoClassify: payload.autoClassify,
           durationSeconds: duration,
           blockSizeSeconds: blockSize,
           isVipOnly: payload.isVipOnly,
@@ -592,7 +700,27 @@ export const audioService = {
     }
 
     const finalDuration = duration > 0 ? duration : (preview.durationSeconds > 0 ? preview.durationSeconds : (payload.blockSizeSeconds || 14400));
-    const cat = db.categories.find((c) => c.id === payload.categoryId) || { id: 1, name: 'Tiên hiệp', slug: 'tien-hiep' };
+    const offlineCls = classifyStoryMetadata(
+      {
+        title: preview.title,
+        description: preview.description,
+        author: preview.author,
+        keywords: preview.keywords,
+        durationSeconds: finalDuration,
+        existingTags: payload.tags,
+      },
+      db.categories || [],
+      db.tags || []
+    );
+    const resolvedCatId = payload.categoryId > 0 ? payload.categoryId : offlineCls.categoryId;
+    const cat = db.categories.find((c) => c.id === resolvedCatId) || { id: resolvedCatId || 1, name: offlineCls.categoryName || 'Tiên Hiệp', slug: offlineCls.categorySlug || 'tien-hiep' };
+    const finalTags = payload.tags.length > 0 && !payload.autoClassify ? payload.tags : offlineCls.tags.map((t) => t.name);
+    finalTags.forEach((tagName) => {
+      const slug = slugifyVietnamese(tagName);
+      if (slug && !db.tags.some((t) => t.slug === slug)) {
+        db.tags.push({ id: Date.now() + Math.floor(Math.random() * 1000), name: tagName, slug });
+      }
+    });
     const isVip = Boolean(payload.isVipOnly);
     const rawEpisodes = localDb.generateEpisodes(finalDuration, blockSize, Date.now(), isVip);
     const totalEps = rawEpisodes.length;
@@ -613,7 +741,7 @@ export const audioService = {
       channel: preview.author,
       categoryId: cat.id,
       categoryName: cat.name,
-      tags: payload.tags.length ? payload.tags : ['Audiobook', 'Tu tiên'],
+      tags: finalTags,
       thumbnailUrl: preview.thumbnailUrl,
       totalDurationSeconds: finalDuration,
       formattedDuration: formatDuration(finalDuration),
