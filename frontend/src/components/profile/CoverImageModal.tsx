@@ -1,12 +1,9 @@
-import React, { useRef, useState } from 'react';
-import { Trash2, UploadCloud } from 'lucide-react';
+import React from 'react';
+import { Link2, Trash2 } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { toast } from '@/components/ui/Toast';
 import {
-  MAX_COVER_BASE64_BYTES,
   WALLPAPER_PRESETS,
-  compressImageFileToBase64,
-  getDataUrlDecodedBytes,
   validateCoverImageInput,
 } from '@/lib/coverImage';
 
@@ -27,45 +24,8 @@ export const CoverImageModal: React.FC<CoverImageModalProps> = ({
   currentCoverUrl,
   onSave,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [isCompressing, setIsCompressing] = useState(false);
-
   const trimmed = coverInput.trim();
-  const isDataUri = trimmed.toLowerCase().startsWith('data:');
-  const dataUriBytes = isDataUri ? getDataUrlDecodedBytes(trimmed) : 0;
   const validation = trimmed ? validateCoverImageInput(trimmed, 'Hình nền') : { ok: true, value: '' };
-
-  const handleFileOrClipboardImage = async (file: File) => {
-    if (!file.type.startsWith('image/')) {
-      toast.error('Vui lòng chọn tệp hình ảnh (PNG, JPG, WEBP, GIF).');
-      return;
-    }
-    setIsCompressing(true);
-    try {
-      const compressed = await compressImageFileToBase64(file, MAX_COVER_BASE64_BYTES);
-      onChangeCoverInput(compressed);
-      toast.success('Đã nạp & tối ưu ảnh hình nền (≤ 64KB).');
-    } catch (err: unknown) {
-      toast.error((err as Error).message || 'Không thể xử lý ảnh này.');
-    } finally {
-      setIsCompressing(false);
-    }
-  };
-
-  const handlePaste = async (e: React.ClipboardEvent<HTMLInputElement>) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].type.startsWith('image/')) {
-        const file = items[i].getAsFile();
-        if (file) {
-          e.preventDefault();
-          await handleFileOrClipboardImage(file);
-          return;
-        }
-      }
-    }
-  };
 
   const handleConfirm = async () => {
     const check = validateCoverImageInput(coverInput, 'Hình nền');
@@ -81,48 +41,28 @@ export const CoverImageModal: React.FC<CoverImageModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title="HÌNH NỀN TÀI KHOẢN"
-      confirmText={isCompressing ? 'Đang xử lý ảnh...' : 'Áp Dụng'}
+      confirmText="Áp Dụng"
       cancelText="Hủy"
       onConfirm={handleConfirm}
       size="md"
     >
       <div className="flex flex-col gap-3 py-1">
         <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <label className="text-xs font-bold text-[var(--ink-primary)]">
-              Link ảnh (URL) hoặc Base64 (tối đa 64KB):
-            </label>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isCompressing}
-              className="btn-comic btn-comic-teal text-[10px] py-1 px-2.5 font-black shrink-0"
-            >
-              <UploadCloud className="w-3.5 h-3.5" />
-              <span>{isCompressing ? 'Đang nén...' : 'Chọn ảnh từ máy'}</span>
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  void handleFileOrClipboardImage(file);
-                }
-                e.target.value = '';
-              }}
-            />
-          </div>
+          <label
+            htmlFor="cover-url-input"
+            className="text-xs font-bold text-[var(--ink-primary)] flex items-center gap-1.5"
+          >
+            <Link2 className="w-3.5 h-3.5 text-[#3A86FF]" strokeWidth={2.5} />
+            <span>Dán đường dẫn ảnh (URL):</span>
+          </label>
 
           <input
-            type="text"
+            id="cover-url-input"
+            type="url"
             aria-label="Đường dẫn ảnh hình nền"
             value={coverInput}
             onChange={(e) => onChangeCoverInput(e.target.value)}
-            onPaste={handlePaste}
-            placeholder="https://example.com/wallpaper.jpg hoặc dán ảnh / data:image/...base64,..."
+            placeholder="https://example.com/wallpaper.jpg"
             className="input-comic text-xs font-mono font-bold"
           />
 
@@ -130,22 +70,21 @@ export const CoverImageModal: React.FC<CoverImageModalProps> = ({
             <span className={validation.ok ? 'text-[var(--ink-muted)]' : 'text-[#E63946] font-bold'}>
               {!validation.ok
                 ? validation.error
-                : isDataUri
-                  ? `Base64 hợp lệ (${Math.max(1, Math.round(dataUriBytes / 1024))}KB / 64KB)`
-                  : 'Hỗ trợ link http/https, dán ảnh trực tiếp hoặc chọn ảnh từ máy (tự nén ≤ 64KB).'}
+                : 'Chỉ hỗ trợ dán link ảnh URL (http:// hoặc https://) hoặc chọn từ 10 mẫu có sẵn.'}
             </span>
           </div>
         </div>
 
         <div className="flex flex-col gap-1.5">
           <span className="text-[11px] font-bold text-[var(--ink-secondary)]">
-            Hoặc chọn mẫu Manga/Anime có sẵn:
+            Hoặc chọn từ thư viện ({WALLPAPER_PRESETS.length} hình nền):
           </span>
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
             {WALLPAPER_PRESETS.map((preset) => (
               <button
                 type="button"
                 key={preset.name}
+                data-testid={`wallpaper-preset-${preset.name.toLowerCase().replace(/\s+/g, '-')}`}
                 onClick={() => onChangeCoverInput(preset.url)}
                 className={`card-comic-sm p-1.5 flex flex-col gap-1 text-left cursor-pointer ${
                   coverInput === preset.url
@@ -155,7 +94,9 @@ export const CoverImageModal: React.FC<CoverImageModalProps> = ({
               >
                 <img
                   src={preset.url}
-                  alt={preset.name}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-14 object-cover rounded"
                 />
                 <span className="text-[10px] font-black text-[var(--ink-primary)] truncate">

@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Users,
@@ -16,6 +16,7 @@ import {
   Sliders,
   Settings,
 } from 'lucide-react';
+import { useScrollDirection } from '@/hooks/useScrollDirection';
 
 export interface AdminTabsProps {
   activeTab:
@@ -49,30 +50,47 @@ export const ADMIN_TABS = [
 ] as const;
 
 export const AdminTabs: React.FC<AdminTabsProps> = ({ activeTab }) => {
+  const { pathname } = useLocation();
+  const { isScrollingDown, scrollY } = useScrollDirection(pathname);
+  const isStuck = scrollY > 12 || isScrollingDown;
+
   return (
     <nav
       aria-label="Điều hướng quản trị"
-      className="w-full bg-[var(--surface-card)] border-b-2 border-[var(--border-ink)] mb-4 sticky top-14 md:top-16 z-20"
+      data-testid="admin-subnav"
+      data-header-hidden={isScrollingDown ? 'true' : 'false'}
+      data-stuck={isStuck ? 'true' : 'false'}
+      className={`admin-subnav-sticky w-full mb-4 sticky z-[25] transition-[top] duration-300 ease-out ${
+        isScrollingDown
+          ? 'top-0'
+          : 'top-[calc(3.5rem+max(env(safe-area-inset-top,0px),4px)+1px)] md:top-[calc(4rem+max(env(safe-area-inset-top,0px),4px)+1px)]'
+      }`}
     >
-      <div className="max-w-7xl mx-auto flex items-center gap-1.5 px-4 md:px-6 py-2 overflow-x-auto no-scrollbar">
-        {ADMIN_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.key;
-          return (
-            <NavLink
-              key={tab.key}
-              to={tab.to}
-              end={'end' in tab ? tab.end : false}
-              aria-current={isActive ? 'page' : undefined}
-              className={`btn-comic text-xs py-1.5 px-3 min-h-[38px] whitespace-nowrap shrink-0 ${
-                isActive ? 'btn-comic-yellow' : ''
-              }`}
-            >
-              <Icon className="w-4 h-4" strokeWidth={2.25} />
-              <span>{tab.label}</span>
-            </NavLink>
-          );
-        })}
+      <div
+        className={`admin-subnav-inner w-full bg-[var(--surface-card)] border-b-2 border-[var(--border-ink)] transition-[padding-top,box-shadow] duration-300 ease-out ${
+          isScrollingDown ? 'pt-safe' : ''
+        } ${isStuck ? 'shadow-[0_3px_0_var(--shadow-ink)]' : ''}`}
+      >
+        <div className="max-w-7xl mx-auto flex items-center gap-1.5 px-4 md:px-6 py-2 overflow-x-auto no-scrollbar">
+          {ADMIN_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const isActive = activeTab === tab.key;
+            return (
+              <NavLink
+                key={tab.key}
+                to={tab.to}
+                end={'end' in tab ? tab.end : false}
+                aria-current={isActive ? 'page' : undefined}
+                className={`btn-comic text-xs py-1.5 px-3 min-h-[38px] whitespace-nowrap shrink-0 ${
+                  isActive ? 'btn-comic-yellow' : ''
+                }`}
+              >
+                <Icon className="w-4 h-4" strokeWidth={2.25} />
+                <span>{tab.label}</span>
+              </NavLink>
+            );
+          })}
+        </div>
       </div>
     </nav>
   );

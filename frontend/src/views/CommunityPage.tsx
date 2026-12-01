@@ -14,6 +14,7 @@ import {
   Headphones,
   Send,
   RefreshCw,
+  ArrowDown,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
@@ -459,51 +460,47 @@ export const CommunityPage: React.FC = () => {
                         <Link
                           to={`/profile/${m.userId}`}
                           data-testid={`community-chat-user-card-${m.userId}`}
-                          className="relative overflow-hidden rounded-xl border-2 border-[#111113] px-2.5 py-1.5 flex items-center gap-2 shadow-comic-sm hover:-translate-y-0.5 transition-transform bg-cover bg-center group"
-                          style={
-                            m.coverUrl
-                              ? { backgroundImage: `url(${m.coverUrl})` }
-                              : undefined
-                          }
+                          className="rounded-xl border-2 border-[#111113] bg-[var(--surface-card)] px-2 py-1 flex items-center gap-1.5 shadow-comic-sm hover:-translate-y-0.5 transition-transform group"
                         >
-                          <div
-                            className={`absolute inset-0 ${
-                              m.coverUrl
-                                ? 'bg-gradient-to-r from-[#111113]/85 via-[#111113]/70 to-[#111113]/50'
-                                : isAdminMsg
-                                  ? 'bg-gradient-to-r from-[#E63946] via-[#B91C1C] to-[#7F1D1D]'
-                                  : isVipMsg
-                                    ? 'bg-gradient-to-r from-[#8338EC] via-[#6D28D9] to-[#4C1D95]'
-                                    : 'bg-gradient-to-r from-[#1E293B] via-[#334155] to-[#0F172A]'
-                            }`}
-                          />
-                          <div className="relative z-10 w-6 h-6 rounded-lg border border-white/60 bg-[#FFE600] text-[#111113] flex items-center justify-center font-black text-[10px] shrink-0 overflow-hidden">
+                          <div className="w-6 h-6 rounded-lg border border-[var(--border-ink)] bg-[#FFE600] text-[#111113] flex items-center justify-center font-black text-[10px] shrink-0 overflow-hidden">
                             {m.avatarUrl ? (
                               <img
                                 src={m.avatarUrl}
                                 alt={m.username}
-                                className="w-full h-full object-cover"
+                                className="w-full h-full object-cover rounded-md"
                               />
                             ) : (
                               (m.username || 'U').substring(0, 2).toUpperCase()
                             )}
                           </div>
-                          <span className="relative z-10 font-extrabold text-[11px] text-white truncate max-w-[160px] group-hover:underline">
+                          <span
+                            aria-hidden="true"
+                            className="font-black text-xs text-[var(--ink-muted)] shrink-0"
+                          >
+                            -
+                          </span>
+                          <span className="font-extrabold text-xs text-[var(--ink-primary)] truncate max-w-[160px] group-hover:text-[#3A86FF] group-hover:underline">
                             {m.username}
                           </span>
                           {isAdminMsg ? (
-                            <span className="relative z-10 badge-comic badge-comic-red text-[7px] py-0 px-1 shrink-0">
+                            <span className="badge-comic badge-comic-red text-[7px] py-0 px-1 shrink-0">
                               ADMIN
                             </span>
                           ) : isVipMsg ? (
-                            <span className="relative z-10 badge-comic badge-comic-yellow text-[7px] py-0 px-1 font-bold shrink-0">
+                            <span className="badge-comic badge-comic-yellow text-[7px] py-0 px-1 font-bold shrink-0">
                               VIP
                             </span>
                           ) : null}
                         </Link>
                       ) : (
-                        <div className="rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] px-2.5 py-1 flex items-center gap-1.5">
-                          <span className="font-extrabold text-[11px] text-[var(--ink-primary)]">
+                        <div className="rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] px-2 py-1 flex items-center gap-1.5">
+                          <div className="w-5 h-5 rounded-lg border border-[var(--border-ink)] bg-[var(--surface-muted)] text-[var(--ink-primary)] flex items-center justify-center font-black text-[9px] shrink-0">
+                            {(m.username || 'K').substring(0, 2).toUpperCase()}
+                          </div>
+                          <span aria-hidden="true" className="font-black text-xs text-[var(--ink-muted)]">
+                            -
+                          </span>
+                          <span className="font-extrabold text-xs text-[var(--ink-primary)]">
                             {m.username}
                           </span>
                         </div>
@@ -511,6 +508,14 @@ export const CommunityPage: React.FC = () => {
                       <span className="text-[9px] font-semibold text-[var(--ink-muted)] shrink-0">
                         {formatMsgTime(m.createdAt)}
                       </span>
+                    </div>
+
+                    <div
+                      aria-hidden="true"
+                      data-testid={`community-chat-arrow-${m.id}`}
+                      className={`flex items-center justify-center ${isMe ? 'pr-5' : 'pl-5'} -my-0.5 text-[var(--ink-primary)]`}
+                    >
+                      <ArrowDown className="w-3.5 h-3.5 text-[#3A86FF]" strokeWidth={2.75} />
                     </div>
 
                     <div

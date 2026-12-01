@@ -264,6 +264,47 @@ export function persistUserPlaybackRate(rate: number, userId?: number | string |
   } catch {}
 }
 
+const VOLUME_STORAGE_KEY = 'wavelink_app_volume';
+const LAST_VOLUME_STORAGE_KEY = 'wavelink_last_nonzero_volume';
+
+export function getStoredVolume(): number {
+  if (typeof localStorage === 'undefined') return 1.0;
+  try {
+    const raw = localStorage.getItem(VOLUME_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return 1.0;
+}
+
+function getStoredLastNonZeroVolume(): number {
+  if (typeof localStorage === 'undefined') return 1.0;
+  try {
+    const raw = localStorage.getItem(LAST_VOLUME_STORAGE_KEY);
+    if (raw !== null) {
+      const parsed = parseFloat(raw);
+      if (Number.isFinite(parsed) && parsed > 0.01 && parsed <= 1) {
+        return parsed;
+      }
+    }
+  } catch {}
+  return 1.0;
+}
+
+function persistAppVolume(volume: number) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(VOLUME_STORAGE_KEY, String(volume));
+    if (volume > 0.01) {
+      localStorage.setItem(LAST_VOLUME_STORAGE_KEY, String(volume));
+    }
+  } catch {}
+}
+
 export function enforcePlaybackRate(rate: number) {
   const state = usePlayerStore.getState();
   if (isStreamEngineActive(state)) {
@@ -338,6 +379,8 @@ interface PlayerState {
   playbackRate: number;
   confirmedPlaybackRate: number;
   rateSyncStatus: RateSyncStatus;
+  volume: number;
+  isMuted: boolean;
   activeEngine: AudioEngineType;
   isYtReady: boolean;
   sleepTimerMode: 'duration' | 'end_of_episode' | null;
@@ -366,6 +409,8 @@ interface PlayerState {
   setPlaybackRate: (rate: number, userId?: number | string | null) => void;
   syncUserPlaybackRate: (userId?: number | string | null) => void;
   cycleSpeed: (userId?: number | string | null) => void;
+  setVolume: (volume: number) => void;
+  toggleMute: () => void;
   setSleepTimer: (minutes: number | null) => void;
   setSleepTimerEndOfEpisode: () => void;
   hydrateLastPlaybackSession: () => void;
@@ -395,6 +440,10 @@ function isEpisodeVipBlocked(audio: AudioItem, episode: Episode): boolean {
 
 const initialStoredRate = getStoredPlaybackRate();
 rateCoordinator.setDesiredRate(initialStoredRate, 'store_module_init');
+const initialStoredVolume = getStoredVolume();
+let lastNonZeroVolume = initialStoredVolume > 0.01 ? initialStoredVolume : getStoredLastNonZeroVolume();
+htmlAudioEngine.setVolume(initialStoredVolume);
+youtubeAudioEngine.setVolume(initialStoredVolume);
 
 function getInitialSleepTimer(): {
   mode: 'duration' | 'end_of_episode' | null;
@@ -446,7 +495,7 @@ function expireSleepTimerNow() {
   const finishPause = () => {
     usePlayerStore.getState().pause();
     if (htmlAudioEngine.isReady()) {
-      htmlAudioEngine.setVolume(1.0);
+      htmlAudioEngine.setVolume(usePlayerStore.getState().volume);
     }
     stopBackgroundAudio();
     stopMediaSessionKeeper();
@@ -499,6 +548,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   playbackRate: initialStoredRate,
   confirmedPlaybackRate: initialStoredRate,
   rateSyncStatus: 'synced',
+  volume: initialStoredVolume,
+  isMuted: initialStoredVolume <= 0.001,
   activeEngine: getAudioEngineMode(),
   isYtReady: false,
   sleepTimerMode: initialSleepTimer.mode,
@@ -701,6 +752,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     htmlAudioEngine.attachElement(el);
     if (el) {
       const state = get();
+      htmlAudioEngine.setVolume(state.volume);
       const pending =
         pendingHydratedStreamPreload &&
         state.currentAudio &&
@@ -850,6 +902,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (currentRate !== 1.0) {
       rateCoordinator.enforceRateWithRetries(currentRate, 'yt_instance_ready');
     }
+    youtubeAudioEngine.setVolume(get().volume);
 
     const state = get();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1812,6 +1865,31 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const currentIndex = speeds.findIndex((s) => Math.abs(s - current) < 0.05);
     const nextIndex = currentIndex === -1 ? 1 : (currentIndex + 1) % speeds.length;
     get().setPlaybackRate(speeds[nextIndex], userId || currentPlayerUserId);
+  },
+
+  setVolume: (volume: number) => {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    if (clamped > 0.01) {
+      lastNonZeroVolume = clamped;
+    }
+    persistAppVolume(clamped);
+    htmlAudioEngine.setVolume(clamped);
+    youtubeAudioEngine.setVolume(clamped);
+    set({
+      volume: clamped,
+      isMuted: clamped <= 0.001,
+    });
+  },
+
+  toggleMute: () => {
+    const { volume, isMuted, setVolume } = get();
+    if (isMuted || volume <= 0.001) {
+      const restore = lastNonZeroVolume > 0.01 ? lastNonZeroVolume : 1.0;
+      setVolume(restore);
+    } else {
+      lastNonZeroVolume = volume;
+      setVolume(0);
+    }
   },
 
   setSleepTimer: (minutes: number | null) => {

@@ -56,6 +56,12 @@ export const YouTubeEngineHost: React.FC = () => {
             if (targetRate !== 1.0) {
               rateCoordinator.enforceRateWithRetries(targetRate, 'player_onReady_restore');
             }
+            const targetVol = usePlayerStore.getState().volume;
+            if (typeof player.setVolume === 'function') {
+              try {
+                player.setVolume(Math.max(0, Math.min(100, Math.round(targetVol * 100))));
+              } catch {}
+            }
           },
           onStateChange: (event: { data: number }) => {
             if (usePlayerStore.getState().activeEngine !== 'youtube') return;

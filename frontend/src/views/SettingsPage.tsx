@@ -399,10 +399,10 @@ export const SettingsPage: React.FC = () => {
   }
 
   return (
-    <div className="flex flex-col w-full pb-36 md:pb-28 fade-in-comic">
+    <div className="flex flex-col w-full pb-36 md:pb-28 [overflow-anchor:none]">
       {user?.role === 'ADMIN' && <AdminTabs activeTab="settings" />}
 
-      <div className="w-full max-w-5xl mx-auto px-4 md:px-6 flex flex-col gap-5 pt-2">
+      <div className="w-full max-w-5xl mx-auto px-4 md:px-6 flex flex-col gap-5 pt-2 fade-in-comic">
         {/* Banner Card */}
         <div className="card-comic p-4 md:p-5 bg-[#FFE600] text-[#111113] flex items-center gap-3 border-2 border-[#111113]">
           <div className="w-10 h-10 rounded-xl border-2 border-[#111113] bg-white flex items-center justify-center shadow-comic-sm shrink-0">

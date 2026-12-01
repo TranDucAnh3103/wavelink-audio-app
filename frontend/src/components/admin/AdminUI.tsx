@@ -19,9 +19,11 @@ export const AdminPage: React.FC<{
   active: AdminTabsProps['activeTab'];
   children: React.ReactNode;
 }> = ({ active, children }) => (
-  <div className="flex flex-col w-full pb-40 md:pb-28 fade-in-comic">
+  <div className="flex flex-col w-full pb-40 md:pb-28 [overflow-anchor:none]">
     <AdminTabs activeTab={active} />
-    <div className="w-full max-w-7xl mx-auto px-4 md:px-6 flex flex-col gap-4">{children}</div>
+    <div className="w-full max-w-7xl mx-auto px-4 md:px-6 flex flex-col gap-4 fade-in-comic">
+      {children}
+    </div>
   </div>
 );
 

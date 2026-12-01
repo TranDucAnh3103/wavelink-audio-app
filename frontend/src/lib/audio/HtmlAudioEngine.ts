@@ -76,6 +76,7 @@ export class HtmlAudioEngine implements AudioEngine {
   private pendingStartSeconds = 0;
   private pendingAutoplay = false;
   private pendingRate = 1.0;
+  private desiredVolume = 1.0;
   private metadataApplied = false;
   private silentPreload = false;
   private readyForSwapEmitted = false;
@@ -232,6 +233,9 @@ export class HtmlAudioEngine implements AudioEngine {
     this.el = el;
     this.gesturePrimed = false;
     if (!el) return;
+    try {
+      el.volume = this.desiredVolume;
+    } catch {}
 
     const onTimeUpdate = () => {
       if (this.loadingNewStream || !this.metadataApplied || this.stopped || el.seeking) return;
@@ -709,7 +713,7 @@ export class HtmlAudioEngine implements AudioEngine {
 
     el.muted = false;
     try {
-      el.volume = 1;
+      el.volume = this.desiredVolume;
     } catch {}
 
     try {
@@ -865,15 +869,17 @@ export class HtmlAudioEngine implements AudioEngine {
   }
 
   setVolume(volume: number): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+    this.desiredVolume = clamped;
     if (!this.el) return;
     try {
-      this.el.volume = Math.max(0, Math.min(1, volume));
+      this.el.volume = clamped;
     } catch {}
   }
 
   getVolume(): number {
-    if (!this.el) return 1;
-    return typeof this.el.volume === 'number' ? this.el.volume : 1;
+    if (!this.el) return this.desiredVolume;
+    return typeof this.el.volume === 'number' ? this.el.volume : this.desiredVolume;
   }
 
   getTime(): number {

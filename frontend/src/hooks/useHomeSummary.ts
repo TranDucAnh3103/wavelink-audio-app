@@ -20,9 +20,11 @@ export function useHomeSummary(options?: { initialCatalogAudios?: AudioItem[] })
   return useQuery({
     queryKey: ['audios', 'home-summary'],
     initialData,
-    enabled: !hasInitialCatalog,
+    initialDataUpdatedAt: hasInitialCatalog ? 0 : undefined,
+    enabled: true,
     structuralSharing: false,
-    staleTime: 5 * 60 * 1000,
+    staleTime: 0,
+    refetchOnMount: true,
     queryFn: async () => {
       const { useAuthStore } = await import('@/stores/authStore');
       const { isLive } = useAuthStore.getState();

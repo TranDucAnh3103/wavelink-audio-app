@@ -9,6 +9,7 @@ import { AdminOrdersPage } from '@/views/admin/AdminOrdersPage';
 import { AdminNotifyPage } from '@/views/admin/AdminNotifyPage';
 import { AdminTicketsPage } from '@/views/admin/AdminTicketsPage';
 import { AdminSystemPage } from '@/views/admin/AdminSystemPage';
+import { AdminTabs } from '@/views/admin/AdminTabs';
 import { AdminVipPage } from '@/views/admin/AdminVipPage';
 import { Modal } from '@/components/ui/Modal';
 import { api } from '@/services/api';
@@ -351,5 +352,60 @@ describe('Rebuilt Admin Views', () => {
     await waitFor(() => expect(screen.getByTestId('admin-payos-readonly-panel')).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: /Lưu tài khoản/i })).not.toBeInTheDocument();
     expect(screen.getByDisplayValue(/Tự động theo ngân hàng liên kết payOS/i)).toBeDisabled();
+  });
+
+  it('AdminTabs snaps flush to top-0 when scrolling down and docks cleanly below Header when scrolling up', async () => {
+    const originalScrollY = window.scrollY;
+    const originalRaf = window.requestAnimationFrame;
+    try {
+      Object.defineProperty(window, 'requestAnimationFrame', {
+        writable: true,
+        configurable: true,
+        value: (cb: FrameRequestCallback) => {
+          cb(0);
+          return 1;
+        },
+      });
+      Object.defineProperty(window, 'scrollY', { writable: true, configurable: true, value: 0 });
+
+      render(
+        <MemoryRouter initialEntries={['/admin/audios']}>
+          <AdminTabs activeTab="audios" />
+        </MemoryRouter>
+      );
+
+      const nav = screen.getByTestId('admin-subnav');
+      expect(nav).toHaveAttribute('data-header-hidden', 'false');
+      expect(nav).toHaveAttribute('data-stuck', 'false');
+      expect(nav.className).toContain('sticky');
+      expect(nav.className).not.toContain('top-0');
+
+      // Scroll down past header threshold (> 56px, delta > 10)
+      Object.defineProperty(window, 'scrollY', { writable: true, configurable: true, value: 180 });
+      fireEvent.scroll(window);
+
+      await waitFor(() => expect(nav).toHaveAttribute('data-header-hidden', 'true'));
+      expect(nav).toHaveAttribute('data-stuck', 'true');
+      expect(nav.className).toContain('top-0');
+
+      // Scroll up slightly -> header reveals and AdminTabs docks right below header without gap
+      Object.defineProperty(window, 'scrollY', { writable: true, configurable: true, value: 140 });
+      fireEvent.scroll(window);
+
+      await waitFor(() => expect(nav).toHaveAttribute('data-header-hidden', 'false'));
+      expect(nav).toHaveAttribute('data-stuck', 'true');
+      expect(nav.className).not.toContain('top-0');
+    } finally {
+      Object.defineProperty(window, 'scrollY', {
+        writable: true,
+        configurable: true,
+        value: originalScrollY,
+      });
+      Object.defineProperty(window, 'requestAnimationFrame', {
+        writable: true,
+        configurable: true,
+        value: originalRaf,
+      });
+    }
   });
 });

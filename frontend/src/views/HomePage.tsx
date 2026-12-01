@@ -406,6 +406,7 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   });
   const [visibleSeriesCount, setVisibleSeriesCount] = useState<number>(SERIES_BATCH_SIZE);
+  const lastSeriesLoadAtRef = useRef(0);
   const [showAllHistory, setShowAllHistory] = useState(false);
 
   const handleDismissGreeting = () => {
@@ -437,15 +438,34 @@ export const HomePage: React.FC<HomePageProps> = ({
     return map;
   }, [history]);
 
-  // Top 3 phổ biến nhất: sắp xếp hoàn toàn theo lượt xem (viewCount giảm dần) trên toàn catalog
+  // Top 3 phổ biến nhất: gộp homeSummary + danh sách live hiện có, luôn sắp xếp theo lượt xem cao nhất
   const top3Audios = useMemo(() => {
-    const src = homeSummary?.topPopular?.length ? homeSummary.topPopular : audios;
-    if (!src || src.length === 0) return [];
-    return [...src]
+    const mergedById = new Map<string, AudioItem>();
+    for (const item of homeSummary?.topPopular || []) {
+      mergedById.set(String(item.id), item);
+    }
+    for (const item of audios) {
+      const key = String(item.id);
+      const existing = mergedById.get(key);
+      if (!existing) {
+        mergedById.set(key, item);
+      } else {
+        const mergedViews = Math.max(existing.viewCount || 0, item.viewCount || 0);
+        mergedById.set(key, {
+          ...existing,
+          ...item,
+          viewCount: mergedViews,
+        });
+      }
+    }
+    const candidates = [...mergedById.values()];
+    if (candidates.length === 0) return [];
+    return candidates
       .sort(
         (a, b) =>
           (b.viewCount || 0) - (a.viewCount || 0) ||
-          (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0)
+          (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0) ||
+          Number(b.id) - Number(a.id)
       )
       .slice(0, 3);
   }, [homeSummary?.topPopular, audios]);
@@ -631,7 +651,10 @@ export const HomePage: React.FC<HomePageProps> = ({
   const groupedSeries = useMemo(() => groupAudiosIntoSeries(seriesSourceAudios), [seriesSourceAudios]);
 
   useEffect(() => {
-    setVisibleSeriesCount(SERIES_BATCH_SIZE);
+    setVisibleSeriesCount((prev) => {
+      if (groupedSeries.length === 0) return SERIES_BATCH_SIZE;
+      return Math.min(Math.max(prev, SERIES_BATCH_SIZE), groupedSeries.length);
+    });
   }, [groupedSeries.length]);
 
   const visibleSeries = useMemo(
@@ -640,9 +663,13 @@ export const HomePage: React.FC<HomePageProps> = ({
   );
 
   const handleSeriesScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (visibleSeriesCount >= groupedSeries.length) return;
     const el = e.currentTarget;
     if (el.scrollLeft <= 0) return;
     if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 160) {
+      const now = Date.now();
+      if (now - lastSeriesLoadAtRef.current < 250) return;
+      lastSeriesLoadAtRef.current = now;
       setVisibleSeriesCount((prev) =>
         prev < groupedSeries.length
           ? Math.min(groupedSeries.length, prev + SERIES_BATCH_SIZE)
@@ -651,17 +678,26 @@ export const HomePage: React.FC<HomePageProps> = ({
     }
   };
 
-  // Cày Xuyên Đêm: chọn các bộ có tổng thời lượng dài nhất, hiển thị hàng ngang lướt qua
+  // Cày Xuyên Đêm: lấy danh sách truyện có tổng thời lượng dài nhất trên toàn hệ thống, sắp xếp giảm dần theo thời gian
   const marathonPicks = useMemo(() => {
-    const src = homeSummary?.marathonPicks?.length ? homeSummary.marathonPicks : audios;
-    if (!src || src.length === 0) return [];
-    const leadHeroId =
-      src.length > 3 || (stats?.totalAudios ?? 0) > 3 ? top3Audios[0]?.id : undefined;
-    return [...src]
-      .filter((a) => (a.totalDurationSeconds || 0) > 0 && a.id !== leadHeroId)
-      .sort((a, b) => (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0))
-      .slice(0, 12);
-  }, [homeSummary?.marathonPicks, audios, stats?.totalAudios, top3Audios]);
+    const mergedById = new Map<string, AudioItem>();
+    for (const item of homeSummary?.marathonPicks || []) {
+      mergedById.set(String(item.id), item);
+    }
+    for (const item of audios) {
+      if (!mergedById.has(String(item.id))) {
+        mergedById.set(String(item.id), item);
+      }
+    }
+    return [...mergedById.values()]
+      .filter((a) => (a.totalDurationSeconds || 0) > 0)
+      .sort(
+        (a, b) =>
+          (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0) ||
+          (b.viewCount || 0) - (a.viewCount || 0)
+      )
+      .slice(0, 20);
+  }, [homeSummary?.marathonPicks, audios]);
 
   // Tổng hợp Tag phổ biến từ hook tags + tags thực tế gắn trong danh sách truyện
   const discoveryTags = useMemo(() => {
@@ -1129,7 +1165,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             <div className="flex items-center gap-1.5">
               <Layers className="w-4 h-4 text-[#8338EC]" strokeWidth={2.5} />
               <h2 className="font-comic font-extrabold text-sm uppercase text-[var(--ink-primary)] tracking-tight">
-                Bộ Truyện Nhiều Phần ({groupedSeries.length})
+                Bộ Truyện Nhiều Phần
               </h2>
             </div>
           </div>

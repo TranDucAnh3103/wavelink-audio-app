@@ -205,7 +205,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 		Select(catalogAudioSelectColumns).
 		Where("youtube_videos.duration_seconds > 0").
 		Order("youtube_videos.duration_seconds DESC, youtube_videos.created_at DESC").
-		Limit(13).
+		Limit(20).
 		Find(&marathonRaw).Error; err != nil {
 		response.Internal(c, "Lỗi truy vấn marathon picks: "+err.Error())
 		return
@@ -315,7 +315,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 		topAuthors = topAuthors[:15]
 	}
 
-	c.Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+	c.Header("Cache-Control", "public, max-age=10, must-revalidate")
 	response.OK(c, HomeSummaryResponse{
 		TopPopular:       hydrateSlice(topPopularRaw),
 		MarathonPicks:    hydrateSlice(marathonRaw),
@@ -533,7 +533,7 @@ func (h *Handler) ListAudios(c *gin.Context) {
 	if isCatalog {
 		result := h.enrichCatalogAudios(audios)
 
-		c.Header("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
+		c.Header("Cache-Control", "public, max-age=10, must-revalidate")
 		response.OK(c, result, gin.H{
 			"total":      totalCount,
 			"page":       page,

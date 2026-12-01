@@ -222,11 +222,11 @@ describe('Community Features & Integration', () => {
         </MemoryRouter>
       );
 
-      // Tab 1: Chat user frame links to /profile/55 with cover image
+      // Tab 1: Chat user frame renders rounded-logo - username with downward arrow to text & links to /profile/55
       const chatUserCard = await screen.findByTestId('community-chat-user-card-55');
       expect(chatUserCard).toHaveAttribute('href', '/profile/55');
-      expect(chatUserCard).toHaveTextContent('ChatHero');
-      expect(chatUserCard.style.backgroundImage).toContain('chat-cover.jpg');
+      expect(chatUserCard).toHaveTextContent(/-\s*ChatHero/i);
+      expect(screen.getByTestId('community-chat-arrow-1')).toBeInTheDocument();
 
       // Tab 2: Top 10 user frame links to /profile/66 with cover image
       fireEvent.click(screen.getByRole('tab', { name: /Top 10 Giờ Nghe/i }));
