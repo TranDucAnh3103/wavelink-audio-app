@@ -57,6 +57,7 @@ import { api } from '@/services/api';
 import { useQueryClient } from '@tanstack/react-query';
 import { ShareStoryModal } from '@/components/community/ShareStoryModal';
 import { RelatedAudiosSection } from '@/components/player/RelatedAudiosSection';
+import { AppVolumeControl } from '@/components/player/AppVolumeControl';
 import {
   applyMappedPositionToAudioCache,
   buildYouTubeUrlAtTimestamp,
@@ -1295,12 +1296,15 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
           </div>
 
           {/* 2. Main Playback Console (Centered Hero Play Control right above the fold) */}
-          <div className="card-comic p-4 md:p-5 flex flex-col gap-3.5">
-            <div className="flex items-center gap-2 text-xs pb-2 border-b border-black/10 dark:border-white/10 min-w-0">
-              <Equalizer isPlaying={isTargetAudioPlaying && isPlaying} />
-              <span className="font-extrabold text-[var(--ink-primary)] truncate">
-                {activeEp.title}
-              </span>
+          <div className="card-comic !overflow-visible p-4 md:p-5 flex flex-col gap-3.5">
+            <div className="flex items-center justify-between gap-2 text-xs pb-2 border-b border-black/10 dark:border-white/10 min-w-0">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <Equalizer isPlaying={isTargetAudioPlaying && isPlaying} />
+                <span className="font-extrabold text-[var(--ink-primary)] truncate">
+                  {activeEp.title}
+                </span>
+              </div>
+              <AppVolumeControl />
             </div>
 
             {/* Scrub Bar */}

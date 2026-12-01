@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Equalizer } from '@/components/ui/Equalizer';
 import { Modal } from '@/components/ui/Modal';
-import { Pagination } from '@/components/ui/Pagination';
+import { Pagination, getPaginationItems, getPaginationTierForWidth } from '@/components/ui/Pagination';
 
 describe('UI Primitives', () => {
   describe('Button', () => {
@@ -171,7 +171,7 @@ describe('UI Primitives', () => {
       expect(handlePageChange).toHaveBeenCalledWith(3);
     });
 
-    it('renders single-row compact 4-page window + prev/next buttons on small screens', () => {
+    it('keeps `< số ... [...] ... >` ellipsis pagination on one non-wrapping row on mobile (375px)', () => {
       const originalInnerWidth = window.innerWidth;
       const originalMatchMedia = window.matchMedia;
       try {
@@ -199,8 +199,8 @@ describe('UI Primitives', () => {
         const { rerender } = render(
           <Pagination
             currentPage={1}
-            totalPages={10}
-            totalItems={120}
+            totalPages={20}
+            totalItems={240}
             pageSize={12}
             onPageChange={handlePageChange}
           />
@@ -208,41 +208,50 @@ describe('UI Primitives', () => {
 
         const row = screen.getByTestId('pagination-controls-row');
         expect(row.className).toContain('flex-nowrap');
+        expect(row.className).toContain('pagination-controls-row');
+        expect(row).toHaveAttribute('data-pagination-tier', '1');
 
-        const buttonsOnPage1 = row.querySelectorAll('button');
-        // Prev (<) + 4 page numbers (1,2,3,4) + Next (>) = 6 buttons total on one row
-        expect(buttonsOnPage1).toHaveLength(6);
+        // Mobile hides "Trước"/"Sau" labels while keeping < 1 2 3 4 5 ... 20 >
+        expect(screen.queryByText('Trước')).not.toBeInTheDocument();
+        expect(screen.queryByText('Sau')).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: '1' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: '4' })).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: '5' })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: '10' })).not.toBeInTheDocument();
-        expect(screen.queryByText('...')).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '5' })).toBeInTheDocument();
+        expect(screen.getByText('...')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '20' })).toBeInTheDocument();
 
-        rerender(
-          <Pagination
-            currentPage={4}
-            totalPages={10}
-            totalItems={120}
-            pageSize={12}
-            onPageChange={handlePageChange}
-          />
-        );
-        expect(screen.queryByRole('button', { name: '2' })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: '3' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: '6' })).toBeInTheDocument();
+        // Clicking right ellipsis from page 1 jumps +5 to page 6
+        fireEvent.click(screen.getByText('...'));
+        expect(handlePageChange).toHaveBeenCalledWith(6);
 
         rerender(
           <Pagination
             currentPage={10}
-            totalPages={10}
-            totalItems={120}
+            totalPages={20}
+            totalItems={240}
             pageSize={12}
             onPageChange={handlePageChange}
           />
         );
-        expect(screen.getByRole('button', { name: '7' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '1' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '9' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: '10' })).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: '6' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '11' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '20' })).toBeInTheDocument();
+        expect(screen.getAllByText('...')).toHaveLength(2);
+
+        rerender(
+          <Pagination
+            currentPage={20}
+            totalPages={20}
+            totalItems={240}
+            pageSize={12}
+            onPageChange={handlePageChange}
+          />
+        );
+        expect(screen.getByRole('button', { name: '1' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '16' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '20' })).toBeInTheDocument();
+        expect(screen.getByText('...')).toBeInTheDocument();
       } finally {
         Object.defineProperty(window, 'innerWidth', {
           writable: true,
@@ -255,6 +264,24 @@ describe('UI Primitives', () => {
           value: originalMatchMedia,
         });
       }
+    });
+
+    it('adapts slot budget cleanly for tight containers and multi-digit totals to never overflow', () => {
+      expect(getPaginationItems(1, 20, 7)).toEqual([1, 2, 3, 4, 5, '...', 20]);
+      expect(getPaginationItems(10, 20, 7)).toEqual([1, '...', 9, 10, 11, '...', 20]);
+      expect(getPaginationItems(20, 20, 7)).toEqual([1, '...', 16, 17, 18, 19, 20]);
+
+      // 5-slot tier keeps start + ellipsis + end without overflowing narrow cards
+      expect(getPaginationItems(1, 20, 5)).toEqual([1, 2, 3, '...', 20]);
+      expect(getPaginationItems(10, 20, 5)).toEqual([1, '...', 10, '...', 20]);
+      expect(getPaginationItems(20, 20, 5)).toEqual([1, '...', 18, 19, 20]);
+
+      // Tier width thresholds factor in digit length of totalPages
+      expect(getPaginationTierForWidth(600, 20)).toBe(0);
+      expect(getPaginationTierForWidth(360, 20)).toBe(1);
+      expect(getPaginationTierForWidth(270, 20)).toBe(2);
+      expect(getPaginationTierForWidth(210, 20)).toBe(3);
+      expect(getPaginationTierForWidth(320, 1000)).toBe(2);
     });
   });
 });

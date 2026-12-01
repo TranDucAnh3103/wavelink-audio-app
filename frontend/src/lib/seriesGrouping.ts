@@ -414,7 +414,7 @@ export function buildHomeSummaryFromAudios(items: AudioItem[]): HomeSummaryData 
   const marathonPicks = [...items]
     .filter((a) => (a.totalDurationSeconds || 0) > 0)
     .sort((a, b) => (b.totalDurationSeconds || 0) - (a.totalDurationSeconds || 0))
-    .slice(0, 13);
+    .slice(0, 20);
 
   return {
     topPopular,

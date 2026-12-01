@@ -87,7 +87,11 @@ export class YouTubeEngine implements AudioEngine {
   setVolume(volume: number): void {
     if (!this.player || typeof this.player.setVolume !== 'function') return;
     try {
-      this.player.setVolume(Math.max(0, Math.min(100, Math.round(volume * 100))));
+      const pct = Math.max(0, Math.min(100, Math.round(volume * 100)));
+      if (pct > 0 && typeof this.player.isMuted === 'function' && this.player.isMuted()) {
+        this.player.unMute?.();
+      }
+      this.player.setVolume(pct);
     } catch {}
   }
 

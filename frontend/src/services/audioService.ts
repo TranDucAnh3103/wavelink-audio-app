@@ -170,6 +170,15 @@ export const audioService = {
           };
         }
       } catch (err) {
+        const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+        if (status === 404 || status === 405 || status === 501) {
+          try {
+            const fullCatalog = await audioService.getAudios({ all: true, fields: 'catalog' }, true);
+            return buildHomeSummaryFromAudios(fullCatalog);
+          } catch {
+            // Fall through to local fallback
+          }
+        }
         console.warn('getHomeSummary live API failed, fallback to local', err);
       }
     }

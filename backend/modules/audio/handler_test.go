@@ -447,8 +447,8 @@ func TestGetHomeSummary_ReturnsCompactSlicesWithoutStandaloneBloat(t *testing.T)
 	if len(env.Data.TopPopular) != 3 {
 		t.Fatalf("expected 3 topPopular, got %d", len(env.Data.TopPopular))
 	}
-	if len(env.Data.MarathonPicks) != 13 {
-		t.Fatalf("expected 13 marathonPicks, got %d", len(env.Data.MarathonPicks))
+	if len(env.Data.MarathonPicks) != 20 {
+		t.Fatalf("expected 20 marathonPicks, got %d", len(env.Data.MarathonPicks))
 	}
 	if len(env.Data.SeriesCandidates) != 2 {
 		t.Fatalf("expected only 2 seriesCandidates (excluding 20 singletons), got %d", len(env.Data.SeriesCandidates))
@@ -521,8 +521,8 @@ func TestGetHomeSummary_ReturnsBoundedSectionsAndExcludesSingleAuthorFromSeries(
 	if len(env.Data.TopPopular) != 3 {
 		t.Fatalf("expected 3 topPopular items, got %d", len(env.Data.TopPopular))
 	}
-	if len(env.Data.MarathonPicks) != 13 {
-		t.Fatalf("expected 13 marathonPicks items, got %d", len(env.Data.MarathonPicks))
+	if len(env.Data.MarathonPicks) != 17 {
+		t.Fatalf("expected 17 marathonPicks items, got %d", len(env.Data.MarathonPicks))
 	}
 	if len(env.Data.SeriesCandidates) != 2 {
 		t.Fatalf("expected only 2 multi-part author seriesCandidates, got %d", len(env.Data.SeriesCandidates))
@@ -737,8 +737,13 @@ func TestGetHomeSummary_ReturnsBoundedSlicesWithoutFullCatalog(t *testing.T) {
 	if resp.Data.TopPopular[0].ID != allCreated[2].ID {
 		t.Fatalf("expected viewed audio id %d first in topPopular, got %d", allCreated[2].ID, resp.Data.TopPopular[0].ID)
 	}
-	if len(resp.Data.MarathonPicks) != 13 {
-		t.Fatalf("expected 13 marathonPicks items, got %d", len(resp.Data.MarathonPicks))
+	if len(resp.Data.MarathonPicks) != 17 {
+		t.Fatalf("expected 17 marathonPicks items (up to cap 20), got %d", len(resp.Data.MarathonPicks))
+	}
+	for i := 1; i < len(resp.Data.MarathonPicks); i++ {
+		if resp.Data.MarathonPicks[i].TotalDurationSeconds > resp.Data.MarathonPicks[i-1].TotalDurationSeconds {
+			t.Fatalf("expected marathonPicks sorted descending by TotalDurationSeconds, got index %d (%d) > %d (%d)", i, resp.Data.MarathonPicks[i].TotalDurationSeconds, i-1, resp.Data.MarathonPicks[i-1].TotalDurationSeconds)
+		}
 	}
 	if len(resp.Data.SeriesCandidates) != 2 {
 		t.Fatalf("expected only 2 multi-audio author items in seriesCandidates, got %d", len(resp.Data.SeriesCandidates))
@@ -748,5 +753,86 @@ func TestGetHomeSummary_ReturnsBoundedSlicesWithoutFullCatalog(t *testing.T) {
 	}
 	if resp.Data.TopAuthors[0].AudioCount != 2 {
 		t.Fatalf("expected series author with 2 audios first in topAuthors, got count %d", resp.Data.TopAuthors[0].AudioCount)
+	}
+}
+
+func TestGetHomeSummary_TopPopularRanksHigherViewsAboveNewerLowerViewUploads(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	u1 := domain.User{Username: "viewer1", Email: "viewer1@test.local", PasswordHash: "x", Role: domain.RoleUser, Membership: domain.MembershipFree}
+	u2 := domain.User{Username: "viewer2", Email: "viewer2@test.local", PasswordHash: "x", Role: domain.RoleUser, Membership: domain.MembershipFree}
+	_ = db.Create(&u1).Error
+	_ = db.Create(&u2).Error
+
+	olderHighViews := domain.Audio{
+		YoutubeVideoID:       "popHigh00001",
+		YoutubeURL:           "https://www.youtube.com/watch?v=popHigh00001",
+		Title:                "Truyện Cũ 2 Lượt Xem",
+		Author:               "Tác Giả Cũ",
+		TotalDurationSeconds: 1200,
+		Status:               domain.StatusActive,
+	}
+	newerLowView := domain.Audio{
+		YoutubeVideoID:       "popLow000002",
+		YoutubeURL:           "https://www.youtube.com/watch?v=popLow000002",
+		Title:                "Truyện Mới 1 Lượt Xem",
+		Author:               "Tác Giả Mới",
+		TotalDurationSeconds: 36000,
+		Status:               domain.StatusActive,
+	}
+	_ = db.Create(&olderHighViews).Error
+	_ = db.Create(&newerLowView).Error
+
+	epOld := domain.Episode{AudioID: olderHighViews.ID, EpisodeNumber: 1, Title: "Tập 1", DurationSeconds: 1200}
+	epNew := domain.Episode{AudioID: newerLowView.ID, EpisodeNumber: 1, Title: "Tập 1", DurationSeconds: 36000}
+	_ = db.Create(&epOld).Error
+	_ = db.Create(&epNew).Error
+
+	now := time.Now().UTC()
+	_ = db.Create(&domain.ListeningProgress{UserID: u1.ID, AudioID: olderHighViews.ID, EpisodeID: epOld.ID, PositionSeconds: 600, DurationSeconds: 1200, ProgressPercent: 50, UpdatedAt: now}).Error
+	_ = db.Create(&domain.ListeningProgress{UserID: u2.ID, AudioID: olderHighViews.ID, EpisodeID: epOld.ID, PositionSeconds: 600, DurationSeconds: 1200, ProgressPercent: 50, UpdatedAt: now}).Error
+	_ = db.Create(&domain.ListeningProgress{UserID: u1.ID, AudioID: newerLowView.ID, EpisodeID: epNew.ID, PositionSeconds: 18000, DurationSeconds: 36000, ProgressPercent: 50, UpdatedAt: now}).Error
+
+	r := gin.New()
+	h := audio.NewHandler(db)
+	r.GET("/api/v1/audios/home-summary", h.GetHomeSummary)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audios/home-summary", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			TopPopular []domain.Audio `json:"topPopular"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if len(resp.Data.TopPopular) < 2 {
+		t.Fatalf("expected at least 2 topPopular items, got %d", len(resp.Data.TopPopular))
+	}
+	if resp.Data.TopPopular[0].ID != olderHighViews.ID || resp.Data.TopPopular[0].ViewCount != 2 {
+		t.Fatalf("expected 2-view older audio id=%d first, got id=%d views=%d", olderHighViews.ID, resp.Data.TopPopular[0].ID, resp.Data.TopPopular[0].ViewCount)
+	}
+	if resp.Data.TopPopular[1].ID != newerLowView.ID || resp.Data.TopPopular[1].ViewCount != 1 {
+		t.Fatalf("expected 1-view newer audio id=%d second, got id=%d views=%d", newerLowView.ID, resp.Data.TopPopular[1].ID, resp.Data.TopPopular[1].ViewCount)
 	}
 }

@@ -30,7 +30,7 @@ export function buildHomeSummaryFromCatalog(items: AudioItem[]): HomeSummaryData
 
   return {
     topPopular: byViews.slice(0, 3),
-    marathonPicks: byDuration.slice(0, 13),
+    marathonPicks: byDuration.slice(0, 20),
     seriesCandidates,
     topAuthors: groupTopAuthors(items, 15),
   };
@@ -40,19 +40,24 @@ export function useHomeSummary(options?: {
   enabled?: boolean;
   initialCatalogAudios?: AudioItem[];
 }) {
+  const hasInitial = Boolean(
+    options?.initialCatalogAudios && options.initialCatalogAudios.length > 0
+  );
   const initialData = useMemo(() => {
-    if (!options?.initialCatalogAudios || options.initialCatalogAudios.length === 0) {
+    if (!hasInitial || !options?.initialCatalogAudios) {
       return undefined;
     }
     return buildHomeSummaryFromCatalog(options.initialCatalogAudios);
-  }, [options?.initialCatalogAudios]);
+  }, [hasInitial, options?.initialCatalogAudios]);
 
   return useQuery({
     queryKey: ['audios', 'home-summary'],
     enabled: options?.enabled ?? true,
     initialData,
+    initialDataUpdatedAt: hasInitial ? 0 : undefined,
     structuralSharing: false,
-    staleTime: 5 * 60 * 1000,
+    staleTime: 0,
+    refetchOnMount: true,
     queryFn: async () => {
       const { isLive } = useAuthStore.getState();
       return api.audio.getHomeSummary(isLive);

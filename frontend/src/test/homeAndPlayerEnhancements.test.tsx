@@ -240,8 +240,14 @@ describe('HomePage UX & Discovery Sections', () => {
       </QueryClientProvider>
     );
 
-    expect(screen.getByText(/Bộ Truyện Nhiều Phần \(2\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Bộ Truyện Nhiều Phần$/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Bộ Truyện Nhiều Phần\s*\(\d+\)/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Cày Xuyên Đêm/i)).toBeInTheDocument();
+    const marathonScroller = screen.getByTestId('marathon-horizontal-scroller');
+    const marathonDurations = Array.from(marathonScroller.querySelectorAll('a')).map((a) =>
+      a.textContent || ''
+    );
+    expect(marathonDurations[0]).toContain('10h');
     expect(screen.getByText(/Từ Khóa Nổi Bật/i)).toBeInTheDocument();
     expect(screen.getByText(/Kênh & Tác Giả Nổi Bật/i)).toBeInTheDocument();
     expect(screen.getByText(/Vừa Cày Gần Đây/i)).toBeInTheDocument();
@@ -272,6 +278,50 @@ describe('HomePage UX & Discovery Sections', () => {
     expect(viewAllLink).toHaveTextContent('Xem tất cả');
     expect(viewAllLink).not.toHaveTextContent(/\(\d+/);
     expect(viewAllLink).toHaveAttribute('href', '/library');
+  });
+
+  it('orders Hero section strictly by highest viewCount rather than newer 1-view uploads and still fetches live homeSummary', async () => {
+    const getHomeSummarySpy = vi.fn().mockResolvedValue({
+      topPopular: [
+        { ...mockAudios[2], id: 301, title: 'Video Phổ Biến Lượt Xem Cao Nhất', viewCount: 9000 },
+        { ...mockAudios[3], id: 302, title: 'Video Phổ Biến Thứ Hai', viewCount: 6000 },
+        { ...mockAudios[0], id: 303, title: 'Video Phổ Biến Thứ Ba', viewCount: 5500 },
+      ],
+      marathonPicks: [],
+      seriesCandidates: [],
+      topAuthors: [],
+    });
+
+    const { api } = await import('@/services/api');
+    const originalGetHomeSummary = api.audio.getHomeSummary;
+    api.audio.getHomeSummary = getHomeSummarySpy;
+
+    try {
+      const staleCatalogWithOneView: AudioItem[] = [
+        { ...mockAudios[4], id: 999, title: 'Truyện Mới Nhất 1 Lượt Xem', viewCount: 1 },
+      ];
+      const qc = createTestClient();
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={['/home']}>
+            <Routes>
+              <Route path="/home" element={<HomePage initialCatalogAudios={staleCatalogWithOneView} />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+
+      // Even when initialCatalogAudios is supplied, live /audios/home-summary must still be fetched
+      await vi.waitFor(() => {
+        expect(getHomeSummarySpy).toHaveBeenCalled();
+      });
+
+      const firstSlide = await screen.findByTestId('hero-slide-0');
+      expect(firstSlide).toHaveTextContent('Video Phổ Biến Lượt Xem Cao Nhất');
+      expect(firstSlide).not.toHaveTextContent('Truyện Mới Nhất 1 Lượt Xem');
+    } finally {
+      api.audio.getHomeSummary = originalGetHomeSummary;
+    }
   });
 });
 
