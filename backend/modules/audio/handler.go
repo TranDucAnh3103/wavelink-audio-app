@@ -211,15 +211,98 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 		return
 	}
 
-	var seriesRaw []domain.Audio
+	// Compute lightweight scalar aggregation for all non-empty authors (used for both topAuthors and seriesCandidates
+	// without MySQL 8 ONLY_FULL_GROUP_BY expression GROUP BY/HAVING issues).
+	type authorAggRow struct {
+		ID           uint   `gorm:"column:id"`
+		AuthorName   string `gorm:"column:author_name"`
+		ChannelID    string `gorm:"column:channel_id"`
+		ThumbnailURL string `gorm:"column:thumbnail_url"`
+		EpisodeCount int    `gorm:"column:ep_count"`
+		ViewCount    int64  `gorm:"column:v_cnt"`
+	}
+	var aggRows []authorAggRow
 	if err := h.db.Model(&domain.Audio{}).
-		Preload("Category").
-		Select(catalogAudioSelectColumns).
-		Where("LOWER(TRIM(COALESCE(NULLIF(youtube_videos.author_name, ''), youtube_videos.channel_id, ''))) IN (SELECT LOWER(TRIM(COALESCE(NULLIF(author_name, ''), channel_id, ''))) FROM youtube_videos WHERE TRIM(COALESCE(NULLIF(author_name, ''), channel_id, '')) != '' GROUP BY LOWER(TRIM(COALESCE(NULLIF(author_name, ''), channel_id, ''))) HAVING COUNT(*) >= 2)").
-		Order("youtube_videos.created_at DESC").
-		Find(&seriesRaw).Error; err != nil {
-		response.Internal(c, "Lỗi truy vấn danh sách series: "+err.Error())
+		Select("youtube_videos.id, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, COALESCE(ep.ep_count, 1) as ep_count, COALESCE(vp.v_cnt, 0) as v_cnt").
+		Joins("LEFT JOIN (SELECT audio_id, COUNT(*) as ep_count FROM episodes GROUP BY audio_id) ep ON ep.audio_id = youtube_videos.id").
+		Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
+		Where("TRIM(COALESCE(NULLIF(youtube_videos.author_name, ''), youtube_videos.channel_id, '')) != ''").
+		Scan(&aggRows).Error; err != nil {
+		response.Internal(c, "Lỗi truy vấn danh sách series và tác giả: "+err.Error())
 		return
+	}
+
+	authorMap := make(map[string]*AuthorHighlightSummary)
+	authorAudioIDs := make(map[string][]uint)
+	for _, row := range aggRows {
+		rawName := strings.TrimSpace(row.AuthorName)
+		if rawName == "" {
+			rawName = strings.TrimSpace(row.ChannelID)
+		}
+		if rawName == "" {
+			continue
+		}
+		key := strings.ToLower(rawName)
+		authorAudioIDs[key] = append(authorAudioIDs[key], row.ID)
+		epCnt := row.EpisodeCount
+		if epCnt <= 0 {
+			epCnt = 1
+		}
+		if entry, ok := authorMap[key]; ok {
+			entry.AudioCount++
+			entry.TotalEpisodes += epCnt
+			entry.TotalViews += row.ViewCount
+			if entry.SampleThumbnail == "" && row.ThumbnailURL != "" {
+				entry.SampleThumbnail = row.ThumbnailURL
+			}
+		} else {
+			thumb := row.ThumbnailURL
+			if thumb == "" {
+				thumb = "/wavelink-icon.png"
+			}
+			authorMap[key] = &AuthorHighlightSummary{
+				Name:            rawName,
+				AudioCount:      1,
+				TotalEpisodes:   epCnt,
+				TotalViews:      row.ViewCount,
+				SampleThumbnail: thumb,
+			}
+		}
+	}
+
+	seriesAudioIDs := make([]uint, 0)
+	for _, ids := range authorAudioIDs {
+		if len(ids) >= 2 {
+			seriesAudioIDs = append(seriesAudioIDs, ids...)
+		}
+	}
+
+	var seriesRaw []domain.Audio
+	if len(seriesAudioIDs) > 0 {
+		const chunkSize = 500
+		for start := 0; start < len(seriesAudioIDs); start += chunkSize {
+			end := start + chunkSize
+			if end > len(seriesAudioIDs) {
+				end = len(seriesAudioIDs)
+			}
+			var chunk []domain.Audio
+			if err := h.db.Model(&domain.Audio{}).
+				Preload("Category").
+				Select(catalogAudioSelectColumns).
+				Where("youtube_videos.id IN ?", seriesAudioIDs[start:end]).
+				Order("youtube_videos.created_at DESC").
+				Find(&chunk).Error; err != nil {
+				response.Internal(c, "Lỗi truy vấn danh sách series: "+err.Error())
+				return
+			}
+			seriesRaw = append(seriesRaw, chunk...)
+		}
+		sort.Slice(seriesRaw, func(i, j int) bool {
+			if !seriesRaw[i].CreatedAt.Equal(seriesRaw[j].CreatedAt) {
+				return seriesRaw[i].CreatedAt.After(seriesRaw[j].CreatedAt)
+			}
+			return seriesRaw[i].ID > seriesRaw[j].ID
+		})
 	}
 
 	// Enrich unique audio IDs in one batch and fan out back cleanly
@@ -246,59 +329,6 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 			}
 		}
 		return out
-	}
-
-	// Compute top 15 authors across all audios via lightweight scalar aggregation
-	type authorAggRow struct {
-		ID              uint   `gorm:"column:id"`
-		AuthorName      string `gorm:"column:author_name"`
-		ChannelID       string `gorm:"column:channel_id"`
-		ThumbnailURL    string `gorm:"column:thumbnail_url"`
-		EpisodeCount    int    `gorm:"column:ep_count"`
-		ViewCount       int64  `gorm:"column:v_cnt"`
-	}
-	var aggRows []authorAggRow
-	_ = h.db.Model(&domain.Audio{}).
-		Select("youtube_videos.id, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, COALESCE(ep.ep_count, 1) as ep_count, COALESCE(vp.v_cnt, 0) as v_cnt").
-		Joins("LEFT JOIN (SELECT audio_id, COUNT(*) as ep_count FROM episodes GROUP BY audio_id) ep ON ep.audio_id = youtube_videos.id").
-		Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
-		Where("TRIM(COALESCE(NULLIF(youtube_videos.author_name, ''), youtube_videos.channel_id, '')) != ''").
-		Scan(&aggRows).Error
-
-	authorMap := make(map[string]*AuthorHighlightSummary)
-	for _, row := range aggRows {
-		rawName := strings.TrimSpace(row.AuthorName)
-		if rawName == "" {
-			rawName = strings.TrimSpace(row.ChannelID)
-		}
-		if rawName == "" {
-			continue
-		}
-		key := strings.ToLower(rawName)
-		epCnt := row.EpisodeCount
-		if epCnt <= 0 {
-			epCnt = 1
-		}
-		if entry, ok := authorMap[key]; ok {
-			entry.AudioCount++
-			entry.TotalEpisodes += epCnt
-			entry.TotalViews += row.ViewCount
-			if entry.SampleThumbnail == "" && row.ThumbnailURL != "" {
-				entry.SampleThumbnail = row.ThumbnailURL
-			}
-		} else {
-			thumb := row.ThumbnailURL
-			if thumb == "" {
-				thumb = "/wavelink-icon.png"
-			}
-			authorMap[key] = &AuthorHighlightSummary{
-				Name:            rawName,
-				AudioCount:      1,
-				TotalEpisodes:   epCnt,
-				TotalViews:      row.ViewCount,
-				SampleThumbnail: thumb,
-			}
-		}
 	}
 
 	topAuthors := make([]AuthorHighlightSummary, 0, len(authorMap))

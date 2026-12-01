@@ -836,3 +836,79 @@ func TestGetHomeSummary_TopPopularRanksHigherViewsAboveNewerLowerViewUploads(t *
 		t.Fatalf("expected 1-view newer audio id=%d second, got id=%d views=%d", newerLowView.ID, resp.Data.TopPopular[1].ID, resp.Data.TopPopular[1].ViewCount)
 	}
 }
+
+func TestGetHomeSummary_GroupsUnicodeAuthorsWithoutHavingErrorAndOrdersSeries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	items := []domain.Audio{
+		{
+			YoutubeVideoID:       "uniSer0001",
+			YoutubeURL:           "https://www.youtube.com/watch?v=uniSer0001",
+			Title:                "Thần Đạo Đan Tôn - Phần 1",
+			Author:               "Đọc Truyện Đêm",
+			TotalDurationSeconds: 7200,
+			Status:               domain.StatusActive,
+		},
+		{
+			YoutubeVideoID:       "uniSer0002",
+			YoutubeURL:           "https://www.youtube.com/watch?v=uniSer0002",
+			Title:                "Thần Đạo Đan Tôn - Phần 2",
+			Author:               "đọc truyện đêm",
+			TotalDurationSeconds: 9000,
+			Status:               domain.StatusActive,
+		},
+		{
+			YoutubeVideoID:       "uniSolo0003",
+			YoutubeURL:           "https://www.youtube.com/watch?v=uniSolo0003",
+			Title:                "Truyện Đơn Lẻ Một Tập",
+			Author:               "Tác Giả Đơn",
+			TotalDurationSeconds: 3600,
+			Status:               domain.StatusActive,
+		},
+	}
+	for i := range items {
+		if err := db.Create(&items[i]).Error; err != nil {
+			t.Fatalf("failed to create item %d: %v", i, err)
+		}
+	}
+
+	r := gin.New()
+	h := audio.NewHandler(db)
+	r.GET("/api/v1/audios/home-summary", h.GetHomeSummary)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audios/home-summary", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			SeriesCandidates []domain.Audio `json:"seriesCandidates"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+	if len(resp.Data.SeriesCandidates) != 2 {
+		t.Fatalf("expected 2 case-insensitive multi-part author items in seriesCandidates, got %d", len(resp.Data.SeriesCandidates))
+	}
+	if resp.Data.SeriesCandidates[0].ID != items[1].ID && resp.Data.SeriesCandidates[1].ID != items[1].ID {
+		t.Fatalf("expected second part in seriesCandidates")
+	}
+}

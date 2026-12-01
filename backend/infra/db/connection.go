@@ -197,6 +197,14 @@ func AutoMigrate(db *gorm.DB) error {
 		}
 	}
 
+	// Đảm bảo bảng community_messages có đủ cột cho schema chia sẻ audio & cover người dùng
+	if !m.HasColumn(&domain.CommunityMessage{}, "cover_url") {
+		_ = m.AddColumn(&domain.CommunityMessage{}, "cover_url")
+	}
+	if !m.HasColumn(&domain.CommunityMessage{}, "shared_audio_id") {
+		_ = m.AddColumn(&domain.CommunityMessage{}, "shared_audio_id")
+	}
+
 	return firstErr
 }
 

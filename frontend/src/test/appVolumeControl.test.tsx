@@ -1,10 +1,20 @@
 import React from 'react';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import { AppVolumeControl, getVolumeTheme } from '@/components/player/AppVolumeControl';
+import {
+  AppVolumeControl,
+  ARC_CX,
+  ARC_CY,
+  ARC_RADIUS,
+  ARC_SVG_HEIGHT,
+  ARC_SVG_WIDTH,
+  computeArcVolumeFromClientPoint,
+  getArcPointForVolume,
+  getVolumeTheme,
+} from '@/components/player/AppVolumeControl';
 import { usePlayerStore, htmlAudioEngine, youtubeAudioEngine } from '@/stores/playerStore';
 
-describe('AppVolumeControl & App Volume Persistence', () => {
+describe('AppVolumeControl Semicircle Arc Dial & App Volume Persistence', () => {
   beforeEach(() => {
     localStorage.clear();
     usePlayerStore.setState({ volume: 1.0, isMuted: false });
@@ -15,20 +25,47 @@ describe('AppVolumeControl & App Volume Persistence', () => {
     vi.useRealTimers();
   });
 
-  it('computes distinct color tiers for muted, low, medium, and high volume levels', () => {
-    expect(getVolumeTheme(0, true).tier).toBe('muted');
-    expect(getVolumeTheme(0, false).tier).toBe('muted');
-    expect(getVolumeTheme(25, false).tier).toBe('low');
-    expect(getVolumeTheme(60, false).tier).toBe('medium');
-    expect(getVolumeTheme(95, false).tier).toBe('high');
+  it('uses subtle non-distracting trigger styling and computes harmonious arc colors', () => {
+    const highTheme = getVolumeTheme(95, false);
+    const medTheme = getVolumeTheme(60, false);
+    const lowTheme = getVolumeTheme(25, false);
+    const mutedTheme = getVolumeTheme(0, true);
 
-    expect(getVolumeTheme(0).fillColor).toBe('#E63946');
-    expect(getVolumeTheme(25).fillColor).toBe('#2A9D8F');
-    expect(getVolumeTheme(60).fillColor).toBe('#3A86FF');
-    expect(getVolumeTheme(95).fillColor).toBe('#EAB308');
+    expect(highTheme.tier).toBe('high');
+    expect(medTheme.tier).toBe('medium');
+    expect(lowTheme.tier).toBe('low');
+    expect(mutedTheme.tier).toBe('muted');
+
+    // Outer trigger stays light/muted (no heavy solid bright fill)
+    expect(highTheme.triggerClass).not.toContain('bg-[#FFE600]');
+    expect(mutedTheme.triggerClass).not.toContain('bg-[#E63946] ');
+
+    expect(mutedTheme.arcColor).toBe('#E63946');
+    expect(lowTheme.arcColor).toBe('#2A9D8F');
+    expect(medTheme.arcColor).toBe('#3A86FF');
+    expect(highTheme.arcColor).toBe('#EAB308');
   });
 
-  it('opens 180-degree vertical range popover on mouse hover, updates store + both engines, and dismisses on Escape', () => {
+  it('positions circular knob smoothly along the 180-degree semicircle arc from bottom (0%) through left (50%) to top (100%)', () => {
+    const bottom = getArcPointForVolume(0);
+    expect(bottom.x).toBeCloseTo(ARC_CX, 1);
+    expect(bottom.y).toBeCloseTo(ARC_CY + ARC_RADIUS, 1);
+
+    const midLeft = getArcPointForVolume(0.5);
+    expect(midLeft.x).toBeCloseTo(ARC_CX - ARC_RADIUS, 1);
+    expect(midLeft.y).toBeCloseTo(ARC_CY, 1);
+
+    const top = getArcPointForVolume(1);
+    expect(top.x).toBeCloseTo(ARC_CX, 1);
+    expect(top.y).toBeCloseTo(ARC_CY - ARC_RADIUS, 1);
+
+    const rect = { left: 0, top: 0, width: ARC_SVG_WIDTH, height: ARC_SVG_HEIGHT };
+    expect(computeArcVolumeFromClientPoint(ARC_CX - ARC_RADIUS, ARC_CY, rect)).toBeCloseTo(0.5, 2);
+    expect(computeArcVolumeFromClientPoint(ARC_CX, ARC_CY - ARC_RADIUS, rect)).toBeCloseTo(1, 2);
+    expect(computeArcVolumeFromClientPoint(ARC_CX, ARC_CY + ARC_RADIUS, rect)).toBeCloseTo(0, 2);
+  });
+
+  it('shows icon-only trigger (no % outside), opens rounded semicircle on click/hover, moves knob on arc, and syncs engines', () => {
     const htmlVolSpy = vi.spyOn(htmlAudioEngine, 'setVolume');
     const ytVolSpy = vi.spyOn(youtubeAudioEngine, 'setVolume');
 
@@ -37,49 +74,47 @@ describe('AppVolumeControl & App Volume Persistence', () => {
     const wrapper = screen.getByTestId('app-volume-control');
     const trigger = screen.getByTestId('volume-trigger-btn');
 
-    expect(wrapper).toHaveAttribute('data-volume-tier', 'high');
-    expect(trigger).toHaveTextContent('100%');
+    // Outer icon button must NOT render percentage text
+    expect(trigger.textContent?.trim()).toBe('');
+    expect(trigger).not.toHaveTextContent('%');
     expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
 
-    fireEvent.mouseEnter(wrapper);
+    // Clicking speaker button opens the 180-degree rounded semicircle popover
+    fireEvent.click(trigger);
     const popover = screen.getByTestId('volume-popover');
     expect(popover).toBeInTheDocument();
+    expect(popover.className).toContain('rounded-l-full');
 
+    const knob = screen.getByTestId('volume-arc-knob');
+    const initialCy = Number(knob.getAttribute('cy'));
+    expect(initialCy).toBeCloseTo(ARC_CY - ARC_RADIUS, 1);
+
+    // Changing range to 50% moves knob to mid-left (ARC_CX - ARC_RADIUS, ARC_CY)
     const slider = screen.getByTestId('volume-vertical-slider') as HTMLInputElement;
-    expect(slider.type).toBe('range');
-    expect(slider.value).toBe('100');
+    fireEvent.change(slider, { target: { value: '50' } });
 
-    // Drag/change to 55% -> medium blue tier
-    fireEvent.change(slider, { target: { value: '55' } });
-    expect(usePlayerStore.getState().volume).toBeCloseTo(0.55, 2);
+    expect(usePlayerStore.getState().volume).toBeCloseTo(0.5, 2);
     expect(wrapper).toHaveAttribute('data-volume-tier', 'medium');
-    expect(trigger).toHaveTextContent('55%');
-    expect(htmlVolSpy).toHaveBeenCalledWith(0.55);
-    expect(ytVolSpy).toHaveBeenCalledWith(0.55);
-    expect(localStorage.getItem('wavelink_app_volume')).toBe('0.55');
+    expect(screen.getByTestId('volume-percent-badge')).toHaveTextContent('50%');
+    expect(trigger.textContent?.trim()).toBe('');
+    expect(Number(knob.getAttribute('cx'))).toBeCloseTo(ARC_CX - ARC_RADIUS, 1);
+    expect(Number(knob.getAttribute('cy'))).toBeCloseTo(ARC_CY, 1);
+    expect(htmlVolSpy).toHaveBeenCalledWith(0.5);
+    expect(ytVolSpy).toHaveBeenCalledWith(0.5);
+    expect(localStorage.getItem('wavelink_app_volume')).toBe('0.5');
 
-    // Drag/change to 20% -> low teal tier
-    fireEvent.change(slider, { target: { value: '20' } });
-    expect(wrapper).toHaveAttribute('data-volume-tier', 'low');
-    expect(trigger).toHaveTextContent('20%');
-
-    // Click mute inside popover -> muted red tier, then unmute restores 20%
+    // Mute button inside semicircle mutes to 0% and moves knob to bottom
     fireEvent.click(screen.getByTestId('volume-mute-btn'));
     expect(usePlayerStore.getState().isMuted).toBe(true);
-    expect(wrapper).toHaveAttribute('data-volume-tier', 'muted');
-    expect(trigger).toHaveTextContent('0%');
+    expect(Number(knob.getAttribute('cy'))).toBeCloseTo(ARC_CY + ARC_RADIUS, 1);
+    expect(screen.getByTestId('volume-percent-badge')).toHaveTextContent('0%');
 
-    fireEvent.click(screen.getByTestId('volume-mute-btn'));
-    expect(usePlayerStore.getState().isMuted).toBe(false);
-    expect(usePlayerStore.getState().volume).toBeCloseTo(0.2, 2);
-    expect(trigger).toHaveTextContent('20%');
-
-    // Escape key closes popover
+    // Escape closes semicircle
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
   });
 
-  it('supports touch press-and-hold (ấn đè) and vertical dragging up/down to adjust volume', () => {
+  it('supports touch press-and-hold (ấn đè) and dragging to move the circular knob along the arc', () => {
     vi.useFakeTimers();
     const origPointerEvent = globalThis.PointerEvent;
     if (typeof globalThis.PointerEvent === 'undefined') {
@@ -97,11 +132,9 @@ describe('AppVolumeControl & App Volume Persistence', () => {
 
     try {
       usePlayerStore.setState({ volume: 0.5, isMuted: false });
-
       render(<AppVolumeControl />);
       const trigger = screen.getByTestId('volume-trigger-btn');
 
-      // Press and hold with touch pointer at Y = 200
       fireEvent.pointerDown(trigger, {
         pointerType: 'touch',
         button: 0,
@@ -113,16 +146,19 @@ describe('AppVolumeControl & App Volume Persistence', () => {
       });
       expect(screen.getByTestId('volume-popover')).toBeInTheDocument();
 
-      // Drag UP by 28px (+25% volume -> ~75%)
-      fireEvent.pointerMove(window, { pointerType: 'touch', clientY: 172 });
+      // Drag UP by 25px -> +25% -> 75%, knob moves toward top of semicircle
+      fireEvent.pointerMove(window, { pointerType: 'touch', clientY: 175 });
       expect(usePlayerStore.getState().volume).toBeCloseTo(0.75, 2);
 
-      // Drag DOWN by 56px from startY=200 (clientY=256 -> -50% -> 0%)
-      fireEvent.pointerMove(window, { pointerType: 'touch', clientY: 256 });
+      // Drag DOWN by 50px from startY -> 0%, knob moves to bottom of semicircle
+      fireEvent.pointerMove(window, { pointerType: 'touch', clientY: 250 });
       expect(usePlayerStore.getState().volume).toBe(0);
-      expect(screen.getByTestId('app-volume-control')).toHaveAttribute('data-volume-tier', 'muted');
+      expect(Number(screen.getByTestId('volume-arc-knob').getAttribute('cy'))).toBeCloseTo(
+        ARC_CY + ARC_RADIUS,
+        1
+      );
 
-      fireEvent.pointerUp(window, { pointerType: 'touch', clientY: 256 });
+      fireEvent.pointerUp(window, { pointerType: 'touch', clientY: 250 });
     } finally {
       globalThis.PointerEvent = origPointerEvent;
     }

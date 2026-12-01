@@ -81,14 +81,36 @@ export const communityService = {
     senderName?: string,
     options?: { throwOnError?: boolean }
   ): Promise<CommunityMessage> {
+    const numericAudioId = Number(sharedAudioId);
+    const normalizedAudioId =
+      Number.isFinite(numericAudioId) && numericAudioId > 0 ? Math.trunc(numericAudioId) : undefined;
+    const normalizedSenderName = senderName?.trim() ? senderName.trim() : undefined;
+
     try {
-      const res = await axiosClient.post<{ success: boolean; data: CommunityMessage }>('/community/messages', {
+      const payload: {
+        message: string;
+        sharedAudioId?: number;
+        senderName?: string;
+      } = {
         message,
-        sharedAudioId,
-        senderName,
-      });
-      if (res.data.success && res.data.data) {
-        return res.data.data;
+      };
+      if (normalizedAudioId !== undefined) {
+        payload.sharedAudioId = normalizedAudioId;
+      }
+      if (normalizedSenderName !== undefined) {
+        payload.senderName = normalizedSenderName;
+      }
+
+      const res = await axiosClient.post<{ success: boolean; data: CommunityMessage }>(
+        '/community/messages',
+        payload
+      );
+      if (res.data?.success && res.data.data) {
+        const created = res.data.data;
+        if (!memoryMessages.some((m) => String(m.id) === String(created.id))) {
+          memoryMessages.push(created);
+        }
+        return created;
       }
       if (options?.throwOnError) {
         throw new Error('Không thể gửi tin nhắn');

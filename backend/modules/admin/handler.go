@@ -82,6 +82,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 
 		g.GET("/audios", h.ListAudios)
 		g.POST("/audios/bulk", h.BulkAudios)
+		g.POST("/audios/reclassify-all", h.ReclassifyAllAudios)
 		g.POST("/audios/import-batch", h.ImportBatch)
 		g.POST("/audios/check-streams", h.CheckStreamsBatch)
 		g.GET("/audios/:id/episodes", h.ListAudioEpisodes)
