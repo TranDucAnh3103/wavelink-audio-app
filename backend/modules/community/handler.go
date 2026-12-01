@@ -369,10 +369,13 @@ func (h *Handler) SendMessage(c *gin.Context) {
 	}
 
 	var sharedID *uint
+	var sharedAudio *domain.Audio
 	if req.SharedAudioID != nil && *req.SharedAudioID > 0 {
 		var audio domain.Audio
 		if err := h.db.First(&audio, *req.SharedAudioID).Error; err == nil {
-			sharedID = &audio.ID
+			idCopy := audio.ID
+			sharedID = &idCopy
+			sharedAudio = &audio
 		}
 	}
 
@@ -388,14 +391,25 @@ func (h *Handler) SendMessage(c *gin.Context) {
 		CreatedAt:     time.Now().UTC(),
 	}
 
-	if err := h.db.Create(&newMsg).Error; err != nil {
-		slog.Error("Lỗi lưu tin nhắn cộng đồng", "error", err)
+	createErr := h.db.Create(&newMsg).Error
+	if createErr != nil {
+		slog.Warn("Create CommunityMessage lần 1 thất bại, thử lại với chế độ tương thích schema cũ", "error", createErr)
+		newMsg.ID = 0
+		newMsg.AvatarURL = ""
+		newMsg.CoverURL = ""
+		createErr = h.db.Omit("CoverURL").Create(&newMsg).Error
+	}
+	if createErr != nil {
+		slog.Error("Lỗi lưu tin nhắn cộng đồng", "error", createErr)
 		response.Internal(c, "Không thể gửi tin nhắn")
 		return
 	}
 
-	if newMsg.SharedAudioID != nil {
-		h.db.Preload("SharedAudio").First(&newMsg, newMsg.ID)
+	// Khôi phục media người dùng & audio chia sẻ cho HTTP response và WebSocket broadcast
+	newMsg.AvatarURL = senderAvatar
+	newMsg.CoverURL = senderCover
+	if sharedAudio != nil {
+		newMsg.SharedAudio = sharedAudio
 	}
 
 	// Phát sóng ngay lập tức tới toàn bộ người dùng đang online qua WebSocket

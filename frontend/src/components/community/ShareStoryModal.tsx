@@ -4,6 +4,7 @@ import { Headphones, MessageSquareHeart, Send, ExternalLink, Copy, Share2 } from
 import { Modal } from '@/components/ui/Modal';
 import { toast } from '@/components/ui/Toast';
 import { api } from '@/services/api';
+import { useAuthStore } from '@/stores/authStore';
 import { buildPlayerPath } from '@/lib/slug';
 
 export interface ShareStoryModalProps {
@@ -26,6 +27,7 @@ const QUICK_COMMENTS = [
 
 export const ShareStoryModal: React.FC<ShareStoryModalProps> = ({ isOpen, onClose, audio }) => {
   const navigate = useNavigate();
+  const { user } = useAuthStore();
   const [commentText, setCommentText] = useState(QUICK_COMMENTS[0]);
   const [isSending, setIsSending] = useState(false);
 
@@ -41,13 +43,25 @@ export const ShareStoryModal: React.FC<ShareStoryModalProps> = ({ isOpen, onClos
       return;
     }
 
+    const numericAudioId = Number(audio.id);
+    const sharedAudioId =
+      Number.isFinite(numericAudioId) && numericAudioId > 0 ? Math.trunc(numericAudioId) : undefined;
+    if (!sharedAudioId) {
+      toast.error('Không xác định được truyện để chia sẻ.');
+      return;
+    }
+
+    const senderName =
+      user?.isGuest || user?.role === 'GUEST' || !user?.id ? 'Khách Nghe Thử' : user.username;
+
     setIsSending(true);
     try {
-      await api.community.sendMessage(text, audio.id);
+      await api.community.sendMessage(text, sharedAudioId, senderName, { throwOnError: true });
       toast.success('Đã chia sẻ truyện lên Kênh Chat Cộng Đồng!');
       onClose();
-    } catch {
-      toast.error('Có lỗi xảy ra khi chia sẻ lên cộng đồng.');
+    } catch (err) {
+      const errMsg = (err as { message?: string })?.message;
+      toast.error(errMsg || 'Có lỗi xảy ra khi chia sẻ lên cộng đồng.');
     } finally {
       setIsSending(false);
     }

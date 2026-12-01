@@ -6,6 +6,7 @@ import { communityService } from '@/services/communityService';
 import { ShareStoryModal } from '@/components/community/ShareStoryModal';
 import { CommunityPage } from '@/pages/CommunityPage';
 import { AdminCommunityPage } from '@/pages/admin/AdminCommunityPage';
+import { toast } from '@/components/ui/Toast';
 import { axiosClient } from '@/lib/axiosClient';
 
 describe('Community Features & Integration', () => {
@@ -122,9 +123,39 @@ describe('Community Features & Integration', () => {
       fireEvent.click(sendBtn);
 
       await waitFor(() => {
-        expect(sendSpy).toHaveBeenCalled();
+        expect(sendSpy).toHaveBeenCalledWith(expect.any(String), 99, expect.any(String), {
+          throwOnError: true,
+        });
         expect(handleClose).toHaveBeenCalled();
       });
+    });
+
+    it('shows error and keeps modal open when sendMessage API fails', async () => {
+      vi.spyOn(axiosClient, 'post').mockRejectedValueOnce({
+        message: 'Server error',
+        status: 500,
+      });
+      const toastErrorSpy = vi.spyOn(toast, 'error');
+      const toastSuccessSpy = vi.spyOn(toast, 'success');
+      const handleClose = vi.fn();
+      const mockAudio = {
+        id: 99,
+        title: 'Phàm Nhân Tu Tiên',
+      };
+
+      render(
+        <MemoryRouter>
+          <ShareStoryModal isOpen={true} onClose={handleClose} audio={mockAudio} />
+        </MemoryRouter>
+      );
+
+      fireEvent.click(screen.getByText('Gửi Ngay Vào Chat'));
+
+      await waitFor(() => {
+        expect(toastErrorSpy).toHaveBeenCalledWith('Server error');
+      });
+      expect(toastSuccessSpy).not.toHaveBeenCalled();
+      expect(handleClose).not.toHaveBeenCalled();
     });
   });
 
@@ -222,11 +253,18 @@ describe('Community Features & Integration', () => {
         </MemoryRouter>
       );
 
-      // Tab 1: Chat user frame renders rounded-logo - username with downward arrow to text & links to /profile/55
+      // Tab 1: Chat header renders flat logo - username - time row without heavy border or downward arrow
       const chatUserCard = await screen.findByTestId('community-chat-user-card-55');
       expect(chatUserCard).toHaveAttribute('href', '/profile/55');
       expect(chatUserCard).toHaveTextContent(/-\s*ChatHero/i);
-      expect(screen.getByTestId('community-chat-arrow-1')).toBeInTheDocument();
+      expect(chatUserCard.className).not.toContain('border-2');
+      expect(chatUserCard.className).not.toContain('shadow-comic-sm');
+      expect(screen.getByTestId('community-chat-header-1')).toHaveTextContent(/ChatHero.*-/i);
+      expect(screen.queryByTestId('community-chat-arrow-1')).not.toBeInTheDocument();
+
+      const chatBody = screen.getByTestId('community-chat-body-1');
+      expect(chatBody).toHaveTextContent('Xin chào anh em!');
+      expect(chatBody.className).not.toContain('manga-bubble');
 
       // Tab 2: Top 10 user frame links to /profile/66 with cover image
       fireEvent.click(screen.getByRole('tab', { name: /Top 10 Giờ Nghe/i }));

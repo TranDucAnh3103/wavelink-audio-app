@@ -110,6 +110,7 @@ export const AdminAudiosPage: React.FC = () => {
 
   const [batchOpen, setBatchOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
+  const [reclassifyingAll, setReclassifyingAll] = useState(false);
 
   useEffect(() => {
     const f = searchParams.get('filter');
@@ -167,12 +168,43 @@ export const AdminAudiosPage: React.FC = () => {
       if (action === 'reclassify' || action === 'set_category' || action === 'add_tag') {
         queryClient.invalidateQueries({ queryKey: ['tags'] });
         queryClient.invalidateQueries({ queryKey: ['categories'] });
+        queryClient.invalidateQueries({ queryKey: ['audios'] });
+        queryClient.invalidateQueries({ queryKey: ['home-summary'] });
       }
       reload();
       return true;
     } catch (err) {
       toast.error(errMessage(err));
       return false;
+    }
+  };
+
+  const handleReclassifyAll = async () => {
+    if (reclassifyingAll) return;
+    setReclassifyingAll(true);
+    try {
+      toast.info('Đang quét và tự động gắn Thể loại & Tag...');
+      const activeFilters = filterParams(filter);
+      const effectiveSource = filter === 'user' ? 'user' : source;
+      const res = await api.admin.reclassifyAllAudios({
+        ...activeFilters,
+        categoryId: categoryId ? Number(categoryId) : undefined,
+        tag: tagFilter || undefined,
+        source: effectiveSource || undefined,
+        q: q || undefined,
+      });
+      queryClient.invalidateQueries({ queryKey: ['tags'] });
+      queryClient.invalidateQueries({ queryKey: ['categories'] });
+      queryClient.invalidateQueries({ queryKey: ['audios'] });
+      queryClient.invalidateQueries({ queryKey: ['home-summary'] });
+      reload();
+      toast.success(
+        `Đã quét ${res.scanned} audio · lưu ${res.updated} truyện (${res.categoriesChanged} đổi thể loại, +${res.tagsAdded} thẻ)`
+      );
+    } catch (err) {
+      toast.error(errMessage(err, 'Không thể tự động phân loại kho audio'));
+    } finally {
+      setReclassifyingAll(false);
     }
   };
 
@@ -209,7 +241,18 @@ export const AdminAudiosPage: React.FC = () => {
       <PageTitle
         title="Kho audio"
         action={
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="admin-reclassify-all-btn"
+              disabled={reclassifyingAll}
+              onClick={handleReclassifyAll}
+              title="Quét kho audio, tự động chọn thể loại, thêm thẻ tag và lưu tự động"
+              className="btn-comic btn-comic-teal text-xs py-2 px-2.5 sm:px-3 min-h-[40px] font-black disabled:opacity-60"
+            >
+              <Sparkles className={cn('w-4 h-4', reclassifyingAll && 'animate-spin')} />
+              <span>{reclassifyingAll ? 'Đang quét...' : 'Tự động Thể loại & Tag'}</span>
+            </button>
             <button
               type="button"
               onClick={() => setStatsOpen(true)}

@@ -567,3 +567,67 @@ func TestLiveRoleSyncMaintenanceAndOrderEdgeCases(t *testing.T) {
 		t.Fatalf("expected user downgraded on refund even with nil vip_expires_at, got role=%s membership=%s", afterRefund.Role, afterRefund.Membership)
 	}
 }
+
+func TestReclassifyAllAudiosAutoSavesCategoriesAndTags(t *testing.T) {
+	env := setupTestEnv(t)
+
+	catOther := domain.Category{Name: "Chung", Slug: "chung"}
+	catXianxia := domain.Category{Name: "Tiên Hiệp", Slug: "tien-hiep"}
+	catUrban := domain.Category{Name: "Đô Thị", Slug: "do-thi"}
+	env.db.Create(&catOther)
+	env.db.Create(&catXianxia)
+	env.db.Create(&catUrban)
+
+	audioCultivation := domain.Audio{
+		YoutubeVideoID:       "cultiv12345",
+		YoutubeURL:           "https://youtube.com/watch?v=cultiv12345",
+		Title:                "Phàm Nhân Tu Tiên Hệ Thống Điểm Danh Full Trọn Bộ",
+		Description:          "Luyện khí, trúc cơ, kim đan tu tiên lộ",
+		CategoryID:           catOther.ID,
+		TotalDurationSeconds: 72000,
+		Status:               domain.StatusActive,
+	}
+	audioUrban := domain.Audio{
+		YoutubeVideoID:       "urban123456",
+		YoutubeURL:           "https://youtube.com/watch?v=urban123456",
+		Title:                "Trọng Sinh Đô Thị Tỷ Phú Thần Hào Full",
+		Description:          "Tổng tài đô thị trùng sinh báo thù",
+		CategoryID:           catOther.ID,
+		TotalDurationSeconds: 18000,
+		Status:               domain.StatusActive,
+	}
+	env.db.Create(&audioCultivation)
+	env.db.Create(&audioUrban)
+
+	code, res := env.do(t, "POST", "/api/v1/admin/audios/reclassify-all", env.adminToken, map[string]interface{}{})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 for reclassify-all, got %d: %v", code, res)
+	}
+	data, ok := res["data"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("expected data map, got %v", res)
+	}
+	if int(data["scanned"].(float64)) != 2 || int(data["updated"].(float64)) != 2 {
+		t.Fatalf("expected scanned=2 updated=2, got %v", data)
+	}
+	if int(data["categoriesChanged"].(float64)) < 1 {
+		t.Fatalf("expected at least 1 category changed, got %v", data)
+	}
+	if int(data["tagsAdded"].(float64)) < 6 {
+		t.Fatalf("expected at least 6 tags added across 2 audios, got %v", data)
+	}
+
+	var saved1, saved2 domain.Audio
+	env.db.Preload("Tags").First(&saved1, audioCultivation.ID)
+	env.db.Preload("Tags").First(&saved2, audioUrban.ID)
+
+	if saved1.CategoryID != catXianxia.ID {
+		t.Fatalf("expected cultivation audio in Tiên Hiệp (%d), got %d", catXianxia.ID, saved1.CategoryID)
+	}
+	if saved2.CategoryID != catUrban.ID {
+		t.Fatalf("expected urban audio in Đô Thị (%d), got %d", catUrban.ID, saved2.CategoryID)
+	}
+	if len(saved1.Tags) < 3 || len(saved2.Tags) < 3 {
+		t.Fatalf("expected >=3 auto-saved tags on each audio, got %d and %d", len(saved1.Tags), len(saved2.Tags))
+	}
+}

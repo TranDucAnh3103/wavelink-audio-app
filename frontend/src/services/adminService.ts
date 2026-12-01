@@ -72,6 +72,22 @@ export const adminService = {
     categoryId?: number;
     tag?: string;
   }) => send<{ updated: number }>('post', '/admin/audios/bulk', body),
+  reclassifyAllAudios: (body?: {
+    ids?: number[];
+    status?: string;
+    stream?: string;
+    access?: string;
+    tag?: string;
+    categoryId?: number;
+    source?: string;
+    q?: string;
+  }) =>
+    send<{
+      scanned: number;
+      updated: number;
+      categoriesChanged: number;
+      tagsAdded: number;
+    }>('post', '/admin/audios/reclassify-all', body || {}, 120000),
   importBatch: (body: {
     urls: string[];
     categoryId: number;

@@ -170,11 +170,21 @@ export const audioService = {
           };
         }
       } catch (err) {
-        const status = axios.isAxiosError(err) ? err.response?.status : undefined;
-        if (status === 404 || status === 405 || status === 501) {
+        const normalizedStatus = (err as { status?: unknown } | null)?.status;
+        const status =
+          typeof normalizedStatus === 'number'
+            ? normalizedStatus
+            : axios.isAxiosError(err)
+              ? err.response?.status
+              : undefined;
+        // Fallback to lightweight full catalog on any HTTP error (404/405/500/501/502/503) so
+        // Hero, Marathon, and Multi-part Series remain accurate even if /home-summary fails or is stale.
+        if (typeof status === 'number' && status >= 400) {
           try {
             const fullCatalog = await audioService.getAudios({ all: true, fields: 'catalog' }, true);
-            return buildHomeSummaryFromAudios(fullCatalog);
+            if (fullCatalog.length > 0) {
+              return buildHomeSummaryFromAudios(fullCatalog);
+            }
           } catch {
             // Fall through to local fallback
           }

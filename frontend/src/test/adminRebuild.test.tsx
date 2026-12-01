@@ -11,6 +11,7 @@ import { AdminTicketsPage } from '@/views/admin/AdminTicketsPage';
 import { AdminSystemPage } from '@/views/admin/AdminSystemPage';
 import { AdminTabs } from '@/views/admin/AdminTabs';
 import { AdminVipPage } from '@/views/admin/AdminVipPage';
+import { AdminAudiosPage } from '@/views/admin/AdminAudiosPage';
 import { Modal } from '@/components/ui/Modal';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -407,5 +408,64 @@ describe('Rebuilt Admin Views', () => {
         value: originalRaf,
       });
     }
+  });
+
+  it('AdminAudiosPage renders outer Auto Category & Tag scan button and auto-saves via reclassifyAllAudios', async () => {
+    const audiosSpy = vi.spyOn(api.admin, 'audios').mockResolvedValue({
+      items: [
+        {
+          id: 101,
+          youtubeVideoId: 'vid101',
+          youtubeUrl: 'https://youtube.com/watch?v=vid101',
+          title: 'Phàm Nhân Tu Tiên Full',
+          author: 'Vong Ngữ',
+          categoryId: 1,
+          categoryName: 'Tiên Hiệp',
+          thumbnailUrl: 'https://example.com/101.jpg',
+          totalDurationSeconds: 72000,
+          formattedDuration: '20h 00m',
+          totalEpisodes: 5,
+          status: 'ACTIVE',
+          tags: ['Tiên Hiệp'],
+          viewCount: 10,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 12,
+      counts: { all: 1, active: 1, hidden: 0, vip: 0, failed: 0, user: 0 },
+    });
+    vi.spyOn(api.category, 'getCategories').mockResolvedValue([
+      { id: 1, name: 'Tiên Hiệp', slug: 'tien-hiep' },
+    ]);
+    vi.spyOn(api.tag, 'getTags').mockResolvedValue([]);
+    const reclassifyAllSpy = vi.spyOn(api.admin, 'reclassifyAllAudios').mockResolvedValue({
+      scanned: 15,
+      updated: 15,
+      categoriesChanged: 4,
+      tagsAdded: 42,
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/admin/audios']}>
+          <AdminAudiosPage />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    const scanBtn = await screen.findByTestId('admin-reclassify-all-btn');
+    expect(scanBtn).toBeInTheDocument();
+
+    fireEvent.click(scanBtn);
+
+    await waitFor(() => {
+      expect(reclassifyAllSpy).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(audiosSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
   });
 });

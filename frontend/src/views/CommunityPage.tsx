@@ -14,7 +14,6 @@ import {
   Headphones,
   Send,
   RefreshCw,
-  ArrowDown,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
@@ -45,14 +44,20 @@ export const CommunityPage: React.FC = () => {
   const shareAudioIdParam = searchParams.get('shareAudioId');
   const shareTitleParam = searchParams.get('shareTitle');
 
+  const parseShareAudioId = (raw: string | null): number | undefined => {
+    if (!raw) return undefined;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.trunc(parsed) : undefined;
+  };
+
   const [messages, setMessages] = useState<CommunityMessage[]>([]);
   const [inputVal, setInputVal] = useState<string>(
     shareTitleParam
       ? `Đang nghe truyện "${shareTitleParam}" cực hay, anh em vào nghe cùng nhé!`
       : ''
   );
-  const [pendingShareAudioId, setPendingShareAudioId] = useState<number | undefined>(
-    shareAudioIdParam ? parseInt(shareAudioIdParam, 10) : undefined
+  const [pendingShareAudioId, setPendingShareAudioId] = useState<number | undefined>(() =>
+    parseShareAudioId(shareAudioIdParam)
   );
   const [isSending, setIsSending] = useState(false);
   const [onlineCount, setOnlineCount] = useState<number>(1);
@@ -166,6 +171,20 @@ export const CommunityPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const nextAudioId = parseShareAudioId(shareAudioIdParam);
+    if (nextAudioId !== undefined) {
+      setPendingShareAudioId(nextAudioId);
+    }
+    if (shareTitleParam) {
+      setInputVal((prev) =>
+        prev.trim()
+          ? prev
+          : `Đang nghe truyện "${shareTitleParam}" cực hay, anh em vào nghe cùng nhé!`
+      );
+    }
+  }, [shareAudioIdParam, shareTitleParam]);
+
+  useEffect(() => {
     if (activeTab === 'chat' && chatListRef.current) {
       chatListRef.current.scrollTop = chatListRef.current.scrollHeight;
     }
@@ -230,7 +249,9 @@ export const CommunityPage: React.FC = () => {
     try {
       const senderName =
         user?.isGuest || user?.role === 'GUEST' || !user?.id ? 'Khách Nghe Thử' : user.username;
-      const newMsg = await api.community.sendMessage(text, pendingShareAudioId, senderName);
+      const newMsg = await api.community.sendMessage(text, pendingShareAudioId, senderName, {
+        throwOnError: true,
+      });
       setMessages((prev) => {
         if (prev.some((m) => String(m.id) === String(newMsg.id))) {
           return prev;
@@ -248,8 +269,9 @@ export const CommunityPage: React.FC = () => {
         });
       }
       toast.success('Đã gửi tin nhắn lên cộng đồng!');
-    } catch {
-      toast.error('Không thể gửi tin nhắn. Vui lòng thử lại!');
+    } catch (err) {
+      const errMsg = (err as { message?: string })?.message;
+      toast.error(errMsg || 'Không thể gửi tin nhắn. Vui lòng thử lại!');
     } finally {
       setIsSending(false);
     }
@@ -455,19 +477,22 @@ export const CommunityPage: React.FC = () => {
                     key={m.id}
                     className={`flex flex-col gap-1 ${isMe ? 'items-end' : 'items-start'}`}
                   >
-                    <div className="flex items-center gap-1.5 px-0.5 max-w-[92%] sm:max-w-[82%]">
+                    <div
+                      data-testid={`community-chat-header-${m.id}`}
+                      className="flex items-center gap-1.5 flex-wrap px-0.5 max-w-[92%] sm:max-w-[82%]"
+                    >
                       {m.userId && m.userId > 0 ? (
                         <Link
                           to={`/profile/${m.userId}`}
                           data-testid={`community-chat-user-card-${m.userId}`}
-                          className="rounded-xl border-2 border-[#111113] bg-[var(--surface-card)] px-2 py-1 flex items-center gap-1.5 shadow-comic-sm hover:-translate-y-0.5 transition-transform group"
+                          className="inline-flex items-center gap-1.5 min-w-0 hover:opacity-85 transition-opacity group"
                         >
-                          <div className="w-6 h-6 rounded-lg border border-[var(--border-ink)] bg-[#FFE600] text-[#111113] flex items-center justify-center font-black text-[10px] shrink-0 overflow-hidden">
+                          <div className="w-6 h-6 rounded-full bg-[#FFE600] text-[#111113] flex items-center justify-center font-black text-[10px] shrink-0 overflow-hidden">
                             {m.avatarUrl ? (
                               <img
                                 src={m.avatarUrl}
                                 alt={m.username}
-                                className="w-full h-full object-cover rounded-md"
+                                className="w-full h-full object-cover"
                               />
                             ) : (
                               (m.username || 'U').substring(0, 2).toUpperCase()
@@ -475,7 +500,7 @@ export const CommunityPage: React.FC = () => {
                           </div>
                           <span
                             aria-hidden="true"
-                            className="font-black text-xs text-[var(--ink-muted)] shrink-0"
+                            className="font-bold text-xs text-[var(--ink-muted)] shrink-0"
                           >
                             -
                           </span>
@@ -483,21 +508,21 @@ export const CommunityPage: React.FC = () => {
                             {m.username}
                           </span>
                           {isAdminMsg ? (
-                            <span className="badge-comic badge-comic-red text-[7px] py-0 px-1 shrink-0">
+                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-[#E63946] text-white shrink-0">
                               ADMIN
                             </span>
                           ) : isVipMsg ? (
-                            <span className="badge-comic badge-comic-yellow text-[7px] py-0 px-1 font-bold shrink-0">
+                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-[#FFE600] text-[#111113] shrink-0">
                               VIP
                             </span>
                           ) : null}
                         </Link>
                       ) : (
-                        <div className="rounded-xl border-2 border-[var(--border-ink)] bg-[var(--surface-elevated)] px-2 py-1 flex items-center gap-1.5">
-                          <div className="w-5 h-5 rounded-lg border border-[var(--border-ink)] bg-[var(--surface-muted)] text-[var(--ink-primary)] flex items-center justify-center font-black text-[9px] shrink-0">
+                        <div className="inline-flex items-center gap-1.5 min-w-0">
+                          <div className="w-5 h-5 rounded-full bg-[var(--surface-muted)] text-[var(--ink-primary)] flex items-center justify-center font-black text-[9px] shrink-0">
                             {(m.username || 'K').substring(0, 2).toUpperCase()}
                           </div>
-                          <span aria-hidden="true" className="font-black text-xs text-[var(--ink-muted)]">
+                          <span aria-hidden="true" className="font-bold text-xs text-[var(--ink-muted)] shrink-0">
                             -
                           </span>
                           <span className="font-extrabold text-xs text-[var(--ink-primary)]">
@@ -505,26 +530,25 @@ export const CommunityPage: React.FC = () => {
                           </span>
                         </div>
                       )}
-                      <span className="text-[9px] font-semibold text-[var(--ink-muted)] shrink-0">
+                      <span
+                        aria-hidden="true"
+                        className="font-bold text-xs text-[var(--ink-muted)] shrink-0"
+                      >
+                        -
+                      </span>
+                      <span className="text-[10px] font-medium text-[var(--ink-muted)] shrink-0">
                         {formatMsgTime(m.createdAt)}
                       </span>
                     </div>
 
                     <div
-                      aria-hidden="true"
-                      data-testid={`community-chat-arrow-${m.id}`}
-                      className={`flex items-center justify-center ${isMe ? 'pr-5' : 'pl-5'} -my-0.5 text-[var(--ink-primary)]`}
-                    >
-                      <ArrowDown className="w-3.5 h-3.5 text-[#3A86FF]" strokeWidth={2.75} />
-                    </div>
-
-                    <div
-                      className={`manga-bubble text-xs max-w-[88%] sm:max-w-[78%] ${
+                      data-testid={`community-chat-body-${m.id}`}
+                      className={`rounded-xl px-3 py-2 text-xs max-w-[88%] sm:max-w-[78%] border border-black/10 dark:border-white/10 ${
                         isMe
-                          ? '!bg-[#D8F3DC] dark:!bg-[#193324]'
+                          ? 'bg-[#D8F3DC]/80 dark:bg-[#193324]'
                           : isVipMsg
-                            ? '!bg-[#FFF9DB] dark:!bg-[#2D2A14]'
-                            : '!bg-[var(--surface-elevated)]'
+                            ? 'bg-[#FFF9DB]/90 dark:bg-[#2D2A14]'
+                            : 'bg-[var(--surface-elevated)]'
                       }`}
                     >
                       <p className="font-semibold text-[var(--ink-primary)] leading-relaxed whitespace-pre-wrap break-words">

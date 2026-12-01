@@ -267,3 +267,97 @@ func TestCommunityEndpoints(t *testing.T) {
 		}
 	})
 }
+
+func TestSendMessageLegacySchemaWithoutCoverURL(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("Không thể khởi tạo sqlite memory db: %v", err)
+	}
+
+	if err := db.AutoMigrate(&domain.User{}, &domain.Audio{}); err != nil {
+		t.Fatalf("Lỗi migrate users/audios: %v", err)
+	}
+
+	// Tạo bảng community_messages kiểu cũ thiếu cột cover_url
+	err = db.Exec(`
+		CREATE TABLE community_messages (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			user_id INTEGER NOT NULL,
+			username TEXT NOT NULL,
+			avatar_url TEXT,
+			is_vip BOOLEAN DEFAULT 0,
+			role TEXT DEFAULT 'USER',
+			message TEXT NOT NULL,
+			shared_audio_id INTEGER,
+			created_at DATETIME
+		)
+	`).Error
+	if err != nil {
+		t.Fatalf("Lỗi tạo bảng legacy community_messages: %v", err)
+	}
+
+	user := domain.User{
+		Username:   "legacy_tester",
+		Email:      "legacy@test.com",
+		AvatarURL:  "https://example.com/avatar.png",
+		CoverURL:   "https://example.com/cover.png",
+		Role:       domain.RoleVIP,
+		Membership: domain.MembershipVIP,
+	}
+	db.Create(&user)
+
+	audio := domain.Audio{
+		Title:                "Siêu Phẩm Legacy Schema",
+		YoutubeVideoID:       "legacyVid1",
+		YoutubeURL:           "https://youtube.com/watch?v=legacyVid1",
+		TotalDurationSeconds: 3600,
+	}
+	db.Create(&audio)
+
+	jwtSecret := "test_secret_legacy"
+	token, _ := middleware.GenerateToken(user, jwtSecret)
+
+	r := gin.New()
+	r.Use(middleware.SessionMiddleware(jwtSecret))
+	handler := NewHandler(db)
+	handler.RegisterRoutes(r.Group("/api/v1"))
+
+	body := map[string]interface{}{
+		"message":       "Chia sẻ từ schema cũ!",
+		"sharedAudioId": audio.ID,
+	}
+	jsonBytes, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/community/messages", bytes.NewReader(jsonBytes))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200 on legacy schema POST, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var postRes response.Envelope
+	_ = json.Unmarshal(w.Body.Bytes(), &postRes)
+	dataMap, ok := postRes.Data.(map[string]interface{})
+	if !ok {
+		t.Fatalf("Expected object data, got: %v", postRes.Data)
+	}
+	if dataMap["sharedAudioId"] == nil {
+		t.Fatalf("Expected sharedAudioId in POST response")
+	}
+	if dataMap["coverUrl"] != "https://example.com/cover.png" {
+		t.Fatalf("Expected coverUrl restored in POST response, got: %v", dataMap["coverUrl"])
+	}
+	sharedAudioMap, _ := dataMap["sharedAudio"].(map[string]interface{})
+	if sharedAudioMap["title"] != "Siêu Phẩm Legacy Schema" {
+		t.Fatalf("Expected sharedAudio.title in POST response, got: %v", sharedAudioMap["title"])
+	}
+
+	var savedCount int64
+	db.Table("community_messages").Count(&savedCount)
+	if savedCount != 1 {
+		t.Fatalf("Expected 1 row saved in legacy community_messages, got %d", savedCount)
+	}
+}

@@ -127,4 +127,90 @@ describe('Performance & Power Optimizations', () => {
       window.AudioContext = origAC;
     }
   });
+
+  it('falls back cleanly to full catalog when /audios/home-summary rejects with normalized ApiError HTTP 500', async () => {
+    const getSpy = vi.spyOn(axiosClient, 'get').mockImplementation(async (url: string) => {
+      if (url.includes('/audios/home-summary')) {
+        throw {
+          status: 500,
+          message: 'Error 1055 (42000): incompatible with sql_mode=only_full_group_by',
+        };
+      }
+      if (url.includes('fields=catalog')) {
+        return {
+          data: {
+            success: true,
+            data: [
+              {
+                id: 189,
+                youtubeVideoId: 'vid189',
+                youtubeUrl: 'https://youtube.com/watch?v=vid189',
+                title: 'Full Bộ Phổ Biến 2 Lượt Xem',
+                author: 'Kênh Audio A',
+                totalDurationSeconds: 100000,
+                formattedDuration: '27h 46m',
+                totalEpisodes: 5,
+                viewCount: 2,
+                categoryId: 1,
+                categoryName: 'Tiên Hiệp',
+                tags: [],
+              },
+              {
+                id: 263,
+                youtubeVideoId: 'vid263',
+                youtubeUrl: 'https://youtube.com/watch?v=vid263',
+                title: 'Trùng Sinh Cày Xuyên Đêm 149 Tiếng',
+                author: 'Kênh Audio A',
+                totalDurationSeconds: 538422,
+                formattedDuration: '149h 33m',
+                totalEpisodes: 10,
+                viewCount: 1,
+                categoryId: 1,
+                categoryName: 'Trọng Sinh',
+                tags: [],
+              },
+              {
+                id: 10,
+                youtubeVideoId: 'vid10',
+                youtubeUrl: 'https://youtube.com/watch?v=vid10',
+                title: 'Đấu Phá Thương Khung - Phần 1',
+                author: 'Tác Giả Bộ Truyện',
+                totalDurationSeconds: 36000,
+                formattedDuration: '10h 00m',
+                totalEpisodes: 3,
+                viewCount: 0,
+                categoryId: 1,
+                categoryName: 'Huyền Huyễn',
+                tags: [],
+              },
+              {
+                id: 11,
+                youtubeVideoId: 'vid11',
+                youtubeUrl: 'https://youtube.com/watch?v=vid11',
+                title: 'Đấu Phá Thương Khung - Phần 2',
+                author: 'Tác Giả Bộ Truyện',
+                totalDurationSeconds: 36000,
+                formattedDuration: '10h 00m',
+                totalEpisodes: 3,
+                viewCount: 0,
+                categoryId: 1,
+                categoryName: 'Huyền Huyễn',
+                tags: [],
+              },
+            ],
+          },
+        } as never;
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const summary = await audioService.getHomeSummary(true);
+
+    expect(getSpy).toHaveBeenCalledTimes(2);
+    expect(summary.topPopular[0]?.id).toBe(189);
+    expect(summary.topPopular[0]?.viewCount).toBe(2);
+    expect(summary.marathonPicks[0]?.id).toBe(263);
+    expect(summary.marathonPicks[0]?.totalDurationSeconds).toBe(538422);
+    expect(summary.seriesCandidates).toHaveLength(4);
+  });
 });
