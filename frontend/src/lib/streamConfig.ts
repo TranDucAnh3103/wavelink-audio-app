@@ -1,6 +1,8 @@
 import { API_BASE } from '@/lib/axiosClient';
+import type { StreamQuality } from '@/types';
 
 export type AudioEngineMode = 'stream' | 'youtube';
+export const STREAM_QUALITY_STORAGE_KEY = 'wavelink_stream_quality';
 
 interface RuntimeStreamEnv {
   STREAM_BASE_URL?: string;
@@ -104,6 +106,30 @@ export function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
   const ua = navigator.userAgent || '';
   return /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
+export function getStreamQuality(): StreamQuality {
+  if (typeof localStorage === 'undefined') return 'saver';
+  try {
+    const raw = localStorage.getItem(STREAM_QUALITY_STORAGE_KEY);
+    if (raw === 'standard') return 'standard';
+  } catch {}
+  return 'saver';
+}
+
+export function setStreamQuality(quality: StreamQuality): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(STREAM_QUALITY_STORAGE_KEY, quality);
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('wavelink_stream_url_')) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {}
 }
 
 export const YT_FALLBACK_STORAGE_KEY = 'wavelink_yt_iframe_fallback';

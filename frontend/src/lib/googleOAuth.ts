@@ -73,7 +73,7 @@ export function startMobileGoogleOAuth(mode: 'login' | 'link' = 'login'): boolea
   window.ReactNativeWebView.postMessage(
     JSON.stringify({
       type: 'WAVELINK_GOOGLE_OAUTH_START',
-      payload: { url: authUrl, mode },
+      payload: { clientId: GOOGLE_CLIENT_ID, mode, url: authUrl },
     })
   );
   return true;

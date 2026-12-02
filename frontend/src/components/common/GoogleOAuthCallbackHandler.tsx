@@ -33,13 +33,22 @@ export const GoogleOAuthCallbackHandler: React.FC = () => {
     } catch {}
 
     // Nếu user vừa đăng nhập trên trình duyệt mặc định của điện thoại (Android Custom Tabs / Chrome),
-    // chuyển token ngược lại vào app WaveLink qua deep link wavelink://oauth-callback#...
+    // chuyển token ngược lại vào app WaveLink qua intent / deep link wavelink://oauth-callback?...
     if (!isMobileApp() && isMobileOAuthState(parsed.state)) {
-      const deepLinkUrl = `wavelink://oauth-callback#${parsed.rawHash}`;
-      setMobileHandoffUrl(deepLinkUrl);
+      const customSchemeUrl = `wavelink://oauth-callback?${parsed.rawHash}`;
+      const isAndroid =
+        typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+      const handoffHref = isAndroid
+        ? `intent://oauth-callback?${parsed.rawHash}#Intent;scheme=wavelink;package=com.wavelink.mobile;end`
+        : customSchemeUrl;
+      setMobileHandoffUrl(handoffHref);
       try {
-        window.location.href = deepLinkUrl;
-      } catch {}
+        window.location.href = handoffHref;
+      } catch {
+        try {
+          window.location.href = customSchemeUrl;
+        } catch {}
+      }
       return;
     }
 

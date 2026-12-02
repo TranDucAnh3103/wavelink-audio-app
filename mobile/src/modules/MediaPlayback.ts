@@ -26,7 +26,18 @@ export type MediaActionType =
   | 'seek'
   | 'rewind'
   | 'forward'
-  | 'stop';
+  | 'stop'
+  | 'keepAliveTick';
+
+export interface NativeGoogleSignInResult {
+  status: 'success' | 'cancelled' | 'error';
+  idToken?: string;
+  email?: string;
+  name?: string;
+  picture?: string;
+  errorType?: string;
+  message?: string;
+}
 
 export interface MediaActionEvent {
   action: MediaActionType;
@@ -146,6 +157,33 @@ export const MediaPlayback = {
   setDismissedBatteryPrompt(dismissed: boolean): void {
     if (Platform.OS !== 'android') return;
     MediaPlaybackModule?.setDismissedBatteryPrompt?.(Boolean(dismissed));
+  },
+
+  async signInWithGoogleNative(serverClientId: string): Promise<NativeGoogleSignInResult> {
+    if (Platform.OS !== 'android' || !MediaPlaybackModule?.signInWithGoogleNative) {
+      return {
+        status: 'error',
+        errorType: 'UNSUPPORTED',
+        message: 'Thiết bị chưa hỗ trợ bộ chọn tài khoản Google gốc',
+      };
+    }
+    try {
+      const res = await MediaPlaybackModule.signInWithGoogleNative(serverClientId);
+      if (res && typeof res.status === 'string') {
+        return res as NativeGoogleSignInResult;
+      }
+      return {
+        status: 'error',
+        errorType: 'INVALID_RESPONSE',
+        message: 'Phản hồi đăng nhập Google không hợp lệ',
+      };
+    } catch (e: unknown) {
+      return {
+        status: 'error',
+        errorType: 'EXCEPTION',
+        message: (e as Error)?.message || 'Không thể mở chọn tài khoản Google trên máy',
+      };
+    }
   },
 
   async openAuthBrowser(url: string): Promise<boolean> {

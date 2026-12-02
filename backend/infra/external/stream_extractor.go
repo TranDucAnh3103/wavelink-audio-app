@@ -33,9 +33,72 @@ type AudioStreamInfo struct {
 	Source           string
 }
 
+const (
+	StreamQualitySaver    = "saver"
+	StreamQualityStandard = "standard"
+
+	DefaultStandardAudioFormat = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
+	DefaultSaverAudioFormat    = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][abr<=58]/bestaudio[protocol^=http][protocol!*=m3u8][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]/bestaudio[protocol^=http][protocol!*=m3u8]"
+	DefaultSaverM4AFormat      = "bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a][abr<=80]/bestaudio[protocol^=http][protocol!*=m3u8][ext=m4a]/bestaudio[protocol^=http][protocol!*=m3u8][acodec^=mp4a]"
+)
+
+// NormalizeStreamQuality canonicalizes quality names into "saver" or "standard".
+func NormalizeStreamQuality(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), StreamQualityStandard) {
+		return StreamQualityStandard
+	}
+	return StreamQualitySaver
+}
+
+// ExtractOptions selects bandwidth/codec preferences for stream resolution.
+type ExtractOptions struct {
+	Quality    string
+	RequireM4A bool
+}
+
+// Normalized returns a canonical ExtractOptions value.
+func (o ExtractOptions) Normalized() ExtractOptions {
+	q := NormalizeStreamQuality(o.Quality)
+	return ExtractOptions{
+		Quality:    q,
+		RequireM4A: o.RequireM4A,
+	}
+}
+
+// CacheVariantKey returns an isolated cache key suffix per quality/container variant.
+func (o ExtractOptions) CacheVariantKey() string {
+	n := o.Normalized()
+	if n.Quality == StreamQualityStandard {
+		return StreamQualityStandard
+	}
+	if n.RequireM4A {
+		return StreamQualitySaver + ":m4a"
+	}
+	return StreamQualitySaver
+}
+
+// IsHLSManifestStream detects m3u8 / HLS manifest URLs or protocols that cannot be proxied as single byte-range files.
+func IsHLSManifestStream(rawURL, protocol string) bool {
+	p := strings.ToLower(strings.TrimSpace(protocol))
+	if strings.Contains(p, "m3u8") {
+		return true
+	}
+	u := strings.ToLower(strings.TrimSpace(rawURL))
+	if u == "" {
+		return false
+	}
+	return strings.Contains(u, ".m3u8") || strings.Contains(u, "manifest.googlevideo.com")
+}
+
 // StreamExtractor extracts a playable direct audio stream URL from a YouTube video ID.
 type StreamExtractor interface {
 	Extract(ctx context.Context, videoID string) (*AudioStreamInfo, error)
+}
+
+// StreamOptionExtractor extends StreamExtractor with explicit quality and codec constraints.
+type StreamOptionExtractor interface {
+	StreamExtractor
+	ExtractWithOptions(ctx context.Context, videoID string, opts ExtractOptions) (*AudioStreamInfo, error)
 }
 
 // ValidateVideoID ensures the video ID matches YouTube's safe character set to prevent CLI or path injection.
@@ -124,21 +187,19 @@ func computeEffectiveExpiry(rawURL string, ttl time.Duration) time.Time {
 
 // YtDlpExtractor uses the yt-dlp CLI binary with bounded concurrency to extract direct audio URLs.
 type YtDlpExtractor struct {
-	Path        string
-	CookiesFile string
-	Format      string
-	Timeout     time.Duration
-	URLTTL      time.Duration
-	sem         chan struct{}
+	Path           string
+	CookiesFile    string
+	Format         string
+	DefaultQuality string
+	Timeout        time.Duration
+	URLTTL         time.Duration
+	sem            chan struct{}
 }
 
 // NewYtDlpExtractor builds a YtDlpExtractor with concurrency semaphore.
 func NewYtDlpExtractor(path, cookiesFile, format string, maxConcurrent int, urlTTL time.Duration) *YtDlpExtractor {
 	if strings.TrimSpace(path) == "" {
 		path = "yt-dlp"
-	}
-	if strings.TrimSpace(format) == "" {
-		format = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"
 	}
 	if maxConcurrent <= 0 {
 		maxConcurrent = 2
@@ -147,12 +208,13 @@ func NewYtDlpExtractor(path, cookiesFile, format string, maxConcurrent int, urlT
 		urlTTL = 210 * time.Minute
 	}
 	return &YtDlpExtractor{
-		Path:        path,
-		CookiesFile: strings.TrimSpace(cookiesFile),
-		Format:      format,
-		Timeout:     25 * time.Second,
-		URLTTL:      urlTTL,
-		sem:         make(chan struct{}, maxConcurrent),
+		Path:           path,
+		CookiesFile:    strings.TrimSpace(cookiesFile),
+		Format:         strings.TrimSpace(format),
+		DefaultQuality: StreamQualitySaver,
+		Timeout:        25 * time.Second,
+		URLTTL:         urlTTL,
+		sem:            make(chan struct{}, maxConcurrent),
 	}
 }
 
@@ -161,9 +223,34 @@ func (e *YtDlpExtractor) IsAvailable() bool {
 	return err == nil
 }
 
+func (e *YtDlpExtractor) effectiveJSRuntimes() string {
+	if _, err := exec.LookPath("deno"); err == nil {
+		return ""
+	}
+	if _, err := exec.LookPath("node"); err == nil {
+		return "node"
+	}
+	return ""
+}
+
+func (e *YtDlpExtractor) formatForOptions(opts ExtractOptions) string {
+	n := opts.Normalized()
+	if e.Format != "" && n.Quality == StreamQualityStandard && !n.RequireM4A {
+		return e.Format
+	}
+	if n.Quality == StreamQualityStandard {
+		return DefaultStandardAudioFormat
+	}
+	if n.RequireM4A {
+		return DefaultSaverM4AFormat
+	}
+	return DefaultSaverAudioFormat
+}
+
 type ytDlpJSON struct {
 	URL            string  `json:"url"`
 	Ext            string  `json:"ext"`
+	Protocol       string  `json:"protocol"`
 	Filesize       int64   `json:"filesize"`
 	FilesizeApprox int64   `json:"filesize_approx"`
 	Duration       float64 `json:"duration"`
@@ -172,6 +259,10 @@ type ytDlpJSON struct {
 }
 
 func (e *YtDlpExtractor) Extract(ctx context.Context, videoID string) (*AudioStreamInfo, error) {
+	return e.ExtractWithOptions(ctx, videoID, ExtractOptions{Quality: e.DefaultQuality})
+}
+
+func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string, opts ExtractOptions) (*AudioStreamInfo, error) {
 	trimmed := strings.TrimSpace(videoID)
 	if !ValidateVideoID(trimmed) {
 		return nil, fmt.Errorf("invalid video ID: %q", videoID)
@@ -190,12 +281,16 @@ func (e *YtDlpExtractor) Extract(ctx context.Context, videoID string) (*AudioStr
 	cmdCtx, cancel := context.WithTimeout(ctx, e.Timeout)
 	defer cancel()
 
+	formatSelector := e.formatForOptions(opts)
 	args := []string{
 		"--no-playlist",
 		"--no-warnings",
 		"--no-check-certificates",
 		"-j",
-		"-f", e.Format,
+		"-f", formatSelector,
+	}
+	if jsRuntime := e.effectiveJSRuntimes(); jsRuntime != "" {
+		args = append(args, "--js-runtimes", jsRuntime)
 	}
 	if e.CookiesFile != "" {
 		if _, err := os.Stat(e.CookiesFile); err == nil {
@@ -224,6 +319,9 @@ func (e *YtDlpExtractor) Extract(ctx context.Context, videoID string) (*AudioStr
 	if strings.TrimSpace(parsed.URL) == "" {
 		return nil, errors.New("yt-dlp returned empty stream URL")
 	}
+	if IsHLSManifestStream(parsed.URL, parsed.Protocol) {
+		return nil, errors.New("yt-dlp returned unsupported HLS/m3u8 manifest stream")
+	}
 
 	contentLen := parsed.Filesize
 	if contentLen <= 0 {
@@ -249,9 +347,10 @@ func (e *YtDlpExtractor) Extract(ctx context.Context, videoID string) (*AudioStr
 
 // InnertubeStreamExtractor extracts direct audio stream URLs via YouTube Innertube player API.
 type InnertubeStreamExtractor struct {
-	Client   *http.Client
-	URLTTL   time.Duration
-	Endpoint string
+	Client         *http.Client
+	URLTTL         time.Duration
+	Endpoint       string
+	DefaultQuality string
 }
 
 // NewInnertubeStreamExtractor creates an Innertube fallback extractor.
@@ -260,9 +359,10 @@ func NewInnertubeStreamExtractor(urlTTL time.Duration) *InnertubeStreamExtractor
 		urlTTL = 210 * time.Minute
 	}
 	return &InnertubeStreamExtractor{
-		Client:   &http.Client{Timeout: 8 * time.Second},
-		URLTTL:   urlTTL,
-		Endpoint: "https://www.youtube.com/youtubei/v1/player",
+		Client:         &http.Client{Timeout: 8 * time.Second},
+		URLTTL:         urlTTL,
+		Endpoint:       "https://www.youtube.com/youtubei/v1/player",
+		DefaultQuality: StreamQualitySaver,
 	}
 }
 
@@ -285,7 +385,74 @@ type innertubeStreamingResp struct {
 	} `json:"streamingData"`
 }
 
+// SelectInnertubeAudioFormat picks the optimal non-HLS audio format matching quality and M4A constraints.
+func SelectInnertubeAudioFormat(candidates []*AudioStreamInfo, opts ExtractOptions) *AudioStreamInfo {
+	n := opts.Normalized()
+	filtered := make([]*AudioStreamInfo, 0, len(candidates))
+	for _, c := range candidates {
+		if c == nil || strings.TrimSpace(c.URL) == "" || IsHLSManifestStream(c.URL, "") {
+			continue
+		}
+		filtered = append(filtered, c)
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+
+	if n.Quality == StreamQualitySaver {
+		// 1. Prefer itag 139 or low-bitrate M4A (<= 85kbps) — works on iOS + Android + Desktop
+		var bestSaverMP4 *AudioStreamInfo
+		for _, c := range filtered {
+			if c.MIME == "audio/mp4" && (c.Itag == 139 || (c.Bitrate > 0 && c.Bitrate <= 85000)) {
+				if bestSaverMP4 == nil || c.Itag == 139 || (bestSaverMP4.Itag != 139 && c.Bitrate < bestSaverMP4.Bitrate) {
+					bestSaverMP4 = c
+				}
+			}
+		}
+		if bestSaverMP4 != nil {
+			return bestSaverMP4
+		}
+
+		// 2. Non-iOS saver: prefer low-bitrate Opus/WebM (32kbps..85kbps, e.g. itag 249/250)
+		if !n.RequireM4A {
+			var bestSaverAny *AudioStreamInfo
+			for _, c := range filtered {
+				if c.Bitrate >= 32000 && c.Bitrate <= 85000 {
+					if bestSaverAny == nil || c.Itag == 249 || (bestSaverAny.Itag != 249 && c.Bitrate < bestSaverAny.Bitrate) {
+						bestSaverAny = c
+					}
+				}
+			}
+			if bestSaverAny != nil {
+				return bestSaverAny
+			}
+		}
+	}
+
+	// Standard or M4A fallback: prefer itag 140 (~128kbps AAC) or highest bitrate audio/mp4, then any audio/*
+	var bestMP4 *AudioStreamInfo
+	var bestAny *AudioStreamInfo
+	for _, c := range filtered {
+		if c.MIME == "audio/mp4" {
+			if bestMP4 == nil || c.Itag == 140 || (bestMP4.Itag != 140 && c.Bitrate > bestMP4.Bitrate) {
+				bestMP4 = c
+			}
+		}
+		if bestAny == nil || c.Bitrate > bestAny.Bitrate {
+			bestAny = c
+		}
+	}
+	if bestMP4 != nil {
+		return bestMP4
+	}
+	return bestAny
+}
+
 func (e *InnertubeStreamExtractor) Extract(ctx context.Context, videoID string) (*AudioStreamInfo, error) {
+	return e.ExtractWithOptions(ctx, videoID, ExtractOptions{Quality: e.DefaultQuality})
+}
+
+func (e *InnertubeStreamExtractor) ExtractWithOptions(ctx context.Context, videoID string, opts ExtractOptions) (*AudioStreamInfo, error) {
 	trimmed := strings.TrimSpace(videoID)
 	if !ValidateVideoID(trimmed) {
 		return nil, fmt.Errorf("invalid video ID: %q", videoID)
@@ -372,10 +539,12 @@ func (e *InnertubeStreamExtractor) Extract(ctx context.Context, videoID string) 
 			continue
 		}
 
-		var bestMP4 *AudioStreamInfo
-		var bestAny *AudioStreamInfo
+		candidates := make([]*AudioStreamInfo, 0, len(data.StreamingData.AdaptiveFormats))
 		for _, f := range data.StreamingData.AdaptiveFormats {
 			if strings.TrimSpace(f.URL) == "" || !strings.HasPrefix(strings.ToLower(f.MimeType), "audio/") {
+				continue
+			}
+			if IsHLSManifestStream(f.URL, "") {
 				continue
 			}
 			clen, _ := strconv.ParseInt(f.ContentLength, 10, 64)
@@ -385,7 +554,7 @@ func (e *InnertubeStreamExtractor) Extract(ctx context.Context, videoID string) 
 			durMs, _ := strconv.ParseInt(f.ApproxDurationMs, 10, 64)
 			mime := NormalizeAudioMIME(f.MimeType, "")
 
-			candidate := &AudioStreamInfo{
+			candidates = append(candidates, &AudioStreamInfo{
 				VideoID:          trimmed,
 				URL:              f.URL,
 				MIME:             mime,
@@ -395,24 +564,11 @@ func (e *InnertubeStreamExtractor) Extract(ctx context.Context, videoID string) 
 				Bitrate:          f.Bitrate,
 				ExpiresAt:        computeEffectiveExpiry(f.URL, e.URLTTL),
 				Source:           "innertube:" + p.clientName,
-			}
-
-			if mime == "audio/mp4" {
-				// Prefer itag 140 (~128kbps AAC) or highest bitrate mp4 audio
-				if bestMP4 == nil || f.Itag == 140 || (bestMP4.Itag != 140 && f.Bitrate > bestMP4.Bitrate) {
-					bestMP4 = candidate
-				}
-			}
-			if bestAny == nil || f.Bitrate > bestAny.Bitrate {
-				bestAny = candidate
-			}
+			})
 		}
 
-		if bestMP4 != nil {
-			return bestMP4, nil
-		}
-		if bestAny != nil {
-			return bestAny, nil
+		if chosen := SelectInnertubeAudioFormat(candidates, opts); chosen != nil {
+			return chosen, nil
 		}
 		lastErr = fmt.Errorf("innertube %s: no direct audio formats available", p.clientName)
 	}
@@ -429,12 +585,22 @@ type MultiExtractor struct {
 }
 
 func (m *MultiExtractor) Extract(ctx context.Context, videoID string) (*AudioStreamInfo, error) {
+	return m.ExtractWithOptions(ctx, videoID, ExtractOptions{Quality: StreamQualitySaver})
+}
+
+func (m *MultiExtractor) ExtractWithOptions(ctx context.Context, videoID string, opts ExtractOptions) (*AudioStreamInfo, error) {
 	var errs []string
 	for _, ex := range m.Extractors {
 		if ex == nil {
 			continue
 		}
-		info, err := ex.Extract(ctx, videoID)
+		var info *AudioStreamInfo
+		var err error
+		if optEx, ok := ex.(StreamOptionExtractor); ok {
+			info, err = optEx.ExtractWithOptions(ctx, videoID, opts)
+		} else {
+			info, err = ex.Extract(ctx, videoID)
+		}
 		if err == nil && info != nil && info.URL != "" {
 			return info, nil
 		}
@@ -454,10 +620,14 @@ func NewDefaultStreamExtractor(cfg *config.Config) StreamExtractor {
 	if ttl <= 0 {
 		ttl = 210 * time.Minute
 	}
+	ytdlp := NewYtDlpExtractor(cfg.YtDlpPath, cfg.YtDlpCookiesFile, cfg.StreamAudioFormat, cfg.StreamMaxConcurrentExtract, ttl)
+	ytdlp.DefaultQuality = NormalizeStreamQuality(cfg.StreamDefaultQuality)
+	innertube := NewInnertubeStreamExtractor(ttl)
+	innertube.DefaultQuality = NormalizeStreamQuality(cfg.StreamDefaultQuality)
 	return &MultiExtractor{
 		Extractors: []StreamExtractor{
-			NewYtDlpExtractor(cfg.YtDlpPath, cfg.YtDlpCookiesFile, cfg.StreamAudioFormat, cfg.StreamMaxConcurrentExtract, ttl),
-			NewInnertubeStreamExtractor(ttl),
+			ytdlp,
+			innertube,
 		},
 	}
 }

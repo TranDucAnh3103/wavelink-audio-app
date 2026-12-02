@@ -57,6 +57,7 @@ type Config struct {
 	StreamChunkSizeBytes       int64
 	YtDlpPath                  string
 	YtDlpCookiesFile           string
+	StreamDefaultQuality       string
 	StreamAudioFormat          string
 	StreamBaseURL              string
 	TrustedProxies             string
@@ -171,10 +172,11 @@ func Load() *Config {
 		StreamURLTTLMinutes:        getEnvInt("STREAM_URL_TTL_MINUTES", 210),
 		StreamMaxConcurrentPerUser: getEnvInt("STREAM_MAX_CONCURRENT_PER_USER", 4),
 		StreamMaxConcurrentExtract: getEnvInt("STREAM_MAX_CONCURRENT_EXTRACT", 2),
-		StreamChunkSizeBytes:       getEnvInt64("STREAM_CHUNK_SIZE_BYTES", 10*1024*1024),
+		StreamChunkSizeBytes:       getEnvInt64("STREAM_CHUNK_SIZE_BYTES", 1048576),
 		YtDlpPath:                  getEnv("YTDLP_PATH", "yt-dlp"),
 		YtDlpCookiesFile:           getEnv("YTDLP_COOKIES_FILE", ""),
-		StreamAudioFormat:          getEnv("STREAM_AUDIO_FORMAT", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"),
+		StreamDefaultQuality:       normalizeStreamQualityConfig(getEnv("STREAM_DEFAULT_QUALITY", "saver")),
+		StreamAudioFormat:          strings.TrimSpace(getEnv("STREAM_AUDIO_FORMAT", "")),
 		StreamBaseURL:              strings.TrimRight(getEnv("STREAM_BASE_URL", ""), "/"),
 		TrustedProxies:             getEnv("TRUSTED_PROXIES", ""),
 	}
@@ -219,4 +221,11 @@ func getEnvBool(key string, defaultVal bool) bool {
 		}
 	}
 	return defaultVal
+}
+
+func normalizeStreamQualityConfig(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "standard") {
+		return "standard"
+	}
+	return "saver"
 }

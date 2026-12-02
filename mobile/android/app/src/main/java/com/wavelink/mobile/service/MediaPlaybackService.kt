@@ -5,11 +5,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
@@ -54,6 +61,10 @@ class MediaPlaybackService : Service() {
 
         private const val NOTIFICATION_ID = 9983
         private const val CHANNEL_ID = "wavelink_media_playback_channel"
+        private const val PREFS_NAME = "wavelink_playback_state"
+        private const val KEEP_ALIVE_INTERVAL_MS = 15_000L
+        private const val LOCK_RELEASE_GRACE_MS = 120_000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 12 * 60 * 60 * 1000L
 
         @Volatile
         var activeInstance: MediaPlaybackService? = null
@@ -62,7 +73,13 @@ class MediaPlaybackService : Service() {
     private var mediaSession: MediaSessionCompat? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus: Boolean = false
+    private var pausedByTransientFocusLoss: Boolean = false
+    private var silentAudioTrack: AudioTrack? = null
     private var isInForeground: Boolean = false
+    private var isNoisyReceiverRegistered: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var currentTitle: String = "WaveLink Audio"
@@ -74,12 +91,80 @@ class MediaPlaybackService : Service() {
     private var currentDurationMs: Long = 0L
     private var currentPlaybackSpeed: Float = 1.0f
 
+    private val noisyAudioReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && isPlaying) {
+                pausedByTransientFocusLoss = false
+                MediaPlaybackModule.emitAction("pause")
+            }
+        }
+    }
+
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                if (pausedByTransientFocusLoss) {
+                    pausedByTransientFocusLoss = false
+                    MediaPlaybackModule.emitAction("play")
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                if (isPlaying) {
+                    pausedByTransientFocusLoss = true
+                    MediaPlaybackModule.emitAction("pause")
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Keep foreground audio running gently during short notification tones
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                pausedByTransientFocusLoss = false
+                if (isPlaying) {
+                    MediaPlaybackModule.emitAction("pause")
+                }
+            }
+        }
+    }
+
+    private val releaseLocksRunnable = Runnable {
+        if (!isPlaying) {
+            releasePlaybackLocks()
+        }
+    }
+
+    private val keepAliveRunnable = object : Runnable {
+        override fun run() {
+            if (isPlaying) {
+                try {
+                    if (wakeLock?.isHeld != true) {
+                        wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+                    } else {
+                        // Renew timeout window periodically during long AFK listening
+                        wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
+                    }
+                    if (wifiLock?.isHeld != true) {
+                        wifiLock?.acquire()
+                    }
+                    ensureSilentAudioTrackPlaying()
+                    if (!isInForeground) {
+                        promoteToForeground(buildMediaNotification())
+                    }
+                } catch (_: Exception) {}
+                MediaPlaybackModule.emitAction("keepAliveTick")
+                mainHandler.postDelayed(this, KEEP_ALIVE_INTERVAL_MS)
+            }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
         createNotificationChannel()
+        restorePersistedPlaybackState()
 
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WaveLink::MediaPlaybackServiceLock")
@@ -96,21 +181,178 @@ class MediaPlaybackService : Service() {
             setReferenceCounted(false)
         }
 
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        try {
+            val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(noisyAudioReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(noisyAudioReceiver, filter)
+            }
+            isNoisyReceiverRegistered = true
+        } catch (_: Exception) {}
+
         initMediaSession()
     }
 
+    private fun persistPlaybackState() {
+        try {
+            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putString("title", currentTitle)
+                .putString("artist", currentArtist)
+                .putString("artwork", currentArtworkUrl)
+                .putLong("durationMs", currentDurationMs)
+                .putLong("positionMs", currentPositionMs)
+                .putFloat("speed", currentPlaybackSpeed)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun restorePersistedPlaybackState() {
+        try {
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            currentTitle = prefs.getString("title", null)?.takeIf { it.isNotBlank() } ?: currentTitle
+            currentArtist = prefs.getString("artist", null)?.takeIf { it.isNotBlank() } ?: currentArtist
+            currentArtworkUrl = prefs.getString("artwork", null) ?: currentArtworkUrl
+            val dur = prefs.getLong("durationMs", 0L)
+            if (dur > 0L) currentDurationMs = dur
+            val pos = prefs.getLong("positionMs", 0L)
+            if (pos > 0L) currentPositionMs = pos
+            val spd = prefs.getFloat("speed", 1.0f)
+            if (spd > 0f) currentPlaybackSpeed = spd
+        } catch (_: Exception) {}
+    }
+
+    private fun requestPlaybackAudioFocus() {
+        val am = audioManager ?: return
+        if (hasAudioFocus) return
+        try {
+            val res = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(true)
+                    .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(
+                    audioFocusChangeListener,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN
+                )
+            }
+            hasAudioFocus = res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } catch (_: Exception) {}
+    }
+
+    private fun abandonPlaybackAudioFocus() {
+        val am = audioManager ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(audioFocusChangeListener)
+            }
+        } catch (_: Exception) {}
+        hasAudioFocus = false
+        pausedByTransientFocusLoss = false
+    }
+
+    private fun ensureSilentAudioTrackPlaying() {
+        try {
+            val sampleRate = 8000
+            val frameCount = sampleRate // 1 second mono PCM 16-bit
+            if (silentAudioTrack == null) {
+                val bufferBytes = frameCount * 2
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val format = AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(bufferBytes)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                val zeros = ByteArray(bufferBytes)
+                track.write(zeros, 0, zeros.size)
+                track.setLoopPoints(0, frameCount, -1)
+                track.setVolume(0.0f)
+                silentAudioTrack = track
+            }
+            val track = silentAudioTrack
+            if (track != null && track.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                track.play()
+            }
+        } catch (_: Exception) {
+            try {
+                silentAudioTrack?.release()
+            } catch (_: Exception) {}
+            silentAudioTrack = null
+        }
+    }
+
+    private fun stopSilentAudioTrack() {
+        val track = silentAudioTrack ?: return
+        silentAudioTrack = null
+        try {
+            if (track.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                track.stop()
+            }
+        } catch (_: Exception) {}
+        try {
+            track.release()
+        } catch (_: Exception) {}
+    }
+
+    private fun startKeepAliveHeartbeat() {
+        mainHandler.removeCallbacks(keepAliveRunnable)
+        mainHandler.postDelayed(keepAliveRunnable, KEEP_ALIVE_INTERVAL_MS)
+    }
+
+    private fun stopKeepAliveHeartbeat() {
+        mainHandler.removeCallbacks(keepAliveRunnable)
+    }
+
+    private fun scheduleGracefulLockRelease() {
+        mainHandler.removeCallbacks(releaseLocksRunnable)
+        stopKeepAliveHeartbeat()
+        mainHandler.postDelayed(releaseLocksRunnable, LOCK_RELEASE_GRACE_MS)
+    }
+
     private fun acquirePlaybackLocks() {
+        mainHandler.removeCallbacks(releaseLocksRunnable)
         if (wakeLock?.isHeld != true) {
-            wakeLock?.acquire(24 * 60 * 60 * 1000L)
+            wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
         }
         if (wifiLock?.isHeld != true) {
             try {
                 wifiLock?.acquire()
             } catch (_: Exception) {}
         }
+        requestPlaybackAudioFocus()
+        ensureSilentAudioTrackPlaying()
+        startKeepAliveHeartbeat()
     }
 
     private fun releasePlaybackLocks() {
+        mainHandler.removeCallbacks(releaseLocksRunnable)
+        stopKeepAliveHeartbeat()
+        stopSilentAudioTrack()
+        abandonPlaybackAudioFocus()
         if (wakeLock?.isHeld == true) {
             try {
                 wakeLock?.release()
@@ -148,11 +390,12 @@ class MediaPlaybackService : Service() {
                 currentDurationMs = durationMs
             }
             currentPlaybackSpeed = if (speed > 0f) speed else 1.0f
+            persistPlaybackState()
 
             if (isPlaying) {
                 acquirePlaybackLocks()
             } else {
-                releasePlaybackLocks()
+                scheduleGracefulLockRelease()
             }
 
             if (isPlaying && !isInForeground) {
@@ -178,8 +421,10 @@ class MediaPlaybackService : Service() {
 
             if (artwork != currentArtworkUrl) {
                 currentArtworkUrl = artwork
+                persistPlaybackState()
                 loadArtworkAndRefresh(currentArtworkUrl)
             } else if (changedText) {
+                persistPlaybackState()
                 updateMediaSessionMetadata()
                 updateNotification()
             }
@@ -233,7 +478,11 @@ class MediaPlaybackService : Service() {
 
         if (action == null) {
             // Re-attach foreground notification if OS recreated sticky service after memory pressure
+            restorePersistedPlaybackState()
             promoteToForeground(buildMediaNotification())
+            if (currentArtworkUrl.isNotBlank() && currentArtworkBitmap == null) {
+                loadArtworkAndRefresh(currentArtworkUrl)
+            }
             return START_STICKY
         }
 
@@ -246,15 +495,17 @@ class MediaPlaybackService : Service() {
                 currentPositionMs = intent.getLongExtra(EXTRA_POSITION, 0L)
                 currentDurationMs = intent.getLongExtra(EXTRA_DURATION, 0L)
                 currentPlaybackSpeed = intent.getFloatExtra(EXTRA_SPEED, 1.0f)
+                persistPlaybackState()
 
                 if (isPlaying) {
                     acquirePlaybackLocks()
                 } else {
-                    releasePlaybackLocks()
+                    scheduleGracefulLockRelease()
                 }
                 promoteToForeground(buildMediaNotification())
                 if (newArtwork != currentArtworkUrl || currentArtworkBitmap == null) {
                     currentArtworkUrl = newArtwork
+                    persistPlaybackState()
                     loadArtworkAndRefresh(currentArtworkUrl)
                 }
             }
@@ -264,11 +515,12 @@ class MediaPlaybackService : Service() {
                 currentPositionMs = intent.getLongExtra(EXTRA_POSITION, currentPositionMs)
                 currentDurationMs = intent.getLongExtra(EXTRA_DURATION, currentDurationMs)
                 currentPlaybackSpeed = intent.getFloatExtra(EXTRA_SPEED, currentPlaybackSpeed)
+                persistPlaybackState()
 
                 if (isPlaying) {
                     acquirePlaybackLocks()
                 } else {
-                    releasePlaybackLocks()
+                    scheduleGracefulLockRelease()
                 }
 
                 if (startedAsForeground || isPlaying || !isInForeground) {
@@ -288,6 +540,7 @@ class MediaPlaybackService : Service() {
                 currentTitle = newTitle
                 currentArtist = newArtist
                 currentDurationMs = newDuration
+                persistPlaybackState()
 
                 if (startedAsForeground || !isInForeground) {
                     promoteToForeground(buildMediaNotification())
@@ -295,6 +548,7 @@ class MediaPlaybackService : Service() {
 
                 if (newArtwork != currentArtworkUrl) {
                     currentArtworkUrl = newArtwork
+                    persistPlaybackState()
                     loadArtworkAndRefresh(currentArtworkUrl)
                 } else {
                     updateMediaSessionMetadata()
@@ -487,6 +741,7 @@ class MediaPlaybackService : Service() {
             .setDeleteIntent(stopPendingIntent)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(isPlaying)
             .addAction(prevAction)
             .addAction(playPauseAction)
@@ -535,13 +790,21 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        stopSelfService()
+        if (!isPlaying) {
+            stopSelfService()
+        }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         if (activeInstance === this) {
             activeInstance = null
+        }
+        if (isNoisyReceiverRegistered) {
+            isNoisyReceiverRegistered = false
+            try {
+                unregisterReceiver(noisyAudioReceiver)
+            } catch (_: Exception) {}
         }
         stopSelfService()
         super.onDestroy()

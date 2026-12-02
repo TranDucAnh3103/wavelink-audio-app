@@ -29,6 +29,9 @@ const WAVELINK_ICON = require('./assets/wavelink-icon.png');
 const CHROME_MOBILE_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36';
 
+const DEFAULT_GOOGLE_CLIENT_ID =
+  '1843465297-bbnnggqpe1s5r82gtvi2h0kli7fves7c.apps.googleusercontent.com';
+
 const THEME_PALETTE = {
   light: {
     bg: '#F6F5F0',
@@ -223,19 +226,15 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     return;
   };
 
-  // 4. Hook Google OAuth Popup (chuyển hướng sang trình duyệt mặc định thay vì trắng trang trong WebView)
+  // 4. Hook Google OAuth Popup (gọi Google Account Picker gốc trên Android thay vì mở Chrome)
   function postGoogleOAuthToNative(url) {
     try {
       var targetUrl = String(url || '');
-      if (!/[?&]state=/i.test(targetUrl)) {
-        targetUrl += (targetUrl.indexOf('?') === -1 ? '?' : '&') + 'state=wavelink_mobile_login';
-      } else {
-        targetUrl = targetUrl.replace(/([?&]state=)wavelink_web_(login|link)/i, '$1wavelink_mobile_$2');
-      }
+      var mode = /state=wavelink_(?:mobile|web)_link/i.test(targetUrl) ? 'link' : 'login';
       if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
         window.ReactNativeWebView.postMessage(JSON.stringify({
           type: 'WAVELINK_GOOGLE_OAUTH_START',
-          payload: { url: targetUrl }
+          payload: { url: targetUrl, mode: mode }
         }));
         return true;
       }
@@ -271,7 +270,9 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
       var href = String(window.location && window.location.href ? window.location.href : '');
       if (/accounts\.google\.com\/(?:gsi|o\/oauth2|v3\/signin)/i.test(href)) {
         postGoogleOAuthToNative(href);
-        if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+        if (window.history && window.history.length > 1) {
+          window.history.back();
+        } else if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
           window.ReactNativeWebView.postMessage(JSON.stringify({
             type: 'WAVELINK_BLANK_SCREEN',
             payload: { reason: 'oauth_relay_page' }
@@ -533,6 +534,7 @@ export default function App() {
     error?: string;
   } | null>(null);
   const webReadyRef = useRef(false);
+  const wasPlayingBeforeCrashRef = useRef(false);
 
   // Hiệu ứng Fade + Scale giống hệt PWA vector splash (chạy native driver mượt 60fps)
   const splashFadeAnim = useRef(new Animated.Value(1)).current;
@@ -786,6 +788,11 @@ export default function App() {
           MediaPlayback.stopService();
           hasStartedServiceRef.current = false;
           break;
+        case 'keepAliveTick':
+          webViewRef.current.injectJavaScript(
+            'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("keepAliveTick"); } true;'
+          );
+          break;
       }
     });
 
@@ -859,6 +866,32 @@ export default function App() {
     [injectOAuthPayloadToWebView]
   );
 
+  const runNativeGoogleSignIn = useCallback(
+    async (clientId: string, mode: 'login' | 'link' = 'login') => {
+      const state = mode === 'link' ? 'wavelink_mobile_link' : 'wavelink_mobile_login';
+      const resolvedClientId = clientId || DEFAULT_GOOGLE_CLIENT_ID;
+      const result = await MediaPlayback.signInWithGoogleNative(resolvedClientId);
+
+      const oauthPayload =
+        result.status === 'success' && result.idToken
+          ? { credential: result.idToken, state }
+          : result.status === 'cancelled'
+            ? { error: 'cancelled', state }
+            : {
+                error: result.message || 'Không thể mở bộ chọn tài khoản Google trên máy',
+                state,
+              };
+
+      if (webViewRef.current && webReadyRef.current) {
+        injectOAuthPayloadToWebView(oauthPayload);
+        pendingOAuthPayloadRef.current = null;
+      } else {
+        pendingOAuthPayloadRef.current = oauthPayload;
+      }
+    },
+    [injectOAuthPayloadToWebView]
+  );
+
   useEffect(() => {
     void MediaPlayback.consumePendingOAuthCallback().then((pendingUrl) => {
       if (pendingUrl) {
@@ -885,19 +918,25 @@ export default function App() {
           injectOAuthPayloadToWebView(pendingOAuthPayloadRef.current);
           pendingOAuthPayloadRef.current = null;
         }
+        if (wasPlayingBeforeCrashRef.current) {
+          wasPlayingBeforeCrashRef.current = false;
+          setTimeout(() => {
+            webViewRef.current?.injectJavaScript(
+              'if (window.__wavelinkMobileDispatch) { window.__wavelinkMobileDispatch("autoRecoverPlayback"); } true;'
+            );
+          }, 800);
+        }
         scheduleDismissSplash(false, 0);
         return;
       }
 
       if (data.type === 'WAVELINK_GOOGLE_OAUTH_START') {
-        const authUrl = typeof data.payload?.url === 'string' ? data.payload.url : '';
-        if (authUrl) {
-          void MediaPlayback.openAuthBrowser(authUrl).then((opened) => {
-            if (!opened) {
-              Linking.openURL(authUrl).catch(() => {});
-            }
-          });
-        }
+        const clientId =
+          typeof data.payload?.clientId === 'string' && data.payload.clientId.trim()
+            ? data.payload.clientId.trim()
+            : DEFAULT_GOOGLE_CLIENT_ID;
+        const mode: 'login' | 'link' = data.payload?.mode === 'link' ? 'link' : 'login';
+        void runNativeGoogleSignIn(clientId, mode);
         return;
       }
 
@@ -1050,14 +1089,10 @@ export default function App() {
           const url = request.url || '';
           if (!url || url === 'about:blank') return true;
           if (/^https?:\/\/accounts\.google\.com\/(?:o\/oauth2|v3\/signin|ServiceLogin)/i.test(url)) {
-            const mobileAuthUrl = /[?&]state=/i.test(url)
-              ? url.replace(/([?&]state=)wavelink_web_(login|link)/i, '$1wavelink_mobile_$2')
-              : `${url}${url.includes('?') ? '&' : '?'}state=wavelink_mobile_login`;
-            void MediaPlayback.openAuthBrowser(mobileAuthUrl).then((opened) => {
-              if (!opened) {
-                Linking.openURL(mobileAuthUrl).catch(() => {});
-              }
-            });
+            const mode: 'login' | 'link' = /state=wavelink_(?:mobile|web)_link/i.test(url)
+              ? 'link'
+              : 'login';
+            void runNativeGoogleSignIn(DEFAULT_GOOGLE_CLIENT_ID, mode);
             return false;
           }
           if (/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(url)) {
@@ -1114,6 +1149,9 @@ export default function App() {
         }}
         renderError={() => renderOfflineFallback()}
         onRenderProcessGone={() => {
+          if (currentTrackRef.current.isPlaying) {
+            wasPlayingBeforeCrashRef.current = true;
+          }
           setIsRecoveringWebView(true);
           webReadyRef.current = false;
           setWebViewKey((k) => k + 1);

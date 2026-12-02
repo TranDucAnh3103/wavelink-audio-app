@@ -277,3 +277,142 @@ func TestStreamHandlerRange206And403Refresh(t *testing.T) {
 	rel1()
 	rel2()
 }
+
+func TestDataSaverFormatsHLSRejectionCacheIsolationAndETag(t *testing.T) {
+	// 1. IsHLSManifestStream rejects m3u8/manifest URLs and m3u8_native protocol
+	if !external.IsHLSManifestStream("https://manifest.googlevideo.com/api/manifest/hls_variant/foo", "https") {
+		t.Fatalf("expected manifest.googlevideo.com to be rejected as HLS")
+	}
+	if !external.IsHLSManifestStream("https://example.com/audio/stream.m3u8", "https") {
+		t.Fatalf("expected .m3u8 URL to be rejected as HLS")
+	}
+	if !external.IsHLSManifestStream("https://example.com/audio", "m3u8_native") {
+		t.Fatalf("expected m3u8_native protocol to be rejected as HLS")
+	}
+	if external.IsHLSManifestStream("https://rr1---sn.googlevideo.com/videoplayback?itag=139", "https") {
+		t.Fatalf("expected plain HTTPS googlevideo stream not to be flagged as HLS")
+	}
+
+	// 2. SelectInnertubeAudioFormat respects saver, saver+m4a (iOS), and standard
+	candidates := []*external.AudioStreamInfo{
+		{VideoID: "vid1", URL: "https://manifest.googlevideo.com/audio.m3u8", MIME: "audio/mp4", Itag: 233, Bitrate: 48000},
+		{VideoID: "vid1", URL: "https://cdn.example.com/140.m4a", MIME: "audio/mp4", Itag: 140, Bitrate: 129000},
+		{VideoID: "vid1", URL: "https://cdn.example.com/249.webm", MIME: "audio/webm", Itag: 249, Bitrate: 48000},
+	}
+	// Non-iOS saver picks 249 (~48kbps opus) when 139 isn't offered
+	if got := external.SelectInnertubeAudioFormat(candidates, external.ExtractOptions{Quality: "saver", RequireM4A: false}); got == nil || got.Itag != 249 {
+		t.Fatalf("expected non-iOS saver to pick itag 249, got %+v", got)
+	}
+	// iOS saver skips webm 249 and picks m4a 140
+	if got := external.SelectInnertubeAudioFormat(candidates, external.ExtractOptions{Quality: "saver", RequireM4A: true}); got == nil || got.Itag != 140 {
+		t.Fatalf("expected iOS saver to pick itag 140 m4a, got %+v", got)
+	}
+	// Saver picks itag 139 over 249 when available
+	with139 := append(candidates, &external.AudioStreamInfo{
+		VideoID: "vid1", URL: "https://cdn.example.com/139.m4a", MIME: "audio/mp4", Itag: 139, Bitrate: 49000,
+	})
+	if got := external.SelectInnertubeAudioFormat(with139, external.ExtractOptions{Quality: "saver", RequireM4A: true}); got == nil || got.Itag != 139 {
+		t.Fatalf("expected itag 139 when present, got %+v", got)
+	}
+	// Standard picks 140
+	if got := external.SelectInnertubeAudioFormat(with139, external.ExtractOptions{Quality: "standard"}); got == nil || got.Itag != 140 {
+		t.Fatalf("expected standard to pick itag 140, got %+v", got)
+	}
+
+	// 3. ETag + Cache-Control + If-None-Match (304) + If-Range mismatch + 1MB chunk cap
+	payload := bytes.Repeat([]byte("Z"), 2048)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rangeHeader := r.Header.Get("Range")
+		if rangeHeader == "" {
+			w.Header().Set("Content-Type", "audio/mp4")
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+			return
+		}
+		var start, end int
+		_, _ = fmt.Sscanf(rangeHeader, "bytes=%d-%d", &start, &end)
+		if end >= len(payload) {
+			end = len(payload) - 1
+		}
+		slice := payload[start : end+1]
+		w.Header().Set("Content-Type", "audio/mp4")
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(slice)))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write(slice)
+	}))
+	defer upstream.Close()
+
+	var optExt stubOptionExtractor = stubOptionExtractor{
+		fn: func(ctx context.Context, videoID string, opts external.ExtractOptions) (*external.AudioStreamInfo, error) {
+			itag := 139
+			if opts.Quality == "standard" {
+				itag = 140
+			}
+			return &external.AudioStreamInfo{
+				VideoID:       videoID,
+				URL:           upstream.URL + fmt.Sprintf("/itag-%d", itag),
+				MIME:          "audio/mp4",
+				Itag:          itag,
+				ContentLength: int64(len(payload)),
+				ExpiresAt:     time.Now().UTC().Add(time.Hour),
+			}, nil
+		},
+	}
+
+	tokens := stream.NewTokenManager("etag-secret")
+	cache := stream.NewURLCache(optExt, time.Hour, 50)
+	limiter := stream.NewConcurrencyLimiter(4)
+	h := stream.NewHandler(tokens, cache, limiter, "*", 512)
+
+	saverTok, _, _ := tokens.GenerateWithOptions("vidETag01", 1, 10, "", time.Hour, external.ExtractOptions{Quality: "saver"})
+	stdTok, _, _ := tokens.GenerateWithOptions("vidETag01", 1, 10, "", time.Hour, external.ExtractOptions{Quality: "standard"})
+
+	// Saver request sets strong ETag & private cache-control & caps range to 512 bytes
+	req1 := httptest.NewRequest(http.MethodGet, "/stream/vidETag01?st="+saverTok, nil)
+	req1.Header.Set("Range", "bytes=0-")
+	w1 := httptest.NewRecorder()
+	h.ServeHTTP(w1, req1)
+	if w1.Code != http.StatusPartialContent || w1.Body.Len() != 512 {
+		t.Fatalf("expected 206 capped at 512 bytes, got code=%d len=%d", w1.Code, w1.Body.Len())
+	}
+	etag1 := w1.Header().Get("ETag")
+	if etag1 == "" || w1.Header().Get("Cache-Control") != "private, max-age=3600" {
+		t.Fatalf("expected strong ETag and private cache header, got etag=%q cc=%q", etag1, w1.Header().Get("Cache-Control"))
+	}
+
+	// If-None-Match without Range returns 304 Not Modified
+	req304 := httptest.NewRequest(http.MethodGet, "/stream/vidETag01?st="+saverTok, nil)
+	req304.Header.Set("If-None-Match", etag1)
+	w304 := httptest.NewRecorder()
+	h.ServeHTTP(w304, req304)
+	if w304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified, got %d", w304.Code)
+	}
+
+	// Standard token hits distinct cache entry (itag 140), and stale saver If-Range resets safely to capped bytes=0-511
+	reqStd := httptest.NewRequest(http.MethodGet, "/stream/vidETag01?st="+stdTok, nil)
+	reqStd.Header.Set("Range", "bytes=600-900")
+	reqStd.Header.Set("If-Range", etag1)
+	wStd := httptest.NewRecorder()
+	h.ServeHTTP(wStd, reqStd)
+	if wStd.Code != http.StatusPartialContent || !strings.HasPrefix(wStd.Header().Get("Content-Range"), "bytes 0-511/") {
+		t.Fatalf("expected If-Range mismatch to restart cleanly from bytes 0-511, got code=%d cr=%s", wStd.Code, wStd.Header().Get("Content-Range"))
+	}
+	if wStd.Header().Get("ETag") == etag1 {
+		t.Fatalf("expected isolated ETag for standard vs saver variants")
+	}
+}
+
+type stubOptionExtractor struct {
+	fn func(ctx context.Context, videoID string, opts external.ExtractOptions) (*external.AudioStreamInfo, error)
+}
+
+func (s stubOptionExtractor) Extract(ctx context.Context, videoID string) (*external.AudioStreamInfo, error) {
+	return s.fn(ctx, videoID, external.ExtractOptions{Quality: external.StreamQualitySaver})
+}
+
+func (s stubOptionExtractor) ExtractWithOptions(ctx context.Context, videoID string, opts external.ExtractOptions) (*external.AudioStreamInfo, error) {
+	return s.fn(ctx, videoID, opts)
+}

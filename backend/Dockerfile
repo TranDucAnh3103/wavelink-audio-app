@@ -40,8 +40,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
 # STAGE 2: Minimal Distroless / Alpine Runner
 FROM alpine:3.20 AS runner
 
-# Chứng chỉ SSL gốc + python3 + yt-dlp cho Direct Audio Stream Proxy
-RUN apk add --no-cache ca-certificates tzdata curl python3 && \
+# Chứng chỉ SSL gốc + python3 + nodejs + yt-dlp cho Direct Audio Stream Proxy
+RUN apk add --no-cache ca-certificates tzdata curl python3 nodejs && \
     update-ca-certificates && \
     curl -fsSL https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp -o /usr/local/bin/yt-dlp && \
     chmod a+rx /usr/local/bin/yt-dlp

@@ -47,10 +47,13 @@ export class YouTubeEngine implements AudioEngine {
     rateCoordinator.onVideoLoaded(options.videoId);
     if (!this.player || typeof this.player.loadVideoById !== 'function') return;
     try {
+      this.player.setPlaybackQuality?.('small');
       this.player.loadVideoById({
         videoId: options.videoId,
         startSeconds: Math.max(0, options.startSeconds || 0),
+        suggestedQuality: 'small',
       });
+      this.player.setPlaybackQuality?.('small');
       if (options.autoplay && typeof this.player.playVideo === 'function') {
         this.player.playVideo();
       }
@@ -60,6 +63,7 @@ export class YouTubeEngine implements AudioEngine {
   async play(): Promise<void> {
     if (!this.player || typeof this.player.playVideo !== 'function') return;
     try {
+      this.player.setPlaybackQuality?.('small');
       this.player.playVideo();
       rateCoordinator.applyRate('yt_engine_play');
     } catch {}

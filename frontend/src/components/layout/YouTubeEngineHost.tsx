@@ -52,6 +52,9 @@ export const YouTubeEngineHost: React.FC = () => {
           onReady: () => {
             playerRef.current = player;
             setYtInstance(player, instanceId);
+            try {
+              player.setPlaybackQuality?.('small');
+            } catch {}
             const targetRate = usePlayerStore.getState().playbackRate || 1.0;
             if (targetRate !== 1.0) {
               rateCoordinator.enforceRateWithRetries(targetRate, 'player_onReady_restore');
@@ -78,6 +81,9 @@ export const YouTubeEngineHost: React.FC = () => {
 
             if (state === window.YT?.PlayerState?.PLAYING) {
               backgroundResumeAttempts.current = 0;
+              try {
+                player.setPlaybackQuality?.('small');
+              } catch {}
               usePlayerStore.setState({
                 isPlaying: true,
                 isBuffering: false,

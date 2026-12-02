@@ -40,6 +40,11 @@ import {
 import { useAudio, useToggleFavorite } from '@/hooks/useAudio';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
+import {
+  clearVideoStreamFailed,
+  getAudioEngineMode,
+  getStreamQuality,
+} from '@/lib/streamConfig';
 import { useShallow } from 'zustand/react/shallow';
 import { useAuthStore } from '@/stores/authStore';
 import { PlayerSkeleton } from '@/components/common/Skeletons';
@@ -1551,6 +1556,37 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                     ? 'Đang phát YouTube dự phòng · Đang tải thẻ Audio...'
                     : 'Đang chuyển đổi từ YouTube sang thẻ Audio...'}
                 </span>
+              </div>
+            ) : null}
+
+            {getAudioEngineMode() === 'stream' && isTargetAudioPlaying ? (
+              <div className="flex items-center justify-center gap-2 pt-1 flex-wrap fade-in-comic">
+                <span
+                  data-testid="player-engine-status-badge"
+                  className={`badge-comic ${
+                    activeEngine === 'youtube' ? 'badge-comic-yellow' : 'badge-comic-teal'
+                  } text-[10px] font-black`}
+                >
+                  {activeEngine === 'youtube'
+                    ? 'Dự phòng YouTube (tốn 4G hơn)'
+                    : getStreamQuality() === 'standard'
+                      ? 'Direct Audio · Tiêu chuẩn (~56 MB/h)'
+                      : 'Direct Audio · Tiết kiệm 4G (~21 MB/h)'}
+                </span>
+                {activeEngine === 'youtube' && audio.streamStatus !== 'FAILED' && (
+                  <button
+                    type="button"
+                    data-testid="player-recover-stream-btn"
+                    onClick={() => {
+                      clearVideoStreamFailed(audio.youtubeVideoId);
+                      retryPlayback();
+                    }}
+                    className="btn-comic btn-comic-teal text-[10px] py-0.5 px-2.5 font-black shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" strokeWidth={2.5} />
+                    <span>Chuyển lại Audio</span>
+                  </button>
+                )}
               </div>
             ) : null}
 

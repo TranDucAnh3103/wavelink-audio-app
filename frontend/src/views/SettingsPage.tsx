@@ -34,8 +34,15 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
-import { usePlayerStore } from '@/stores/playerStore';
+import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
 import { useShallow } from 'zustand/react/shallow';
+import {
+  clearVideoStreamFailed,
+  getAudioEngineMode,
+  getStreamQuality,
+  setStreamQuality,
+} from '@/lib/streamConfig';
+import type { StreamQuality } from '@/types';
 import { useMyMembership } from '@/hooks/useMembership';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { AdminTabs } from '@/pages/admin/AdminTabs';
@@ -113,6 +120,7 @@ export const SettingsPage: React.FC = () => {
   const [isClearCacheModalOpen, setIsClearCacheModalOpen] = useState(false);
   const [isLogoutModalOpen, setIsLogoutModalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [streamQuality, setLocalStreamQuality] = useState<StreamQuality>(() => getStreamQuality());
 
   const isVip = myMembership?.isVip || user?.role === 'VIP' || user?.role === 'ADMIN';
 
@@ -209,7 +217,7 @@ export const SettingsPage: React.FC = () => {
   const handleGoogleLinkClick = () => {
     if (isMobileApp()) {
       if (startMobileGoogleOAuth('link')) {
-        toast.info('Đang mở trình duyệt mặc định để chọn tài khoản Google...');
+        toast.info('Đang mở bộ chọn tài khoản Google trên máy...');
         return;
       }
     }
@@ -238,6 +246,34 @@ export const SettingsPage: React.FC = () => {
     }
 
     window.location.href = buildGoogleOAuthUrl('link', false);
+  };
+
+  const handleChangeStreamQuality = (nextQuality: StreamQuality) => {
+    setStreamQuality(nextQuality);
+    setLocalStreamQuality(nextQuality);
+
+    const pState = usePlayerStore.getState();
+    const activeVid = pState.currentAudio?.youtubeVideoId;
+    if (getAudioEngineMode() === 'stream') {
+      if (activeVid && pState.currentAudio?.streamStatus !== 'FAILED') {
+        clearVideoStreamFailed(activeVid);
+      }
+      if (
+        pState.currentAudio &&
+        pState.currentAudio.streamStatus !== 'FAILED' &&
+        (pState.activeEngine === 'youtube' || (pState.activeEngine === 'stream' && pState.isPlaying))
+      ) {
+        pState.retryPlayback();
+      } else if (pState.activeEngine === 'stream' && !pState.isPlaying) {
+        htmlAudioEngine.stop();
+      }
+    }
+
+    toast.success(
+      nextQuality === 'saver'
+        ? 'Đã bật Tiết kiệm 4G (~21 MB/giờ): tối ưu lưu lượng dữ liệu di động.'
+        : 'Đã chọn Tiêu chuẩn (~56 MB/giờ): chất lượng âm thanh AAC/M4A cao.'
+    );
   };
 
   const handleUpdateName = async () => {
@@ -597,6 +633,49 @@ export const SettingsPage: React.FC = () => {
                 </span>
               </div>
             )}
+
+            <div className="pt-2.5 border-t border-[var(--border-ink)]/20 flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-black text-[var(--ink-primary)]">
+                  Chất Lượng Stream & Tiết Kiệm 4G
+                </span>
+                <span
+                  className={`badge-comic ${
+                    streamQuality === 'saver' ? 'badge-comic-teal' : 'badge-comic-yellow'
+                  } text-[9px] font-black uppercase shrink-0`}
+                >
+                  {streamQuality === 'saver' ? '~21 MB/H' : '~56 MB/H'}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="settings-stream-quality-saver"
+                  onClick={() => handleChangeStreamQuality('saver')}
+                  className={`btn-comic text-xs py-2 px-3 flex-col items-start text-left gap-0.5 ${
+                    streamQuality === 'saver' ? 'btn-comic-teal' : ''
+                  }`}
+                >
+                  <span className="font-black">Tiết kiệm 4G (~21 MB/h)</span>
+                  <span className="text-[10px] opacity-85 font-semibold">
+                    Ưu tiên ~48kbps · Giảm ~75% data di động
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-stream-quality-standard"
+                  onClick={() => handleChangeStreamQuality('standard')}
+                  className={`btn-comic text-xs py-2 px-3 flex-col items-start text-left gap-0.5 ${
+                    streamQuality === 'standard' ? 'btn-comic-yellow' : ''
+                  }`}
+                >
+                  <span className="font-black">Tiêu chuẩn (~56 MB/h)</span>
+                  <span className="text-[10px] opacity-85 font-semibold">
+                    Ưu tiên M4A / AAC ~128kbps rõ nét
+                  </span>
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* 3. Account Profile & Wallpaper */}

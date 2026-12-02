@@ -53,6 +53,11 @@ class MainActivity : ReactActivity() {
                         displayZoomControls = false
                         useWideViewPort = true
                         loadWithOverviewMode = true
+                        mediaPlaybackRequiresUserGesture = false
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        // Keep renderer process at IMPORTANT priority even when screen is off or app is backgrounded
+                        view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
                     }
                 } catch (_: Exception) {}
             } else if (view is ViewGroup) {
