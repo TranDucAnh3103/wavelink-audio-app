@@ -119,6 +119,8 @@ export interface ImportQuota {
   reason?: string;
 }
 
+export type StreamQuality = 'saver' | 'standard';
+
 export interface StreamTokenResponse {
   streamToken: string;
   videoId: string;
@@ -127,6 +129,7 @@ export interface StreamTokenResponse {
   expiresAt: string;
   streamStatus?: 'UNKNOWN' | 'OK' | 'FAILED';
   audioMime?: string;
+  quality?: StreamQuality;
 }
 
 export interface AuthorHighlightSummary {

@@ -80,10 +80,10 @@ export const AuthPage: React.FC = () => {
   };
 
   const handleGoogleCustomClick = () => {
-    // Trong Mobile App WebView: mở bằng trình duyệt mặc định (Custom Tabs / Chrome) để tự động hiện tài khoản Google đã đăng nhập trên máy
+    // Trong Mobile App WebView: mở Google Account Picker gốc của Android để chọn sẵn tài khoản trên máy
     if (isMobileApp()) {
       if (startMobileGoogleOAuth('login')) {
-        toast.info('Đang mở trình duyệt mặc định để chọn tài khoản Google...');
+        toast.info('Đang mở bộ chọn tài khoản Google trên máy...');
         return;
       }
     }

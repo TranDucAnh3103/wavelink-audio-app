@@ -7,7 +7,7 @@ import { queryClient } from '@/lib/queryClient';
 import { toast } from '@/components/ui/Toast';
 import { stopBackgroundAudio } from '@/lib/backgroundAudioKeeper';
 import { stopBackgroundSleepTimer } from '@/lib/sleepTimerWorker';
-import { registerLiveRecoveryHandler } from '@/lib/axiosClient';
+import { registerLiveRecoveryHandler, registerRefreshedTokenHandler } from '@/lib/axiosClient';
 import {
   clearAllLocalProgressSnapshots,
   clearLastPlaybackSession,
@@ -382,3 +382,34 @@ registerLiveRecoveryHandler(() => {
     useAuthStore.getState().setLiveStatus(true);
   }
 });
+
+registerRefreshedTokenHandler((nextToken) => {
+  if (nextToken && useAuthStore.getState().token !== nextToken) {
+    useAuthStore.setState({ token: nextToken });
+  }
+});
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  let hiddenSinceAt = 0;
+  const AFK_REVALIDATE_THRESHOLD_MS = 5 * 60 * 1000;
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      hiddenSinceAt = Date.now();
+      return;
+    }
+    if (document.visibilityState === 'visible' && hiddenSinceAt > 0) {
+      const afkDuration = Date.now() - hiddenSinceAt;
+      hiddenSinceAt = 0;
+      const st = useAuthStore.getState();
+      if (
+        afkDuration >= AFK_REVALIDATE_THRESHOLD_MS &&
+        st.user &&
+        !st.user.isGuest &&
+        st.token
+      ) {
+        void st.refreshUser().catch(() => {});
+      }
+    }
+  });
+}

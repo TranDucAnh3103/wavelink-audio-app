@@ -1,5 +1,5 @@
 import type { StreamTokenResponse } from '@/types';
-import { buildStreamUrl, markVideoStreamFailed } from '@/lib/streamConfig';
+import { buildStreamUrl, getStreamQuality, markVideoStreamFailed } from '@/lib/streamConfig';
 import {
   clearCachedStreamUrl,
   readCachedStreamUrl,
@@ -21,6 +21,7 @@ export type StreamTokenFetcher = (
 const MAX_STREAM_RETRIES = 3;
 const RETRY_DELAYS_MS = [1000, 2000, 4000];
 const TOKEN_REFRESH_AGE_MS = 4 * 60 * 60 * 1000; // Refresh 6h stream token proactively after 4h
+const PLAYBACK_WATCHDOG_MS = 30000; // 30s tolerance during playback on 4G/3G networks
 
 function isPermanentHttpStatus(status?: number): boolean {
   return status === 400 || status === 401 || status === 403 || status === 404 || status === 410;
@@ -297,13 +298,16 @@ export class HtmlAudioEngine implements AudioEngine {
     };
 
     const onLoadedMetadata = () => {
+      const shouldSeekOnLoad = this.pendingAutoplay || this.shouldBePlaying || this.silentPreload;
       if (!this.metadataApplied) {
-        if (this.initialSeekTarget !== null) {
-          this.enforceInitialSeek(el);
-        } else {
-          try {
-            el.currentTime = this.pendingStartSeconds;
-          } catch {}
+        if (shouldSeekOnLoad) {
+          if (this.initialSeekTarget !== null) {
+            this.enforceInitialSeek(el);
+          } else {
+            try {
+              el.currentTime = this.pendingStartSeconds;
+            } catch {}
+          }
         }
         applyPreservesPitch(el);
         try {
@@ -312,7 +316,7 @@ export class HtmlAudioEngine implements AudioEngine {
         this.metadataApplied = true;
         this.loadingNewStream = false;
         this.loadedVideoId = this.currentVideoId;
-      } else {
+      } else if (shouldSeekOnLoad) {
         this.enforceInitialSeek(el);
       }
       this.clearWatchdogTimer();
@@ -385,7 +389,7 @@ export class HtmlAudioEngine implements AudioEngine {
       if (this.silentPreload || this.stopped) return;
       this.emit('state', 'buffering');
       if (this.shouldBePlaying) {
-        this.armWatchdogTimer(18000);
+        this.armWatchdogTimer(PLAYBACK_WATCHDOG_MS);
       }
     };
 
@@ -393,7 +397,7 @@ export class HtmlAudioEngine implements AudioEngine {
       if (this.silentPreload || this.stopped) return;
       if (this.shouldBePlaying) {
         this.emit('state', 'buffering');
-        this.armWatchdogTimer(18000);
+        this.armWatchdogTimer(PLAYBACK_WATCHDOG_MS);
       }
     };
 
@@ -618,7 +622,8 @@ export class HtmlAudioEngine implements AudioEngine {
         saveCachedStreamUrl(
           options.videoId,
           streamUrl,
-          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined
+          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined,
+          tokenRes.quality || getStreamQuality()
         );
       }
       applyPreservesPitch(el);
@@ -630,9 +635,11 @@ export class HtmlAudioEngine implements AudioEngine {
       el.load();
 
       if (el.readyState >= 1) {
-        try {
-          el.currentTime = this.pendingStartSeconds;
-        } catch {}
+        if (this.pendingAutoplay || this.shouldBePlaying || this.silentPreload) {
+          try {
+            el.currentTime = this.pendingStartSeconds;
+          } catch {}
+        }
         this.metadataApplied = true;
         this.loadingNewStream = false;
         this.loadedVideoId = this.currentVideoId;
@@ -791,8 +798,13 @@ export class HtmlAudioEngine implements AudioEngine {
       this.pendingStartSeconds = expectedAbsSeconds;
     }
 
-    // Reload cleanly if element lost its source or encountered a MediaError while paused/backgrounded
-    if ((this.el.error || (!this.el.currentSrc && !this.el.src)) && this.currentOpts) {
+    // Reload cleanly if element lost its source, encountered a MediaError, or its 6h token aged past 4h while paused
+    const tokenAgedWhilePaused =
+      this.el.paused &&
+      this.tokenIssuedAt > 0 &&
+      Date.now() - this.tokenIssuedAt >= TOKEN_REFRESH_AGE_MS;
+
+    if ((this.el.error || tokenAgedWhilePaused || (!this.el.currentSrc && !this.el.src)) && this.currentOpts) {
       const targetSec =
         this.el.currentTime && Number.isFinite(this.el.currentTime) && this.el.currentTime > 2
           ? this.el.currentTime
@@ -802,7 +814,7 @@ export class HtmlAudioEngine implements AudioEngine {
         startSeconds: Math.max(0, targetSec),
         autoplay: true,
         silentPreload: false,
-        forceReload: Boolean(this.el.error),
+        forceReload: Boolean(this.el.error) || tokenAgedWhilePaused,
       });
       return;
     }
@@ -870,11 +882,23 @@ export class HtmlAudioEngine implements AudioEngine {
 
     // Stalled or unexpectedly paused by OS after metadata loaded
     if (this.metadataApplied) {
+      if (this.el.error) {
+        this.handleMediaError();
+        return;
+      }
+      const tokenExpiredOnPaused =
+        this.el.paused &&
+        this.tokenIssuedAt > 0 &&
+        Date.now() - this.tokenIssuedAt >= TOKEN_REFRESH_AGE_MS;
+      if (tokenExpiredOnPaused) {
+        this.handleMediaError();
+        return;
+      }
       if (this.el.paused && this.el.readyState >= 2) {
         void this.play();
         return;
       }
-      if (this.el.readyState < 3 && this.lastProgressAt > 0 && now - this.lastProgressAt >= 12000) {
+      if (this.el.readyState < 3 && this.lastProgressAt > 0 && now - this.lastProgressAt >= PLAYBACK_WATCHDOG_MS) {
         this.handleMediaError();
       }
     }
@@ -1049,9 +1073,16 @@ export class HtmlAudioEngine implements AudioEngine {
 
     const isPreload = this.silentPreload;
 
-    // Do not waste retry budget on permanent media format/source errors (MEDIA_ERR_SRC_NOT_SUPPORTED)
+    // Do not waste retry budget on permanent media format/source errors (MEDIA_ERR_SRC_NOT_SUPPORTED),
+    // UNLESS the stream already played cleanly before and its URL/token likely expired mid-AFK (HTTP 401/403/410 Range failure).
     const mediaErrCode = this.el.error?.code;
-    if (mediaErrCode === 4) {
+    const isLikelyExpiredActiveToken =
+      !isPreload &&
+      this.metadataApplied &&
+      this.retryCount === 0 &&
+      (this.usedCachedStreamUrl ||
+        (this.tokenIssuedAt > 0 && Date.now() - this.tokenIssuedAt >= 10 * 60 * 1000));
+    if (mediaErrCode === 4 && !isLikelyExpiredActiveToken) {
       if (isPreload) {
         this.stop();
         this.emitError({
@@ -1081,7 +1112,7 @@ export class HtmlAudioEngine implements AudioEngine {
         ? this.el.currentTime
         : this.pendingStartSeconds;
 
-    const retryStreamReload = async (seq: number) => {
+    const retryStreamReload = async (seq: number, shouldBustCache = true) => {
       if (seq !== this.loadSeq || this.stopped || !this.el || !this.currentOpts) return;
       try {
         if (!this.tokenFetcher) {
@@ -1101,7 +1132,8 @@ export class HtmlAudioEngine implements AudioEngine {
         saveCachedStreamUrl(
           opts.videoId,
           baseStreamUrl,
-          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined
+          Number.isFinite(parsedExpiresAt) ? parsedExpiresAt : undefined,
+          tokenRes.quality || getStreamQuality()
         );
         const sep = baseStreamUrl.includes('?') ? '&' : '?';
         this.pendingStartSeconds = lastTime;
@@ -1115,10 +1147,10 @@ export class HtmlAudioEngine implements AudioEngine {
         this.metadataApplied = false;
         this.loadingNewStream = true;
         this.loadStartedAt = Date.now();
-        this.el.src = `${baseStreamUrl}${sep}retry=${Date.now()}`;
+        this.el.src = shouldBustCache ? `${baseStreamUrl}${sep}retry=${Date.now()}` : baseStreamUrl;
         this.el.load();
         if (!silent) {
-          this.armWatchdogTimer(18000);
+          this.armWatchdogTimer(PLAYBACK_WATCHDOG_MS);
         }
       } catch (err: unknown) {
         const apiErr = err as { status?: number; message?: string };
@@ -1158,7 +1190,8 @@ export class HtmlAudioEngine implements AudioEngine {
       if (!isPreload) {
         this.emit('state', 'buffering');
       }
-      void retryStreamReload(this.loadSeq);
+      const shouldBustCache = !this.metadataApplied;
+      void retryStreamReload(this.loadSeq, shouldBustCache);
       return;
     }
 

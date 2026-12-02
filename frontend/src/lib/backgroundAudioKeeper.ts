@@ -20,6 +20,14 @@ let isRunning = false;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let wakeLockSentinel: any = null;
 
+// Web Locks API handle: exempts active playback tab from Chromium Memory Saver / Tab Freezing while AFK
+let webLockReleaseFn: (() => void) | null = null;
+let webLockRequestId = 0;
+
+// Throttled Service Worker heartbeat timestamp
+let lastSwKeepaliveAt = 0;
+const SW_KEEPALIVE_MIN_INTERVAL_MS = 15_000;
+
 // Visibility change handler reference để cleanup đúng cách
 let visibilityHandler: (() => void) | null = null;
 let currentEngineMode: 'stream' | 'youtube' = 'youtube';
@@ -87,8 +95,9 @@ function createSilentLoop(ctx: AudioContext): void {
     silentSource.loop = true;
 
     gainNode = ctx.createGain();
-    // Gain = 0.001 thay vì 0 để tránh một số browser optimization strip silent track
-    gainNode.gain.setValueAtTime(0.001, ctx.currentTime);
+    // Ultra-low non-zero gain avoids Chromium stripping silent pipelines in stream & YouTube modes
+    const targetGain = currentEngineMode === 'stream' ? 0.0001 : 0.001;
+    gainNode.gain.setValueAtTime(targetGain, ctx.currentTime);
 
     silentSource.connect(gainNode);
     gainNode.connect(ctx.destination);
@@ -96,6 +105,84 @@ function createSilentLoop(ctx: AudioContext): void {
   } catch {
     silentSource = null;
     gainNode = null;
+  }
+}
+
+function acquireWebLock(): void {
+  if (typeof navigator === 'undefined') return;
+  const locksApi = (
+    navigator as Navigator & {
+      locks?: {
+        request: (
+          name: string,
+          options: { mode?: 'exclusive' | 'shared'; ifAvailable?: boolean },
+          cb: () => Promise<void>
+        ) => Promise<void>;
+      };
+    }
+  ).locks;
+  if (!locksApi || typeof locksApi.request !== 'function' || webLockReleaseFn) return;
+
+  const lockToken = ++webLockRequestId;
+  try {
+    void locksApi
+      .request('wavelink_playback_keepalive', { mode: 'exclusive', ifAvailable: true }, () => {
+        if (!isRunning || lockToken !== webLockRequestId) {
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+          webLockReleaseFn = resolve;
+        });
+      })
+      .catch(() => {
+        // Ignore aborted / unsupported lock environments
+      });
+  } catch {}
+}
+
+function releaseWebLock(): void {
+  webLockRequestId++;
+  if (webLockReleaseFn) {
+    const release = webLockReleaseFn;
+    webLockReleaseFn = null;
+    try {
+      release();
+    } catch {}
+  }
+}
+
+/**
+ * Sends a throttled keepalive ping to the active PWA Service Worker so Android/Desktop
+ * browsers keep background audio channels and cache coordination warm during long AFK sessions.
+ */
+export function pingBackgroundAudioKeepalive(force = false): void {
+  if (typeof window === 'undefined' || !isRunning) return;
+
+  if (silentAudioCtx && silentAudioCtx.state === 'suspended') {
+    silentAudioCtx.resume().catch(() => {});
+  }
+
+  if (
+    shouldKeepScreenAwake(currentKeepScreenAwake) &&
+    !wakeLockSentinel &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible'
+  ) {
+    void acquireWakeLock();
+  }
+
+  const now = Date.now();
+  if (!force && now - lastSwKeepaliveAt < SW_KEEPALIVE_MIN_INTERVAL_MS) {
+    return;
+  }
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    try {
+      const controller = navigator.serviceWorker?.controller;
+      if (controller && typeof controller.postMessage === 'function') {
+        lastSwKeepaliveAt = now;
+        controller.postMessage({ type: 'AUDIO_KEEPALIVE', timestamp: now });
+      }
+    } catch {}
   }
 }
 
@@ -153,14 +240,13 @@ function registerVisibilityHandler(): void {
 
   visibilityHandler = () => {
     if (document.visibilityState === 'visible' && isRunning) {
-      if (currentEngineMode !== 'stream') {
-        if (silentAudioCtx && silentAudioCtx.state === 'suspended') {
-          silentAudioCtx.resume().catch(() => {});
-        }
+      if (silentAudioCtx && silentAudioCtx.state === 'suspended') {
+        silentAudioCtx.resume().catch(() => {});
       }
       if (shouldKeepScreenAwake(currentKeepScreenAwake) && !wakeLockSentinel) {
         void acquireWakeLock();
       }
+      pingBackgroundAudioKeepalive(true);
     }
   };
 
@@ -216,8 +302,9 @@ function teardownSilentKeepaliveNodes(closeContext = false): void {
 }
 
 /**
- * Kích hoạt phiên phát âm thanh nền.
- * Stream mode dùng trực tiếp <audio> native & Media Session API (zero overhead).
+ * Kích hoạt phiên phát âm thanh nền trên cả Web Desktop, iOS Safari và Android Chrome PWA.
+ * Giữ silent AudioContext + Web Lock + Service Worker heartbeat active ngay cả ở chế độ stream
+ * để tránh browser đóng băng tab (Tab Freeze / Memory Saver) khi chuyển tập hoặc AFK lâu dài.
  */
 export function startBackgroundAudio(options?: BackgroundAudioOptions): void {
   if (typeof window === 'undefined') return;
@@ -227,23 +314,28 @@ export function startBackgroundAudio(options?: BackgroundAudioOptions): void {
   currentKeepScreenAwake = shouldKeepScreenAwake(options?.keepScreenAwake);
   isRunning = true;
 
+  acquireWebLock();
+
   if (currentKeepScreenAwake) {
     void acquireWakeLock();
   } else {
     void releaseWakeLock();
   }
 
-  if (currentEngineMode === 'stream') {
-    teardownSilentKeepaliveNodes(true);
-    registerVisibilityHandler();
-    return;
-  }
-
   const ctx = ensureAudioContext();
   if (ctx) {
+    if (gainNode) {
+      try {
+        gainNode.gain.setValueAtTime(
+          currentEngineMode === 'stream' ? 0.0001 : 0.001,
+          ctx.currentTime
+        );
+      } catch {}
+    }
     createSilentLoop(ctx);
   }
 
+  pingBackgroundAudioKeepalive(true);
   registerVisibilityHandler();
 }
 
@@ -257,6 +349,7 @@ export function stopBackgroundAudio(): void {
 
   cleanupLegacyAnchors();
   teardownSilentKeepaliveNodes(true);
+  releaseWebLock();
   void releaseWakeLock();
 
   // Cleanup visibility handler

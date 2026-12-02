@@ -241,6 +241,17 @@ export function initMobileBridge(): () => void {
       case 'foregroundResume':
         store.handleForegroundResume();
         break;
+      case 'keepAliveTick':
+        store.handleKeepAliveTick();
+        break;
+      case 'autoRecoverPlayback': {
+        store.hydrateLastPlaybackSession();
+        const next = usePlayerStore.getState();
+        if (next.currentAudio && !next.isPlaying && !next.isExplicitlyPaused) {
+          next.resume();
+        }
+        break;
+      }
       case 'flushProgress':
         store.flushProgress();
         break;
@@ -252,7 +263,11 @@ export function initMobileBridge(): () => void {
           error?: string;
         };
         if (oauthPayload.error) {
-          toast.error('Đăng nhập Google đã bị hủy: ' + oauthPayload.error);
+          if (oauthPayload.error === 'cancelled') {
+            toast.info('Đã hủy chọn tài khoản Google');
+          } else {
+            toast.error('Đăng nhập Google thất bại: ' + oauthPayload.error);
+          }
           break;
         }
         if (!oauthPayload.accessToken && !oauthPayload.credential) {
@@ -306,7 +321,9 @@ export function initMobileBridge(): () => void {
 
     const currentAudio = state.currentAudio;
     const currentEpisode = state.currentEpisode;
-    const isPlaying = state.isPlaying;
+    const isPlaying =
+      state.isPlaying ||
+      (state.playbackStatus === 'loading' && !state.isExplicitlyPaused && Boolean(currentAudio));
 
     const audioId = currentAudio?.id ?? null;
     const episodeId = currentEpisode?.id ?? null;

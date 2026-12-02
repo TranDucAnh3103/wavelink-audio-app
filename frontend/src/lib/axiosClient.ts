@@ -2,9 +2,14 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { useSiteStatusStore } from '@/stores/siteStatusStore';
 
 let onLiveRecoveredCallback: (() => void) | null = null;
+let onRefreshedTokenCallback: ((token: string) => void) | null = null;
 
 export function registerLiveRecoveryHandler(fn: () => void) {
   onLiveRecoveredCallback = fn;
+}
+
+export function registerRefreshedTokenHandler(fn: (token: string) => void) {
+  onRefreshedTokenCallback = fn;
 }
 
 const resolveApiBase = (): string => {
@@ -136,6 +141,20 @@ export function normalizeError(error: unknown): ApiError {
 axiosClient.interceptors.response.use(
   (response) => {
     onLiveRecoveredCallback?.();
+    const headers = response.headers as Record<string, unknown> | undefined;
+    const rawRefreshed =
+      headers && typeof headers['x-refreshed-token'] === 'string'
+        ? headers['x-refreshed-token']
+        : undefined;
+    const refreshedToken = rawRefreshed?.trim();
+    if (refreshedToken) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('auth_token', refreshedToken);
+        }
+      } catch {}
+      onRefreshedTokenCallback?.(refreshedToken);
+    }
     const reqUrl = response.config?.url || '';
     if (!reqUrl.includes('/site-status') && !reqUrl.includes('/admin/')) {
       const siteState = useSiteStatusStore.getState();

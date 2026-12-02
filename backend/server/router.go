@@ -145,6 +145,7 @@ func SetupRouterWithStream(cfg *config.Config, db *gorm.DB, deps *StreamDeps) *g
 			tokenTTL = 6 * time.Hour
 		}
 		audioHandler.ConfigureStream(streamTokens, streamCache, streamExtractor, cfg.StreamBaseURL, tokenTTL)
+		audioHandler.SetDefaultStreamQuality(cfg.StreamDefaultQuality)
 		audioHandler.SetOnTaxonomyChanged(taxonomyHandler.InvalidateCache)
 
 		audioGroup := v1.Group("/audios")

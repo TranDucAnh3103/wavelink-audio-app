@@ -2,11 +2,21 @@ package com.wavelink.mobile.service
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.webkit.CookieManager
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.credentials.CredentialManager
+import androidx.credentials.CredentialManagerCallback
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.GetCredentialResponse
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -15,7 +25,11 @@ import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.wavelink.mobile.MainActivity
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MediaPlaybackModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -263,25 +277,152 @@ class MediaPlaybackModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun signInWithGoogleNative(serverClientId: String, promise: Promise) {
+        val settled = AtomicBoolean(false)
+        fun resolveResult(
+            status: String,
+            idToken: String? = null,
+            email: String? = null,
+            name: String? = null,
+            picture: String? = null,
+            errorType: String? = null,
+            message: String? = null
+        ) {
+            if (!settled.compareAndSet(false, true)) return
+            val map = Arguments.createMap().apply {
+                putString("status", status)
+                if (idToken != null) putString("idToken", idToken)
+                if (email != null) putString("email", email)
+                if (name != null) putString("name", name)
+                if (picture != null) putString("picture", picture)
+                if (errorType != null) putString("errorType", errorType)
+                if (message != null) putString("message", message)
+            }
+            promise.resolve(map)
+        }
+
+        val activity = currentActivity
+        if (activity == null) {
+            resolveResult(
+                status = "error",
+                errorType = "NO_ACTIVITY",
+                message = "Không tìm thấy màn hình ứng dụng"
+            )
+            return
+        }
+
+        val trimmedClientId = serverClientId.trim()
+        if (trimmedClientId.isEmpty()) {
+            resolveResult(
+                status = "error",
+                errorType = "INVALID_CLIENT_ID",
+                message = "Thiếu cấu hình Google Client ID"
+            )
+            return
+        }
+
+        activity.runOnUiThread {
+            try {
+                val credentialManager = CredentialManager.create(activity)
+                val signInWithGoogleOption = GetSignInWithGoogleOption.Builder(trimmedClientId).build()
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(signInWithGoogleOption)
+                    .build()
+
+                credentialManager.getCredentialAsync(
+                    activity,
+                    request,
+                    null,
+                    Executors.newSingleThreadExecutor(),
+                    object : CredentialManagerCallback<GetCredentialResponse, GetCredentialException> {
+                        override fun onResult(result: GetCredentialResponse) {
+                            try {
+                                val cred = result.credential
+                                if (
+                                    cred is CustomCredential &&
+                                    cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                                ) {
+                                    val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                                    resolveResult(
+                                        status = "success",
+                                        idToken = googleCred.idToken,
+                                        email = googleCred.id,
+                                        name = googleCred.displayName ?: "",
+                                        picture = googleCred.profilePictureUri?.toString() ?: ""
+                                    )
+                                } else {
+                                    resolveResult(
+                                        status = "error",
+                                        errorType = "UNEXPECTED_CREDENTIAL",
+                                        message = "Loại tài khoản Google không hợp lệ"
+                                    )
+                                }
+                            } catch (e: Exception) {
+                                resolveResult(
+                                    status = "error",
+                                    errorType = "CREDENTIAL_PARSE_ERROR",
+                                    message = e.message ?: "Không thể đọc thông tin tài khoản Google"
+                                )
+                            }
+                        }
+
+                        override fun onError(e: GetCredentialException) {
+                            if (e is GetCredentialCancellationException) {
+                                resolveResult(
+                                    status = "cancelled",
+                                    errorType = e.type,
+                                    message = "Đã hủy chọn tài khoản Google"
+                                )
+                            } else {
+                                resolveResult(
+                                    status = "error",
+                                    errorType = e.type,
+                                    message = e.errorMessage?.toString()
+                                        ?: e.message
+                                        ?: "Không thể mở chọn tài khoản Google trên thiết bị"
+                                )
+                            }
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                resolveResult(
+                    status = "error",
+                    errorType = "CREDENTIAL_MANAGER_INIT_ERROR",
+                    message = e.message ?: "Không thể khởi tạo đăng nhập Google trên thiết bị"
+                )
+            }
+        }
+    }
+
+    @ReactMethod
     fun openAuthBrowser(url: String, promise: Promise) {
         try {
             val uri = Uri.parse(url)
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val customTabExtras = android.os.Bundle().apply {
-                    putBinder("android.support.customtabs.extra.SESSION", null)
-                }
-                putExtras(customTabExtras)
-                putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", android.graphics.Color.parseColor("#111113"))
-                putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
-            }
+            val colorParams = CustomTabColorSchemeParams.Builder()
+                .setToolbarColor(Color.parseColor("#111113"))
+                .build()
+            val customTabsIntent = CustomTabsIntent.Builder()
+                .setDefaultColorSchemeParams(colorParams)
+                .setShowTitle(true)
+                .setUrlBarHidingEnabled(true)
+                .build()
+
             val starter = currentActivity
             if (starter != null) {
-                starter.startActivity(intent)
+                starter.runOnUiThread {
+                    try {
+                        customTabsIntent.launchUrl(starter, uri)
+                        promise.resolve(true)
+                    } catch (_: Exception) {
+                        promise.resolve(false)
+                    }
+                }
             } else {
-                reactContext.startActivity(intent)
+                customTabsIntent.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                reactContext.startActivity(customTabsIntent.intent.setData(uri))
+                promise.resolve(true)
             }
-            promise.resolve(true)
         } catch (_: Exception) {
             promise.resolve(false)
         }

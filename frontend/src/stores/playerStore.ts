@@ -6,7 +6,11 @@ import { rateCoordinator, RateSyncStatus } from '@/lib/playbackRateCoordinator';
 import { playerLogger } from '@/lib/playerLogger';
 import { useAuthStore } from '@/stores/authStore';
 import { toast } from '@/components/ui/Toast';
-import { startBackgroundAudio, stopBackgroundAudio } from '@/lib/backgroundAudioKeeper';
+import {
+  pingBackgroundAudioKeepalive,
+  startBackgroundAudio,
+  stopBackgroundAudio,
+} from '@/lib/backgroundAudioKeeper';
 import { startBackgroundSleepTimer, stopBackgroundSleepTimer } from '@/lib/sleepTimerWorker';
 import { startMediaSessionKeeper, stopMediaSessionKeeper } from '@/lib/mediaSessionWorker';
 import { queryClient } from '@/lib/queryClient';
@@ -212,7 +216,7 @@ async function performStreamSwap(videoId: string): Promise<boolean> {
     window.__WAVELINK_ENGINE__ = 'stream';
   }
   startBackgroundAudio({ engine: 'stream' });
-  stopMediaSessionKeeper();
+  startMediaSessionKeeper(onWorkerMediaTick);
   updateMediaSession(true, latest.currentAudio, latest.currentEpisode, epPos, latest.duration, rate);
   return true;
 }
@@ -411,6 +415,7 @@ interface PlayerState {
   retryPlayback: () => void;
   handleBackgroundTransition: () => void;
   handleForegroundResume: () => void;
+  handleKeepAliveTick: () => void;
   seekTo: (seconds: number) => void;
   skipSeconds: (delta: number) => void;
   nextEpisode: () => void;
@@ -966,7 +971,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
             startPolling();
             startHeartbeat();
             startBackgroundAudio({ engine: 'stream' });
-            stopMediaSessionKeeper();
+            startMediaSessionKeeper(onWorkerMediaTick);
           }
         }
       }
@@ -1378,9 +1383,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         playbackRate: activeRate,
       });
 
-      // Nếu stream load lâu ở foreground (khi bật dự phòng YT) và YouTube player đã sẵn sàng sau cold-start,
-      // tạm bật YouTube phát ngay trong lúc <audio> vẫn tiếp tục tải nền để swap lại.
-      if (allowYtFallback && !sameStreamAlreadyLoaded && !hasCachedOrActiveStream && isForeground) {
+      // Trên Desktop khi bật dự phòng YT: nếu stream tải quá 8s ở foreground, tạm phát YT chất lượng thấp
+      // và vẫn tiếp tục preload <audio> ở nền để tự swap lại. Trên Mobile/PWA tắt hẳn timer này để tiết kiệm 4G.
+      if (
+        allowYtFallback &&
+        !shouldPreferDirectStream() &&
+        !sameStreamAlreadyLoaded &&
+        !hasCachedOrActiveStream &&
+        isForeground
+      ) {
         slowStreamFallbackTimer = setTimeout(() => {
           slowStreamFallbackTimer = null;
           const st = get();
@@ -1411,6 +1422,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
               window.__WAVELINK_ENGINE__ = 'youtube';
             }
             try {
+              ytPlayerInstance.setPlaybackQuality?.('small');
               ytPlayerInstance.loadVideoById({
                 videoId: audio.youtubeVideoId,
                 startSeconds: livePos,
@@ -1419,17 +1431,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
             } catch {}
             startBackgroundAudio({ engine: 'youtube' });
           }
-        }, 2500);
+        }, 8000);
       }
 
       startPolling(); // Used for sleep timer check in stream mode
       startHeartbeat();
       startBackgroundAudio({ engine: 'stream' });
-      if (shouldPreferDirectStream()) {
-        startMediaSessionKeeper(onWorkerMediaTick);
-      } else {
-        stopMediaSessionKeeper();
-      }
+      startMediaSessionKeeper(onWorkerMediaTick);
     } else {
       if (useHybridInstantPlay) {
         htmlAudioEngine.primeUserGesture();
@@ -1523,11 +1531,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         startPolling();
         startHeartbeat();
         startBackgroundAudio({ engine: 'stream' });
-        if (shouldPreferDirectStream()) {
-          startMediaSessionKeeper(onWorkerMediaTick);
-        } else {
-          stopMediaSessionKeeper();
-        }
+        startMediaSessionKeeper(onWorkerMediaTick);
       } else {
         saveCurrentProgress();
         stopPolling();
@@ -1717,11 +1721,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         startPolling();
         startHeartbeat();
         startBackgroundAudio({ engine: 'stream' });
-        if (shouldPreferDirectStream()) {
-          startMediaSessionKeeper(onWorkerMediaTick);
-        } else {
-          stopMediaSessionKeeper();
-        }
+        startMediaSessionKeeper(onWorkerMediaTick);
         updateMediaSession(true, state.currentAudio, state.currentEpisode, state.currentTime, state.duration, state.playbackRate);
         return;
       }
@@ -1832,11 +1832,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       startPolling();
       startHeartbeat();
       startBackgroundAudio({ engine: 'stream' });
-      if (shouldPreferDirectStream()) {
-        startMediaSessionKeeper(onWorkerMediaTick);
-      } else {
-        stopMediaSessionKeeper();
-      }
+      startMediaSessionKeeper(onWorkerMediaTick);
     } else if (allowYtFallback && ytPlayerInstance && typeof ytPlayerInstance.loadVideoById === 'function') {
       htmlAudioEngine.stop();
       set({ activeEngine: 'youtube', isSwappingToStream: false });
@@ -1943,6 +1939,27 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           } catch {}
         }
       }, 300);
+    }
+  },
+
+  handleKeepAliveTick: () => {
+    const store = get();
+    if (!store.isPlaying || store.isExplicitlyPaused || !store.currentAudio) return;
+
+    onWorkerMediaTick();
+
+    const latest = get();
+    if (
+      isStreamEngineActive(latest) &&
+      latest.isPlaying &&
+      !latest.isExplicitlyPaused &&
+      htmlAudioEngine.isPaused() &&
+      !htmlAudioEngine.isLoading()
+    ) {
+      if (checkStreamEpisodeBoundary(htmlAudioEngine.getTime())) {
+        return;
+      }
+      void htmlAudioEngine.play();
     }
   },
 
@@ -2773,6 +2790,17 @@ function onWorkerMediaTick() {
   const store = usePlayerStore.getState();
   if (!store.isPlaying || store.isExplicitlyPaused || !store.currentAudio) return;
 
+  pingBackgroundAudioKeepalive();
+
+  if (
+    store.sleepTimerMode !== 'end_of_episode' &&
+    store.sleepTimerEndTimestamp &&
+    Date.now() >= store.sleepTimerEndTimestamp
+  ) {
+    expireSleepTimerNow();
+    return;
+  }
+
   if (
     store.activeEngine === 'youtube' &&
     store.isSwappingToStream &&
@@ -2787,24 +2815,54 @@ function onWorkerMediaTick() {
     if (checkStreamEpisodeBoundary(htmlAudioEngine.getTime())) {
       return;
     }
+    if (
+      usePlayerStore.getState().isPlaying &&
+      !usePlayerStore.getState().isExplicitlyPaused &&
+      htmlAudioEngine.isPaused() &&
+      !htmlAudioEngine.isLoading()
+    ) {
+      void htmlAudioEngine.play();
+    }
+    const latestStreamStore = usePlayerStore.getState();
     const livePos = getLivePlaybackPositionSeconds();
-    if (now - lastLocalSaveTs >= 2000 && Math.abs(livePos - lastLocalSavedPos) >= 2) {
+    if (
+      latestStreamStore.currentAudio &&
+      latestStreamStore.currentEpisode &&
+      now - lastLocalSaveTs >= 2000 &&
+      Math.abs(livePos - lastLocalSavedPos) >= 2
+    ) {
       lastLocalSaveTs = now;
       lastLocalSavedPos = livePos;
-      saveLocalSnapshot(store.currentAudio, store.currentEpisode!, livePos, store.duration);
+      saveLocalSnapshot(
+        latestStreamStore.currentAudio,
+        latestStreamStore.currentEpisode,
+        livePos,
+        latestStreamStore.duration
+      );
     }
-    if (now - lastServerSaveAt >= 10000 && Math.abs(livePos - lastServerSavedPos) >= 4) {
-      saveProgressFor(store.currentAudio, store.currentEpisode!, livePos, store.duration, {
-        isPeriodic: true,
-      });
+    if (
+      latestStreamStore.currentAudio &&
+      latestStreamStore.currentEpisode &&
+      now - lastServerSaveAt >= 10000 &&
+      Math.abs(livePos - lastServerSavedPos) >= 4
+    ) {
+      saveProgressFor(
+        latestStreamStore.currentAudio,
+        latestStreamStore.currentEpisode,
+        livePos,
+        latestStreamStore.duration,
+        {
+          isPeriodic: true,
+        }
+      );
     }
     updateMediaSession(
       true,
-      store.currentAudio,
-      store.currentEpisode,
+      latestStreamStore.currentAudio,
+      latestStreamStore.currentEpisode,
       livePos,
-      store.duration,
-      store.playbackRate
+      latestStreamStore.duration,
+      latestStreamStore.playbackRate
     );
     return;
   }
@@ -2818,11 +2876,35 @@ function onWorkerMediaTick() {
           : 1;
       const absTime = ytPlayerInstance.getCurrentTime();
       const startSec = store.currentEpisode?.startSeconds || 0;
+      const endSec = store.currentEpisode?.endSeconds || store.duration;
       const epPos = Math.round(absTime - startSec);
       const isTransientZero = epPos === 0 && store.currentTime > 3 && (store.isBuffering || ytState !== 1);
       if (epPos >= 0 && !isTransientZero) {
         currentPos = epPos;
         usePlayerStore.setState({ currentTime: epPos });
+      }
+      if (
+        !store.isSeeking &&
+        !isAdvancingEpisode &&
+        Date.now() >= ytTrackSwitchUntil &&
+        absTime >= endSec - 0.5 &&
+        endSec > startSec
+      ) {
+        isAdvancingEpisode = true;
+        try {
+          if (isEpisodeVipBlocked(store.currentAudio, store.currentEpisode!)) {
+            try {
+              ytPlayerInstance.pauseVideo?.();
+              ytPlayerInstance.seekTo?.(endSec, true);
+            } catch {}
+          }
+          store.handleEpisodeComplete();
+        } finally {
+          setTimeout(() => {
+            isAdvancingEpisode = false;
+          }, 600);
+        }
+        return;
       }
     } catch {}
   }
@@ -3407,6 +3489,19 @@ if (typeof window !== 'undefined') {
   });
   document.addEventListener('freeze', () => {
     flushProgressWithKeepalive();
+  });
+  document.addEventListener('resume', () => {
+    const store = usePlayerStore.getState();
+    store.handleForegroundResume();
+  });
+  window.addEventListener('online', () => {
+    const store = usePlayerStore.getState();
+    if (!store.currentAudio || store.isExplicitlyPaused) return;
+    if (store.playbackError || store.playbackStatus === 'error' || !store.isPlaying) {
+      store.retryPlayback();
+    } else if (store.isBuffering) {
+      store.handleForegroundResume();
+    }
   });
   window.__playerStore = usePlayerStore;
   window.__measureProgressionRate = measureProgressionRate;

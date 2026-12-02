@@ -4,8 +4,10 @@ import { useAuthStore } from '@/stores/authStore';
 import { audioService } from '@/services/audioService';
 import { api } from '@/services/api';
 import { initMobileBridge } from '@/lib/mobileBridge';
+import { toast } from '@/components/ui/Toast';
 import {
   buildGoogleOAuthUrl,
+  GOOGLE_CLIENT_ID,
   isMobileOAuthState,
   MOBILE_OAUTH_STATE_LINK,
   MOBILE_OAUTH_STATE_LOGIN,
@@ -265,6 +267,8 @@ describe('Sleep Timer End-of-Episode Resume, Auto-Next & Mobile OAuth', () => {
     expect(postMessageMock).toHaveBeenCalledTimes(1);
     const posted = JSON.parse(postMessageMock.mock.calls[0][0]);
     expect(posted.type).toBe('WAVELINK_GOOGLE_OAUTH_START');
+    expect(posted.payload.clientId).toBe(GOOGLE_CLIENT_ID);
+    expect(posted.payload.mode).toBe('login');
     expect(posted.payload.url).toContain('accounts.google.com/o/oauth2/v2/auth');
     expect(posted.payload.url).toContain(`state=${MOBILE_OAUTH_STATE_LOGIN}`);
     expect(posted.payload.url).toContain('prompt=select_account');
@@ -310,5 +314,78 @@ describe('Sleep Timer End-of-Episode Resume, Auto-Next & Mobile OAuth', () => {
     expect(useAuthStore.getState().token).toBe('jwt_mobile_google');
     cleanup();
     vi.unstubAllGlobals();
+  });
+
+  it('handles native Google credential/cancel/error callbacks and keepAliveTick while preserving isPlaying during loading transitions', async () => {
+    const postMessageMock = vi.fn();
+    (window as unknown as { ReactNativeWebView: { postMessage: typeof postMessageMock } }).ReactNativeWebView = {
+      postMessage: postMessageMock,
+    };
+
+    const infoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '');
+    const errorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    const googleLoginSpy = vi.spyOn(api.auth, 'googleLogin').mockResolvedValue({
+      token: 'jwt_native_picker',
+      user: { id: 88, username: 'NativePickerUser', role: 'USER', membership: 'FREE', isGuest: false },
+    });
+
+    const payloadJson = JSON.stringify({
+      name: 'NativePickerUser',
+      email: 'picker@gmail.com',
+      picture: 'https://example.com/native.png',
+      sub: 'native_sub_88',
+    });
+    const fakeIdToken = `hdr.${btoa(payloadJson).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}.sig`;
+
+    const cleanup = initMobileBridge();
+
+    // 1. Cancelled & Error native Google sign-in feedback
+    window.__wavelinkMobileDispatch?.('googleOAuthCallback', {
+      error: 'cancelled',
+      state: MOBILE_OAUTH_STATE_LOGIN,
+    });
+    expect(infoSpy).toHaveBeenCalledWith('Đã hủy chọn tài khoản Google');
+
+    window.__wavelinkMobileDispatch?.('googleOAuthCallback', {
+      error: 'DEVELOPER_ERROR',
+      state: MOBILE_OAUTH_STATE_LOGIN,
+    });
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('DEVELOPER_ERROR'));
+
+    // 2. Credential login directly via Google ID Token from Credential Manager
+    window.__wavelinkMobileDispatch?.('googleOAuthCallback', {
+      credential: fakeIdToken,
+      state: MOBILE_OAUTH_STATE_LOGIN,
+    });
+    await vi.waitFor(() => expect(googleLoginSpy).toHaveBeenCalledTimes(1));
+    expect(useAuthStore.getState().user?.username).toBe('NativePickerUser');
+
+    // 3. keepAliveTick dispatch + loading transition retains isPlaying=true for Foreground Service
+    const origKeepAlive = usePlayerStore.getState().handleKeepAliveTick;
+    const keepAliveSpy = vi.fn();
+    usePlayerStore.setState({ handleKeepAliveTick: keepAliveSpy });
+    try {
+      window.__wavelinkMobileDispatch?.('keepAliveTick');
+      expect(keepAliveSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      usePlayerStore.setState({ handleKeepAliveTick: origKeepAlive });
+    }
+
+    postMessageMock.mockClear();
+    usePlayerStore.setState({
+      currentAudio: makeMultiEpAudio(),
+      currentEpisode: makeMultiEpAudio().episodes![0],
+      isPlaying: false,
+      playbackStatus: 'loading',
+      isExplicitlyPaused: false,
+    });
+
+    const playbackPosts = postMessageMock.mock.calls
+      .map((call) => JSON.parse(call[0]))
+      .filter((msg) => msg.type === 'WAVELINK_PLAYBACK_STATE');
+    expect(playbackPosts.length).toBeGreaterThan(0);
+    expect(playbackPosts[playbackPosts.length - 1].payload.isPlaying).toBe(true);
+
+    cleanup();
   });
 });
