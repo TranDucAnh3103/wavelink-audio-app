@@ -5,6 +5,12 @@
  */
 
 import { usePlayerStore } from '@/stores/playerStore';
+import { toast } from '@/components/ui/Toast';
+import {
+  completeGoogleOAuthLink,
+  completeGoogleOAuthLogin,
+  MOBILE_OAUTH_STATE_LINK,
+} from '@/lib/googleOAuth';
 
 declare global {
   interface Window {
@@ -238,6 +244,51 @@ export function initMobileBridge(): () => void {
       case 'flushProgress':
         store.flushProgress();
         break;
+      case 'googleOAuthCallback': {
+        const oauthPayload = (payload || {}) as {
+          accessToken?: string;
+          credential?: string;
+          state?: string;
+          error?: string;
+        };
+        if (oauthPayload.error) {
+          toast.error('Đăng nhập Google đã bị hủy: ' + oauthPayload.error);
+          break;
+        }
+        if (!oauthPayload.accessToken && !oauthPayload.credential) {
+          break;
+        }
+        if (oauthPayload.state === MOBILE_OAUTH_STATE_LINK) {
+          void completeGoogleOAuthLink({
+            accessToken: oauthPayload.accessToken,
+            credential: oauthPayload.credential,
+          })
+            .then(() => {
+              toast.success('Đã liên kết tài khoản Google thành công!');
+            })
+            .catch((err: unknown) => {
+              toast.error((err as Error).message || 'Liên kết Google thất bại');
+            });
+        } else {
+          void completeGoogleOAuthLogin({
+            accessToken: oauthPayload.accessToken,
+            credential: oauthPayload.credential,
+          })
+            .then(({ name }) => {
+              toast.success(`Chào mừng ${name || 'bạn'} đến với WaveLink!`);
+              if (
+                typeof window !== 'undefined' &&
+                (window.location.pathname === '/login' || window.location.pathname === '/register')
+              ) {
+                window.location.assign('/home');
+              }
+            })
+            .catch((err: unknown) => {
+              toast.error((err as Error).message || 'Đăng nhập Google thất bại');
+            });
+        }
+        break;
+      }
       default:
         console.debug('[mobileBridge] Unknown native action:', action);
         break;

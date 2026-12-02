@@ -7,6 +7,8 @@ import { ScrollToTopButton } from './ScrollToTopButton';
 import { AudioEngineHost } from './AudioEngineHost';
 import { LoadingState } from '@/components/common/LoadingState';
 import { MaintenanceOverlay } from '@/components/common/MaintenanceOverlay';
+import { GoogleOAuthCallbackHandler } from '@/components/common/GoogleOAuthCallbackHandler';
+import { ErrorBoundary } from '@/components/common/ErrorBoundary';
 
 const MiniPlayer = lazy(() =>
   import('./MiniPlayer').then((m) => ({ default: m.MiniPlayer }))
@@ -55,9 +57,11 @@ export const MainLayout: React.FC = () => {
             : 'pt-16 md:pt-20 md:pl-[76px] lg:pl-60'
         }`}
       >
-        <Suspense fallback={<LoadingState />}>
-          <Outlet />
-        </Suspense>
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<LoadingState />}>
+            <Outlet />
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       {!isAuthPage && hasCurrentAudio && (
@@ -75,6 +79,7 @@ export const MainLayout: React.FC = () => {
       {!isAuthPage && <Footer />}
 
       <AudioEngineHost />
+      <GoogleOAuthCallbackHandler />
       <MaintenanceOverlay />
       <ToastContainer />
     </div>

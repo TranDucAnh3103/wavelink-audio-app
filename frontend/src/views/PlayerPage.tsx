@@ -880,6 +880,21 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     };
   };
 
+  const resolveAutoAdvanceEpisode = (ep: Episode, posSeconds: number): { ep: Episode; pos: number } => {
+    const epDur = ep.duration || ep.endSeconds - ep.startSeconds || 14400;
+    const atEnd = epDur > 0 && posSeconds >= Math.max(1, epDur - 5);
+    if (!atEnd || !Array.isArray(audio.episodes) || audio.episodes.length <= 1) {
+      return { ep, pos: posSeconds };
+    }
+    const idx = audio.episodes.findIndex(
+      (item) => String(item.id) === String(ep.id) || item.episodeNumber === ep.episodeNumber
+    );
+    if (idx !== -1 && idx + 1 < audio.episodes.length) {
+      return { ep: audio.episodes[idx + 1], pos: 0 };
+    }
+    return { ep, pos: posSeconds };
+  };
+
   const handleMasterPlay = () => {
     resumeAudioContextOnGesture();
     if (isEpLocked(activeEp)) {
@@ -893,8 +908,13 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       }
       togglePlay();
     } else {
+      const nextSelection = resolveAutoAdvanceEpisode(activeEp, fallbackPosition);
+      if (isEpLocked(nextSelection.ep)) {
+        handleLockedEpisodeAction('Tập tiếp theo chỉ dành riêng cho thành viên VIP.');
+        return;
+      }
       htmlAudioEngine.primeUserGesture();
-      play(audio, activeEp, fallbackPosition > 0 ? fallbackPosition : undefined);
+      play(audio, nextSelection.ep, nextSelection.pos > 0 ? nextSelection.pos : undefined);
     }
   };
 
@@ -919,21 +939,26 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     const epId = snap?.episodeId || audio.currentEpisodeId;
     const epNum = snap?.episodeNumber || audio.currentEpisodeNumber || 1;
     const targetEp =
-      audio.episodes?.find((e) => (epId && e.id === epId) || e.episodeNumber === epNum) ||
+      audio.episodes?.find((e) => (epId && String(e.id) === String(epId)) || e.episodeNumber === epNum) ||
       audio.episodes?.[0];
     if (targetEp && isEpLocked(targetEp)) {
       handleLockedEpisodeAction('Tập cần nghe tiếp chỉ dành riêng cho thành viên VIP.');
       return;
     }
     if (targetEp) {
-      htmlAudioEngine.primeUserGesture();
       const snapPos =
         snap &&
         (String(snap.episodeId) === String(targetEp.id) || snap.episodeNumber === targetEp.episodeNumber)
           ? snap.positionSeconds
           : 0;
       const bestPos = Math.max(audio.lastPositionSeconds || 0, targetEp.positionSeconds || 0, snapPos);
-      play(audio, targetEp, bestPos > 0 ? bestPos : undefined);
+      const nextSelection = resolveAutoAdvanceEpisode(targetEp, bestPos);
+      if (isEpLocked(nextSelection.ep)) {
+        handleLockedEpisodeAction('Tập tiếp theo chỉ dành riêng cho thành viên VIP.');
+        return;
+      }
+      htmlAudioEngine.primeUserGesture();
+      play(audio, nextSelection.ep, nextSelection.pos > 0 ? nextSelection.pos : undefined);
     }
   };
 

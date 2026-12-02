@@ -19,27 +19,19 @@ import {
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { toast } from '@/components/ui/Toast';
-
-function decodeJwt(token: string) {
-  try {
-    const base64Url = token.split('.')[1];
-    const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-    const jsonPayload = decodeURIComponent(
-      atob(base64)
-        .split('')
-        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
-        .join('')
-    );
-    return JSON.parse(jsonPayload);
-  } catch {
-    return null;
-  }
-}
+import { isMobileApp } from '@/lib/mobileBridge';
+import {
+  buildGoogleOAuthUrl,
+  completeGoogleOAuthLogin,
+  GOOGLE_CLIENT_ID,
+  parseGoogleOAuthHash,
+  startMobileGoogleOAuth,
+} from '@/lib/googleOAuth';
 
 export const AuthPage: React.FC = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { login, register, loginWithGoogle, guestLogin, isLoading } = useAuthStore();
+  const { login, register, guestLogin, isLoading } = useAuthStore();
 
   const [activeTab, setActiveTab] = useState<'login' | 'register'>(() =>
     location.pathname.includes('/register') ? 'register' : 'login'
@@ -49,8 +41,9 @@ export const AuthPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
-    // Tải Google Identity Services script theo nhu cầu chỉ tại trang Đăng nhập / Đăng ký
+    // Trên app Android APK, bỏ qua script GSI popup để mở thẳng trình duyệt mặc định của máy (chọn tài khoản Google có sẵn)
     if (
+      !isMobileApp() &&
       typeof document !== 'undefined' &&
       !(window as any).google?.accounts?.oauth2 &&
       !document.getElementById('google-gsi-client-script')
@@ -64,13 +57,11 @@ export const AuthPage: React.FC = () => {
     }
 
     if (window.location.hash) {
-      const hashParams = new URLSearchParams(window.location.hash.substring(1));
-      const idToken = hashParams.get('id_token');
-      const accessToken = hashParams.get('access_token');
-      if (idToken || accessToken) {
+      const parsed = parseGoogleOAuthHash(window.location.hash);
+      if (parsed && !parsed.error) {
         handleGoogleSuccess({
-          credential: idToken || undefined,
-          accessToken: accessToken || undefined,
+          credential: parsed.idToken,
+          accessToken: parsed.accessToken,
         });
         window.history.replaceState(null, '', window.location.pathname);
       }
@@ -79,45 +70,8 @@ export const AuthPage: React.FC = () => {
   }, []);
 
   const handleGoogleSuccess = async (payload: { credential?: string; accessToken?: string }) => {
-    let name = '';
-    let email = '';
-    let picture = '';
-    let sub = '';
-
-    if (payload.credential) {
-      const claims = decodeJwt(payload.credential);
-      if (claims) {
-        name = claims.name || '';
-        email = claims.email || '';
-        picture = claims.picture || '';
-        sub = claims.sub || '';
-      }
-    }
-
-    if ((!name || !picture) && payload.accessToken) {
-      try {
-        const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${payload.accessToken}` },
-        });
-        if (res.ok) {
-          const info = await res.json();
-          name = info.name || name;
-          email = info.email || email;
-          picture = info.picture || picture;
-          sub = info.sub || sub;
-        }
-      } catch {}
-    }
-
     try {
-      await loginWithGoogle({
-        credential: payload.credential,
-        accessToken: payload.accessToken,
-        name,
-        email,
-        picture,
-        googleId: sub,
-      });
+      const { name } = await completeGoogleOAuthLogin(payload);
       toast.success(`Chào mừng ${name || 'bạn'} đến với WaveLink!`);
       navigate('/home');
     } catch (err: unknown) {
@@ -126,12 +80,19 @@ export const AuthPage: React.FC = () => {
   };
 
   const handleGoogleCustomClick = () => {
+    // Trong Mobile App WebView: mở bằng trình duyệt mặc định (Custom Tabs / Chrome) để tự động hiện tài khoản Google đã đăng nhập trên máy
+    if (isMobileApp()) {
+      if (startMobileGoogleOAuth('login')) {
+        toast.info('Đang mở trình duyệt mặc định để chọn tài khoản Google...');
+        return;
+      }
+    }
+
     const google = (window as any).google;
-    const clientId = '1843465297-bbnnggqpe1s5r82gtvi2h0kli7fves7c.apps.googleusercontent.com';
 
     if (google?.accounts?.oauth2) {
       const tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: clientId,
+        client_id: GOOGLE_CLIENT_ID,
         scope: 'email profile openid',
         callback: (resp: { access_token?: string; error?: string }) => {
           if (resp.access_token) {
@@ -146,9 +107,7 @@ export const AuthPage: React.FC = () => {
     }
 
     const redirectUri = window.location.origin;
-    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${clientId}&redirect_uri=${encodeURIComponent(
-      redirectUri
-    )}&response_type=token%20id_token&scope=openid%20profile%20email&nonce=${Date.now()}&prompt=select_account`;
+    const authUrl = buildGoogleOAuthUrl('login', false, redirectUri);
 
     const popup = window.open(authUrl, 'google_login_popup', 'width=520,height=650,left=200,top=100');
     if (!popup) {
@@ -163,15 +122,13 @@ export const AuthPage: React.FC = () => {
           return;
         }
         if (popup.location.href.includes(redirectUri) && popup.location.hash) {
-          const hashParams = new URLSearchParams(popup.location.hash.substring(1));
-          const idToken = hashParams.get('id_token');
-          const accessToken = hashParams.get('access_token');
+          const parsed = parseGoogleOAuthHash(popup.location.hash);
           clearInterval(checkPopup);
           popup.close();
-          if (idToken || accessToken) {
+          if (parsed && !parsed.error) {
             handleGoogleSuccess({
-              credential: idToken || undefined,
-              accessToken: accessToken || undefined,
+              credential: parsed.idToken,
+              accessToken: parsed.accessToken,
             });
           }
         }

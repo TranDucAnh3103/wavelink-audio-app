@@ -9,7 +9,10 @@ import { SidebarNav } from '@/components/layout/SidebarNav';
 import { ScrollToTopButton } from '@/components/layout/ScrollToTopButton';
 import { AudioEngineHost } from '@/components/layout/AudioEngineHost';
 import { MaintenanceOverlay } from '@/components/common/MaintenanceOverlay';
+import { GoogleOAuthCallbackHandler } from '@/components/common/GoogleOAuthCallbackHandler';
+import { ErrorBoundary } from '@/components/common/ErrorBoundary';
 import { ToastContainer } from '@/components/ui/Toast';
+import { Loader2 } from 'lucide-react';
 import { usePlayerStore } from '@/stores/playerStore';
 import { useScrollDirection } from '@/hooks/useScrollDirection';
 import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
@@ -18,6 +21,19 @@ const MiniPlayer = dynamic(
   () => import('@/components/layout/MiniPlayer').then((m) => m.MiniPlayer),
   { ssr: false }
 );
+
+function PageLoadingFallback() {
+  return (
+    <div className="w-full max-w-6xl mx-auto px-4 md:px-6 min-h-[60vh] flex flex-col items-center justify-center gap-3">
+      <div className="w-11 h-11 rounded-2xl border-2 border-[#111113] bg-[#FFE600] text-[#111113] flex items-center justify-center shadow-comic-sm">
+        <Loader2 className="w-5 h-5 animate-spin" strokeWidth={2.5} />
+      </div>
+      <span className="text-xs font-extrabold text-[var(--ink-secondary)]">
+        Đang tải dữ liệu...
+      </span>
+    </div>
+  );
+}
 
 function ShellBody({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '/';
@@ -61,9 +77,11 @@ function ShellBody({ children }: { children: React.ReactNode }) {
             : 'pt-16 md:pt-20 md:pl-[76px] lg:pl-60'
         }`}
       >
-        <Suspense fallback={null}>
-          {children}
-        </Suspense>
+        <ErrorBoundary resetKey={pathname}>
+          <Suspense fallback={<PageLoadingFallback />}>
+            {children}
+          </Suspense>
+        </ErrorBoundary>
       </main>
 
       {!isAuthPage && hasCurrentAudio && <MiniPlayer />}
@@ -81,6 +99,7 @@ function ShellBody({ children }: { children: React.ReactNode }) {
       )}
 
       <AudioEngineHost />
+      <GoogleOAuthCallbackHandler />
       <MaintenanceOverlay />
       <ToastContainer />
     </div>
@@ -89,7 +108,7 @@ function ShellBody({ children }: { children: React.ReactNode }) {
 
 export function ClientShell({ children }: { children: React.ReactNode }) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<PageLoadingFallback />}>
       <ShellBody>{children}</ShellBody>
     </Suspense>
   );
