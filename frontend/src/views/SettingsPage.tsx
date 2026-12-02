@@ -53,8 +53,13 @@ import {
   useUnreadNotificationCount,
 } from '@/hooks/useNotifications';
 import { externalNotificationService } from '@/services/externalNotificationService';
-
-const GOOGLE_CLIENT_ID = '1843465297-bbnnggqpe1s5r82gtvi2h0kli7fves7c.apps.googleusercontent.com';
+import { isMobileApp } from '@/lib/mobileBridge';
+import {
+  buildGoogleOAuthUrl,
+  completeGoogleOAuthLink,
+  GOOGLE_CLIENT_ID,
+  startMobileGoogleOAuth,
+} from '@/lib/googleOAuth';
 
 export const SettingsPage: React.FC = () => {
   const navigate = useNavigate();
@@ -202,6 +207,13 @@ export const SettingsPage: React.FC = () => {
   };
 
   const handleGoogleLinkClick = () => {
+    if (isMobileApp()) {
+      if (startMobileGoogleOAuth('link')) {
+        toast.info('Đang mở trình duyệt mặc định để chọn tài khoản Google...');
+        return;
+      }
+    }
+
     const google = (window as any).google;
     if (google?.accounts?.oauth2) {
       const tokenClient = google.accounts.oauth2.initTokenClient({
@@ -211,22 +223,8 @@ export const SettingsPage: React.FC = () => {
           if (resp.access_token) {
             try {
               toast.info('Đang liên kết tài khoản Google...');
-              const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                headers: { Authorization: `Bearer ${resp.access_token}` },
-              });
-              if (res.ok) {
-                const info = await res.json();
-                await api.user.linkGoogle(
-                  {
-                    googleId: info.sub,
-                    avatarUrl: info.picture,
-                    email: info.email,
-                  },
-                  isLive
-                );
-                await refreshUser();
-                toast.success('Đã liên kết tài khoản Google thành công!');
-              }
+              await completeGoogleOAuthLink({ accessToken: resp.access_token });
+              toast.success('Đã liên kết tài khoản Google thành công!');
             } catch (err: unknown) {
               toast.error((err as Error).message || 'Lỗi khi liên kết Google');
             }
@@ -236,7 +234,10 @@ export const SettingsPage: React.FC = () => {
         },
       });
       tokenClient.requestAccessToken({ prompt: 'select_account' });
+      return;
     }
+
+    window.location.href = buildGoogleOAuthUrl('link', false);
   };
 
   const handleUpdateName = async () => {

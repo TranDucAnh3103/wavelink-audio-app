@@ -23,6 +23,9 @@ class MediaPlaybackModule(private val reactContext: ReactApplicationContext) :
     companion object {
         var instance: MediaPlaybackModule? = null
 
+        @Volatile
+        var pendingOAuthCallbackUrl: String? = null
+
         fun emitAction(action: String, value: Double? = null) {
             val map = Arguments.createMap().apply {
                 putString("action", action)
@@ -31,6 +34,14 @@ class MediaPlaybackModule(private val reactContext: ReactApplicationContext) :
                 }
             }
             instance?.sendEvent("onMediaAction", map)
+        }
+
+        fun emitOAuthCallback(url: String) {
+            pendingOAuthCallbackUrl = url
+            val map = Arguments.createMap().apply {
+                putString("url", url)
+            }
+            instance?.sendEvent("onOAuthCallback", map)
         }
     }
 
@@ -238,5 +249,41 @@ class MediaPlaybackModule(private val reactContext: ReactApplicationContext) :
             val prefs = reactContext.getSharedPreferences("wavelink_mobile_prefs", Context.MODE_PRIVATE)
             prefs.edit().putBoolean("battery_prompt_dismissed", dismissed).apply()
         } catch (_: Exception) {}
+    }
+
+    @ReactMethod
+    fun consumePendingOAuthCallback(promise: Promise) {
+        try {
+            val url = pendingOAuthCallbackUrl
+            pendingOAuthCallbackUrl = null
+            promise.resolve(url)
+        } catch (_: Exception) {
+            promise.resolve(null)
+        }
+    }
+
+    @ReactMethod
+    fun openAuthBrowser(url: String, promise: Promise) {
+        try {
+            val uri = Uri.parse(url)
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val customTabExtras = android.os.Bundle().apply {
+                    putBinder("android.support.customtabs.extra.SESSION", null)
+                }
+                putExtras(customTabExtras)
+                putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", android.graphics.Color.parseColor("#111113"))
+                putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
+            }
+            val starter = currentActivity
+            if (starter != null) {
+                starter.startActivity(intent)
+            } else {
+                reactContext.startActivity(intent)
+            }
+            promise.resolve(true)
+        } catch (_: Exception) {
+            promise.resolve(false)
+        }
     }
 }

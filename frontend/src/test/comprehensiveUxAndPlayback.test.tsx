@@ -836,6 +836,7 @@ describe('Comprehensive UX, Hero/History Sync, Switching & PWA Lifecycle', () =>
     expect(usePlayerStore.getState().currentTime).toBe(180);
 
     // TC30: Offline queue không cho phép payload 0s ghi đè item > 15s và giữ lại item chưa sync được khi lỗi giữa chừng
+    localStorage.removeItem('offline_progress_queue');
     progressService.enqueueOfflineProgress({
       audioId: 88,
       episodeId: 881,

@@ -223,9 +223,31 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
     return;
   };
 
-  // 4. Hook Google OAuth Popup
+  // 4. Hook Google OAuth Popup (chuyển hướng sang trình duyệt mặc định thay vì trắng trang trong WebView)
+  function postGoogleOAuthToNative(url) {
+    try {
+      var targetUrl = String(url || '');
+      if (!/[?&]state=/i.test(targetUrl)) {
+        targetUrl += (targetUrl.indexOf('?') === -1 ? '?' : '&') + 'state=wavelink_mobile_login';
+      } else {
+        targetUrl = targetUrl.replace(/([?&]state=)wavelink_web_(login|link)/i, '$1wavelink_mobile_$2');
+      }
+      if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'WAVELINK_GOOGLE_OAUTH_START',
+          payload: { url: targetUrl }
+        }));
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
   window.open = function(url) {
     if (url && typeof url === 'string' && url.length > 0) {
+      if (/accounts\.google\.com/i.test(url) && postGoogleOAuthToNative(url)) {
+        return { closed: true, close: function() {}, focus: function() {} };
+      }
       window.location.href = url;
       return window;
     }
@@ -234,11 +256,57 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
       close: function() {},
       focus: function() {},
       location: {
-        set href(val) { window.location.href = val; },
+        set href(val) {
+          if (val && /accounts\.google\.com/i.test(val) && postGoogleOAuthToNative(val)) return;
+          window.location.href = val;
+        },
         get href() { return window.location.href; }
       }
     };
   };
+
+  // 4b. Watchdog chống kẹt màn hình trắng (GSI blank page / DOM rỗng bất thường sau load)
+  function checkBlankScreenHealth() {
+    try {
+      var href = String(window.location && window.location.href ? window.location.href : '');
+      if (/accounts\.google\.com\/(?:gsi|o\/oauth2|v3\/signin)/i.test(href)) {
+        postGoogleOAuthToNative(href);
+        if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'WAVELINK_BLANK_SCREEN',
+            payload: { reason: 'oauth_relay_page' }
+          }));
+        }
+        return;
+      }
+      if (document.readyState !== 'complete') return;
+      var body = document.body;
+      var root = document.getElementById('root') || document.getElementById('app-main') || document.querySelector('main');
+      var textLen = body && body.innerText ? body.innerText.trim().length : 0;
+      var hasVisibleShell = Boolean(
+        document.querySelector('.app-shell, nav, header, [data-testid], button, a, input') ||
+        (root && root.children && root.children.length > 0 && textLen > 0)
+      );
+      if (!hasVisibleShell && textLen === 0) {
+        setTimeout(function() {
+          try {
+            var retryBody = document.body;
+            var retryText = retryBody && retryBody.innerText ? retryBody.innerText.trim().length : 0;
+            var retryShell = Boolean(document.querySelector('.app-shell, nav, header, [data-testid], button, a, input'));
+            if (!retryShell && retryText === 0 && window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+              window.ReactNativeWebView.postMessage(JSON.stringify({
+                type: 'WAVELINK_BLANK_SCREEN',
+                payload: { reason: 'empty_dom' }
+              }));
+            }
+          } catch (err) {}
+        }, 900);
+      }
+    } catch (e) {}
+  }
+  window.addEventListener('load', function() {
+    setTimeout(checkBlankScreenHealth, 3500);
+  });
 
   // 5. Lưu lại các Action Handlers của MediaSession mà WaveLink Web đã đăng ký
   if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
@@ -405,19 +473,66 @@ const INJECTED_MEDIA_BRIDGE_SCRIPT = `
 true;
 `;
 
+function parseOAuthCallbackUrl(callbackUrl: string): {
+  accessToken?: string;
+  credential?: string;
+  state?: string;
+  error?: string;
+} | null {
+  try {
+    const hashIdx = callbackUrl.indexOf('#');
+    const queryIdx = callbackUrl.indexOf('?');
+    const raw =
+      hashIdx !== -1
+        ? callbackUrl.slice(hashIdx + 1)
+        : queryIdx !== -1
+          ? callbackUrl.slice(queryIdx + 1)
+          : '';
+    if (!raw) return null;
+    const params: Record<string, string> = {};
+    for (const part of raw.split('&')) {
+      const eqIdx = part.indexOf('=');
+      if (eqIdx === -1) continue;
+      const k = decodeURIComponent(part.slice(0, eqIdx));
+      const v = decodeURIComponent(part.slice(eqIdx + 1).replace(/\+/g, ' '));
+      if (k) params[k] = v;
+    }
+    if (!params.access_token && !params.id_token && !params.error) {
+      return null;
+    }
+    return {
+      accessToken: params.access_token,
+      credential: params.id_token,
+      state: params.state,
+      error: params.error,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const systemColorScheme = useColorScheme();
   const webViewRef = useRef<WebView>(null);
   const [webViewKey, setWebViewKey] = useState(0);
   const [canGoBack, setCanGoBack] = useState(false);
+  const currentWebUrlRef = useRef(getActiveWebUrl());
   const initialSplashThemeRef = useRef<'light' | 'dark'>(
     systemColorScheme === 'dark' ? 'dark' : 'light'
   );
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>(initialSplashThemeRef.current);
   const [hasLoadError, setHasLoadError] = useState(false);
+  const [isRecoveringWebView, setIsRecoveringWebView] = useState(false);
   const [loadErrorMessage, setLoadErrorMessage] = useState(
     'Không thể kết nối tới WaveLink. Vui lòng kiểm tra Wi-Fi hoặc dữ liệu di động.'
   );
+  const pendingOAuthPayloadRef = useRef<{
+    accessToken?: string;
+    credential?: string;
+    state?: string;
+    error?: string;
+  } | null>(null);
+  const webReadyRef = useRef(false);
 
   // Hiệu ứng Fade + Scale giống hệt PWA vector splash (chạy native driver mượt 60fps)
   const splashFadeAnim = useRef(new Animated.Value(1)).current;
@@ -431,7 +546,6 @@ export default function App() {
   const splashDismissedRef = useRef(false);
   const splashShownAtRef = useRef(Date.now());
   const splashDismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const webReadyRef = useRef(false);
   const hasCheckedPermissionsRef = useRef(false);
 
   const [currentTrack, setCurrentTrack] = useState<MediaMetadata>({
@@ -703,7 +817,61 @@ export default function App() {
     return () => backHandler.remove();
   }, [canGoBack]);
 
-  // Nhận thông điệp từ WaveLink Web (Playback + Theme Sync)
+  const injectOAuthPayloadToWebView = useCallback(
+    (payload: { accessToken?: string; credential?: string; state?: string; error?: string }) => {
+      if (!webViewRef.current) return false;
+      const serialized = JSON.stringify(payload);
+      webViewRef.current.injectJavaScript(`
+        (function() {
+          var payload = ${serialized};
+          var tries = 0;
+          function dispatchNow() {
+            if (window.__wavelinkMobileDispatch) {
+              window.__wavelinkMobileDispatch('googleOAuthCallback', payload);
+              return;
+            }
+            if (tries++ < 25) {
+              setTimeout(dispatchNow, 200);
+            }
+          }
+          dispatchNow();
+        })();
+        true;
+      `);
+      MediaPlayback.flushWebViewStorage();
+      return true;
+    },
+    []
+  );
+
+  const handleOAuthDeepLinkUrl = useCallback(
+    (url: string | null) => {
+      if (!url) return;
+      const parsed = parseOAuthCallbackUrl(url);
+      if (!parsed) return;
+      if (webViewRef.current && webReadyRef.current) {
+        injectOAuthPayloadToWebView(parsed);
+        pendingOAuthPayloadRef.current = null;
+      } else {
+        pendingOAuthPayloadRef.current = parsed;
+      }
+    },
+    [injectOAuthPayloadToWebView]
+  );
+
+  useEffect(() => {
+    void MediaPlayback.consumePendingOAuthCallback().then((pendingUrl) => {
+      if (pendingUrl) {
+        handleOAuthDeepLinkUrl(pendingUrl);
+      }
+    });
+    const oauthSub = MediaPlayback.addOAuthCallbackListener((url) => {
+      handleOAuthDeepLinkUrl(url);
+    });
+    return () => oauthSub.remove();
+  }, [handleOAuthDeepLinkUrl]);
+
+  // Nhận thông điệp từ WaveLink Web (Playback + Theme Sync + Google OAuth + Blank-Screen Guard)
   const handleWebMessage = (event: WebViewMessageEvent) => {
     try {
       const data = JSON.parse(event.nativeEvent.data);
@@ -711,7 +879,33 @@ export default function App() {
 
       if (data.type === 'WAVELINK_APP_READY') {
         webReadyRef.current = true;
+        setHasLoadError(false);
+        setIsRecoveringWebView(false);
+        if (pendingOAuthPayloadRef.current) {
+          injectOAuthPayloadToWebView(pendingOAuthPayloadRef.current);
+          pendingOAuthPayloadRef.current = null;
+        }
         scheduleDismissSplash(false, 0);
+        return;
+      }
+
+      if (data.type === 'WAVELINK_GOOGLE_OAUTH_START') {
+        const authUrl = typeof data.payload?.url === 'string' ? data.payload.url : '';
+        if (authUrl) {
+          void MediaPlayback.openAuthBrowser(authUrl).then((opened) => {
+            if (!opened) {
+              Linking.openURL(authUrl).catch(() => {});
+            }
+          });
+        }
+        return;
+      }
+
+      if (data.type === 'WAVELINK_BLANK_SCREEN') {
+        setHasLoadError(false);
+        setIsRecoveringWebView(true);
+        webReadyRef.current = false;
+        setWebViewKey((k) => k + 1);
         return;
       }
 
@@ -776,11 +970,17 @@ export default function App() {
   const handleLoadEnd = () => {
     MediaPlayback.lockWebViewZoom();
     setHasLoadError(false);
+    setIsRecoveringWebView(false);
+    if (pendingOAuthPayloadRef.current) {
+      injectOAuthPayloadToWebView(pendingOAuthPayloadRef.current);
+      pendingOAuthPayloadRef.current = null;
+    }
     scheduleDismissSplash(false, webReadyRef.current ? 0 : 140);
   };
 
   const handleRetryWebView = () => {
     setHasLoadError(false);
+    setIsRecoveringWebView(false);
     if (webViewRef.current) {
       webViewRef.current.reload();
     } else {
@@ -790,6 +990,8 @@ export default function App() {
 
   const handleResetToHome = () => {
     setHasLoadError(false);
+    setIsRecoveringWebView(true);
+    webReadyRef.current = false;
     setWebViewKey((k) => k + 1);
   };
 
@@ -847,6 +1049,17 @@ export default function App() {
         onShouldStartLoadWithRequest={(request) => {
           const url = request.url || '';
           if (!url || url === 'about:blank') return true;
+          if (/^https?:\/\/accounts\.google\.com\/(?:o\/oauth2|v3\/signin|ServiceLogin)/i.test(url)) {
+            const mobileAuthUrl = /[?&]state=/i.test(url)
+              ? url.replace(/([?&]state=)wavelink_web_(login|link)/i, '$1wavelink_mobile_$2')
+              : `${url}${url.includes('?') ? '&' : '?'}state=wavelink_mobile_login`;
+            void MediaPlayback.openAuthBrowser(mobileAuthUrl).then((opened) => {
+              if (!opened) {
+                Linking.openURL(mobileAuthUrl).catch(() => {});
+              }
+            });
+            return false;
+          }
           if (/^https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(url)) {
             Linking.openURL(url).catch(() => {});
             return false;
@@ -857,30 +1070,52 @@ export default function App() {
           }
           return true;
         }}
-        onNavigationStateChange={(navState: WebViewNavigation) => setCanGoBack(navState.canGoBack)}
+        onNavigationStateChange={(navState: WebViewNavigation) => {
+          setCanGoBack(navState.canGoBack);
+          if (navState.url && navState.url !== 'about:blank') {
+            currentWebUrlRef.current = navState.url;
+          }
+        }}
         onLoadStart={() => {
           MediaPlayback.lockWebViewZoom();
         }}
         onLoadEnd={handleLoadEnd}
         onError={(syntheticEvent) => {
           const desc = syntheticEvent.nativeEvent?.description;
+          const failingUrl = syntheticEvent.nativeEvent?.url;
+          const isMainDoc =
+            !failingUrl ||
+            failingUrl === currentWebUrlRef.current ||
+            failingUrl.startsWith(getActiveWebUrl());
+          if (!isMainDoc) return;
           if (desc) {
             setLoadErrorMessage(`Lỗi mạng: ${desc}`);
           }
+          setIsRecoveringWebView(false);
           setHasLoadError(true);
           scheduleDismissSplash(true);
         }}
         onHttpError={(syntheticEvent) => {
-          if (syntheticEvent.nativeEvent?.statusCode >= 502) {
+          const status = syntheticEvent.nativeEvent?.statusCode ?? 0;
+          const failingUrl = syntheticEvent.nativeEvent?.url || '';
+          const appOrigin = getActiveWebUrl().replace(/\/+$/, '');
+          const isMainDoc =
+            !failingUrl ||
+            failingUrl === currentWebUrlRef.current ||
+            (failingUrl.startsWith(appOrigin) && !failingUrl.includes('/api/'));
+          if (status >= 502 && isMainDoc) {
             setLoadErrorMessage(
-              `Máy chủ tạm thời gián đoạn (HTTP ${syntheticEvent.nativeEvent.statusCode}). Vui lòng thử lại.`
+              `Máy chủ tạm thời gián đoạn (HTTP ${status}). Vui lòng thử lại.`
             );
+            setIsRecoveringWebView(false);
             setHasLoadError(true);
             scheduleDismissSplash(true);
           }
         }}
         renderError={() => renderOfflineFallback()}
         onRenderProcessGone={() => {
+          setIsRecoveringWebView(true);
+          webReadyRef.current = false;
           setWebViewKey((k) => k + 1);
         }}
         pullToRefreshEnabled={true}
@@ -907,6 +1142,25 @@ export default function App() {
       />
 
       {hasLoadError && renderOfflineFallback()}
+
+      {!hasLoadError && isRecoveringWebView && !showSplash && (
+        <View style={[styles.offlineOverlay, { backgroundColor: palette.bg }]}>
+          <View
+            style={[
+              styles.comicCard,
+              { backgroundColor: palette.card, borderColor: palette.border },
+            ]}
+          >
+            <Image source={WAVELINK_ICON} style={styles.offlineLogo} resizeMode="contain" />
+            <Text style={[styles.offlineTitle, { color: palette.ink }]}>
+              Đang tải lại giao diện...
+            </Text>
+            <Text style={[styles.offlineSub, { color: palette.sub }]}>
+              WaveLink đang khôi phục trang để tránh màn hình trắng.
+            </Text>
+          </View>
+        </View>
+      )}
 
       {/* Modal nhắc tối ưu pin theo phong cách Comic PWA (chỉ hiện 1 lần nếu cần) */}
       <Modal

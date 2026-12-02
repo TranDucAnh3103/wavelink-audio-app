@@ -11,14 +11,14 @@ export const APK_DOWNLOAD_LINKS = {
     badge: 'Khuyên dùng',
     subtitle: 'Tối ưu máy đời mới · Dung lượng nhẹ',
     fileName: 'wave-link-release_arm64-v8a.apk',
-    url: 'https://drive.google.com/file/d/1CDeJSe3Y883B-uKtXbrle7rFCYfqHWAF/view?usp=drive_link',
+    url: 'https://drive.google.com/file/d/1tvU3PUScK7fw4jBoEocfgmWZVlZ7_aFk/view?usp=drive_link',
   },
   allCpu: {
     label: 'Tải APK All CPU (Universal)',
     badge: 'Đa kiến trúc',
     subtitle: 'Tương thích mọi dòng máy Android',
     fileName: 'wave-link-release_allCPU.apk',
-    url: 'https://drive.google.com/file/d/12Hs9_oTrs4k07Z-CHgmo5x1cAfi0_f0g/view?usp=drive_link',
+    url: 'https://drive.google.com/file/d/1CZCrG-hRacRNlmGjr-NwdJirc_AYGnS4/view?usp=drive_link',
   },
 } as const;
 

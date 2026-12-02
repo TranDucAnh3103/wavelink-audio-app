@@ -147,4 +147,36 @@ export const MediaPlayback = {
     if (Platform.OS !== 'android') return;
     MediaPlaybackModule?.setDismissedBatteryPrompt?.(Boolean(dismissed));
   },
+
+  async openAuthBrowser(url: string): Promise<boolean> {
+    if (Platform.OS !== 'android' || !MediaPlaybackModule?.openAuthBrowser) {
+      return false;
+    }
+    try {
+      return Boolean(await MediaPlaybackModule.openAuthBrowser(url));
+    } catch {
+      return false;
+    }
+  },
+
+  async consumePendingOAuthCallback(): Promise<string | null> {
+    if (Platform.OS !== 'android' || !MediaPlaybackModule?.consumePendingOAuthCallback) {
+      return null;
+    }
+    try {
+      const res = await MediaPlaybackModule.consumePendingOAuthCallback();
+      return typeof res === 'string' && res.length > 0 ? res : null;
+    } catch {
+      return null;
+    }
+  },
+
+  addOAuthCallbackListener(callback: (url: string) => void) {
+    if (!eventEmitter) return { remove: () => {} };
+    return eventEmitter.addListener('onOAuthCallback', (payload: { url?: string }) => {
+      if (payload?.url) {
+        callback(payload.url);
+      }
+    });
+  },
 };
