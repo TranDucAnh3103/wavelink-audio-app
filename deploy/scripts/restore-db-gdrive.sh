@@ -215,7 +215,11 @@ if [[ "${KEY_STDIN}" == "true" ]]; then
   [[ -d "${KEY_DIR}" && -w "${KEY_DIR}" ]] || KEY_DIR="${TMP_DIR:-/tmp}"
   TMP_KEY="$(mktemp "${KEY_DIR}/wl-age-key.XXXXXX")"
   chmod 600 "${TMP_KEY}"
-  cat > "${TMP_KEY}"
+  sed '1s/^\xef\xbb\xbf//' | tr -d '\r' | grep -oE 'AGE-SECRET-KEY-1[A-Za-z0-9]+' | head -n1 > "${TMP_KEY}" || true
+  if [[ ! -s "${TMP_KEY}" ]]; then
+    echo "ERROR: Không tìm thấy khóa AGE-SECRET-KEY-1... hợp lệ từ stdin." >&2
+    exit 1
+  fi
   KEY_FILE="${TMP_KEY}"
 fi
 
@@ -227,7 +231,11 @@ fi
 command -v age >/dev/null 2>&1 || { echo "ERROR: Thiếu công cụ 'age'" >&2; exit 1; }
 
 if [[ "${VERIFY_ONLY}" == "true" ]]; then
-  TABLES_COUNT="$(age -d -i "${KEY_FILE}" "${BACKUP_FILE}" | gunzip | grep -c '^CREATE TABLE' || true)"
+  TABLES_COUNT="$(age -d -i "${KEY_FILE}" "${BACKUP_FILE}" | gunzip | grep -c '^CREATE TABLE')"
+  if [[ "${TABLES_COUNT}" -lt 1 ]]; then
+    echo "ERROR: Giải mã thành công nhưng không tìm thấy bảng CREATE TABLE nào trong dump." >&2
+    exit 1
+  fi
   echo "Verify OK: giải mã & giải nén thành công, phát hiện ${TABLES_COUNT} bảng CREATE TABLE."
   exit 0
 fi
