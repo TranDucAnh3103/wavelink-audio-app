@@ -198,3 +198,43 @@ Trên máy chủ cá nhân `homeserver310306`, MySQL 8.0 chạy trực tiếp tr
 ### Các bước kích hoạt:
 1. Mở PowerShell tại thư mục dự án và chạy `.\.secrets\gdrive-backup\authorize-gdrive.ps1` để đăng nhập Google 1 lần qua trình duyệt.
 2. Script tự động đẩy `~/.config/rclone/rclone.conf` lên HomeServer, chạy backup mã hóa lần đầu lên `gdrive:WaveLink-Backups/daily/`, và cài cron `0 3 * * *`.
+
+---
+
+## 8. Lệnh Khôi phục Nhanh từ Windows (Không lưu Private Key lên VPS)
+
+Toàn bộ lệnh dưới đây chạy trực tiếp từ PowerShell trên Windows qua SSH `homeserver`. Khi dùng `--key-stdin`, khóa giải mã `AGE-SECRET-KEY-1...` chỉ được truyền qua `stdin` vào `/dev/shm` (`0600`) và **tự động hủy (`shred -u`) ngay khi xong**, không bao giờ lưu khóa bí mật xuống ổ cứng VPS.
+
+```powershell
+# 1. Xem danh sách bản backup đang có trên Google Drive (chưa cần Private Key)
+ssh homeserver "/home/stephen/wavelink-audio-app/deploy/scripts/restore-db-gdrive.sh --list all"
+
+# 2. Kiểm tra toàn vẹn SHA256 của bản mới nhất trên Drive (chưa cần Private Key)
+ssh homeserver "/home/stephen/wavelink-audio-app/deploy/scripts/restore-db-gdrive.sh --from-gdrive latest --tier daily --verify-checksum"
+
+# 3. Trỏ tới file Private Key Age trên máy Windows
+$KEY = "F:\Build\wavelink-audio-app\.secrets\gdrive-backup\wavelink-backup-age-private.key"
+
+# 4A. Kiểm thử giải mã an toàn (không ghi đè DB audio_app thực tế)
+Get-Content $KEY -Raw | ssh homeserver "/home/stephen/wavelink-audio-app/deploy/scripts/restore-db-gdrive.sh --from-gdrive latest --tier daily --key-stdin --verify-only"
+
+# 4B. Khôi phục toàn bộ DB audio_app từ bản mới nhất (script tự tạo pre-backup trước khi nạp)
+Get-Content $KEY -Raw | ssh homeserver "/home/stephen/wavelink-audio-app/deploy/scripts/restore-db-gdrive.sh --from-gdrive latest --tier daily --key-stdin"
+
+# 4C. Khôi phục về một file cụ thể (vd: tuần/tháng hoặc ngày bất kỳ)
+Get-Content $KEY -Raw | ssh homeserver "/home/stephen/wavelink-audio-app/deploy/scripts/restore-db-gdrive.sh --from-gdrive weekly/wavelink_audio_app_2026-12-08_200001.sql.gz.age --key-stdin"
+```
+
+---
+
+## 9. Khôi phục Nhanh qua Discord Không Cần Gõ Lệnh (Bắt buộc OTP Gmail)
+
+Nếu không ngồi trước máy tính Windows, bạn có thể khôi phục trực tiếp trên Discord (kênh `#check-server`, `#lệnh`, hoặc `#wavelink`) — chạy **0 token AI**, giao tiếp qua **IPC mã hóa AES-256-GCM** và kết quả chỉ hiển thị riêng cho bạn (*Ephemeral*):
+
+1. `/backup-list target:wavelink tier:daily` — Xem danh sách các bản backup trên Google Drive.
+2. `/backup-set-key` *(tùy chọn, làm 1 lần)* — Mở popup ẩn nhập **PIN Root 6 số** + **Private Key Age** để lưu mã hóa AES-256-GCM trong Vault của `webhook-bridge` (trên điện thoại không cần lưu file key).
+3. `/backup-restore target:wavelink send_otp:true` — Gửi **mã OTP 6 số** (hiệu lực **5 phút**, khóa 15 phút nếu sai 3 lần) từ OxMail về Gmail cá nhân.
+4. `/backup-restore target:wavelink mode:restore` *(hoặc `mode:verify_only`)* — Mở **popup ẩn** nhập:
+   - **Mã OTP 6 số** vừa nhận trong Gmail.
+   - Xác nhận **`RESTORE`** (hoặc `VERIFY` khi kiểm tra thử).
+   - Khóa `AGE-SECRET-KEY-1...` *(bỏ trống nếu đã lưu bằng `/backup-set-key`)*.
