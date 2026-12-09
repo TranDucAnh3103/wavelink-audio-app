@@ -136,7 +136,7 @@ rclone copy "${OUT_FILE}.sha256" "${RCLONE_REMOTE}:${GDRIVE_FOLDER}/daily/" --re
 if [[ "$(date +%u)" -eq 7 ]]; then
   rclone copy "${OUT_FILE}" "${RCLONE_REMOTE}:${GDRIVE_FOLDER}/weekly/" --retries 3
 fi
-if [[ "$(date +%d)" -eq "01" ]]; then
+if [[ "$(date +%d)" == "01" ]]; then
   rclone copy "${OUT_FILE}" "${RCLONE_REMOTE}:${GDRIVE_FOLDER}/monthly/" --retries 3
 fi
 
