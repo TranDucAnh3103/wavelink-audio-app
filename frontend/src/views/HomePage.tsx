@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import { useStats } from '@/hooks/useStats';
 import { useAudios } from '@/hooks/useAudio';
+import { useMyMembership } from '@/hooks/useMembership';
+import { hasVipFeature } from '@/lib/vipFeatures';
 import { useHomeSummary } from '@/hooks/useHomeSummary';
 import { useRecentHistory } from '@/hooks/useHistory';
 import { useCategories } from '@/hooks/useCategories';
@@ -151,8 +153,9 @@ const HeroSlideCard: React.FC<HeroSlideCardProps> = React.memo(
         togglePlay();
       } else {
         const isVipAudio = Boolean(audio.isVIPOnly || audio.isVipOnly);
-        const totalEps = audio.totalEpisodes || audio.episodes?.length || 1;
-        if (isVipAudio && !isVipOrAdmin && (totalEps <= 1 || (activeEp && activeEp.episodeNumber > 1))) {
+        const freeLimit = audio.freeEpisodesCount !== undefined && audio.freeEpisodesCount !== null ? audio.freeEpisodesCount : 1;
+        const targetEpNum = activeEp?.episodeNumber || 1;
+        if (isVipAudio && !isVipOrAdmin && (freeLimit <= 0 || targetEpNum > freeLimit || Boolean(activeEp?.isLocked))) {
           onRequireVip();
           return;
         }
@@ -316,6 +319,7 @@ export const HomePage: React.FC<HomePageProps> = ({
 }) => {
   const navigate = useNavigate();
   const { user } = useAuthStore();
+  const { data: myMembership } = useMyMembership();
   const {
     currentAudio: playingAudio,
     currentEpisode: playingEpisode,
@@ -908,9 +912,7 @@ export const HomePage: React.FC<HomePageProps> = ({
                     isBuffering={isBuffering}
                     playbackError={playbackError}
                     playbackStatus={playbackStatus}
-                    isVipOrAdmin={
-                      user?.role === 'VIP' || user?.role === 'ADMIN' || user?.membership === 'VIP'
-                    }
+                    isVipOrAdmin={hasVipFeature(user, myMembership, 'vip_audio')}
                     play={play}
                     togglePlay={togglePlay}
                     retryPlayback={retryPlayback}

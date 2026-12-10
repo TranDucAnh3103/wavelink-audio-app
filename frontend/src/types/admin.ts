@@ -42,10 +42,30 @@ export interface AdminOrderList extends Paged<AdminOrder> {
   revenue: { total: number; last30: number; today: number };
 }
 
+export interface AdminUserEntitlement {
+  planId: string;
+  planName: string;
+  features: string[];
+  ytSyncQuota: number;
+  ytSyncUsed: number;
+  ytSyncRemaining: number;
+  ytSyncUnlimited: boolean;
+  activatedAt?: string | null;
+  expiresAt?: string | null;
+}
+
+export interface GrantVipPayload {
+  days?: number;
+  packageId?: string;
+  features?: string[];
+  ytSyncLimit?: number;
+}
+
 export interface AdminUserDetail {
   user: AdminUser;
   vipActive: boolean;
   daysRemaining: number;
+  entitlement?: AdminUserEntitlement;
   stats: {
     listenSeconds: number;
     plays: number;
@@ -159,4 +179,51 @@ export interface ImportStatsResponse {
   dailyLimit: number;
   allowUserImport: boolean;
   items: { userId: number; username: string; role: string; today: number; total: number }[];
+}
+
+export type PlayabilityReasonCode =
+  | 'OK'
+  | 'MEMBERS_ONLY'
+  | 'DELETED_OR_LOST'
+  | 'PRIVATE'
+  | 'RESTRICTED'
+  | 'STREAM_FAILED'
+  | 'BOT_CHECK';
+
+export interface AuditPlayabilityFailedItem {
+  id: number;
+  youtubeVideoId: string;
+  youtubeUrl: string;
+  title: string;
+  author: string;
+  thumbnailUrl?: string;
+  status: string;
+  streamStatus: string;
+  reasonCode: PlayabilityReasonCode | string;
+  reason: string;
+  rawReason?: string;
+  part: number;
+}
+
+export interface AuditPlayabilityRequest {
+  part?: number;
+  partSize?: number;
+  scope?: 'all' | 'active' | 'unchecked' | 'failed';
+  mode?: 'fast' | 'deep';
+  ids?: number[];
+}
+
+export interface AuditPlayabilityResponse {
+  part: number;
+  partSize: number;
+  scope: string;
+  mode: string;
+  totalAudios: number;
+  totalParts: number;
+  rangeStart: number;
+  rangeEnd: number;
+  checked: number;
+  ok: number;
+  failed: number;
+  failedItems: AuditPlayabilityFailedItem[];
 }

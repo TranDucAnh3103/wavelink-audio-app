@@ -113,12 +113,14 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 		audios.GET("/preview-youtube", h.PreviewYouTube)
 		audios.POST("/preview-youtube", h.PreviewYouTube)
 		audios.POST("/classify", h.ClassifyAudioMetadata)
+		audios.GET("/:id/related", h.GetRelatedAudios)
 		audios.GET("/:id", h.GetAudioByID)
 		audios.POST("/import-youtube", middleware.RequireAuth(), h.ImportYouTube)
 		audios.PUT("/:id", middleware.RequireAuth(), h.UpdateAudio)
 		audios.POST("/:id/reclassify", middleware.RequireAuth(), middleware.RequireAdmin(), h.ReclassifyAudio)
-		audios.DELETE("/:id", middleware.RequireAuth(), middleware.RequireAdmin(), h.DeleteAudio)
+		audios.DELETE("/:id", middleware.RequireAuth(), h.DeleteAudio)
 		audios.POST("/:id/refresh", middleware.RequireAuth(), h.RefreshAudio)
+		audios.GET("/:id/youtube-sync-open", middleware.RequireAuth(), h.OpenYouTubeSynced)
 		audios.POST("/:id/stream-token", h.CreateStreamToken)
 		audios.POST("/:id/check-stream", middleware.RequireAuth(), h.CheckAudioStream)
 	}
@@ -194,12 +196,29 @@ type HomeSummaryResponse struct {
 	TopAuthors       []AuthorHighlightSummary `json:"topAuthors"`
 }
 
+func canViewAudioRecord(audio domain.Audio, userID uint, userRole string) bool {
+	st := strings.ToUpper(strings.TrimSpace(audio.Status))
+	switch st {
+	case domain.StatusDeleted:
+		return false
+	case domain.StatusHidden:
+		return userRole == domain.RoleAdmin
+	case domain.StatusPrivate:
+		return userRole == domain.RoleAdmin || (userID > 0 && audio.CreatedBy == userID)
+	default:
+		return true
+	}
+}
+
 // GetHomeSummary returns only compact aggregated slices for HomePage instead of fetching the full catalog.
 func (h *Handler) GetHomeSummary(c *gin.Context) {
+	const publicActiveWhere = "(youtube_videos.status IS NULL OR youtube_videos.status = '' OR youtube_videos.status = 'ACTIVE')"
+
 	var topPopularRaw []domain.Audio
 	if err := h.db.Model(&domain.Audio{}).
 		Preload("Category").
 		Select(catalogAudioSelectColumns).
+		Where(publicActiveWhere).
 		Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
 		Order("COALESCE(vp.v_cnt, 0) DESC, youtube_videos.duration_seconds DESC, youtube_videos.created_at DESC").
 		Limit(3).
@@ -212,6 +231,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 	if err := h.db.Model(&domain.Audio{}).
 		Preload("Category").
 		Select(catalogAudioSelectColumns).
+		Where(publicActiveWhere).
 		Where("youtube_videos.duration_seconds > 0").
 		Order("youtube_videos.duration_seconds DESC, youtube_videos.created_at DESC").
 		Limit(20).
@@ -235,6 +255,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 		Select("youtube_videos.id, youtube_videos.author_name, youtube_videos.channel_id, youtube_videos.thumbnail_url, COALESCE(ep.ep_count, 1) as ep_count, COALESCE(vp.v_cnt, 0) as v_cnt").
 		Joins("LEFT JOIN (SELECT audio_id, COUNT(*) as ep_count FROM episodes GROUP BY audio_id) ep ON ep.audio_id = youtube_videos.id").
 		Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
+		Where(publicActiveWhere).
 		Where("TRIM(COALESCE(NULLIF(youtube_videos.author_name, ''), youtube_videos.channel_id, '')) != ''").
 		Scan(&aggRows).Error; err != nil {
 		response.Internal(c, "Lỗi truy vấn danh sách series và tác giả: "+err.Error())
@@ -365,6 +386,7 @@ func (h *Handler) GetHomeSummary(c *gin.Context) {
 
 func (h *Handler) ListAudios(c *gin.Context) {
 	userID := middleware.GetCurrentUserID(c)
+	userRole := middleware.GetCurrentUserRole(c)
 	search := strings.TrimSpace(c.Query("search"))
 	catIDStr := c.Query("categoryId")
 	tag := strings.TrimSpace(c.Query("tag"))
@@ -438,9 +460,15 @@ func (h *Handler) ListAudios(c *gin.Context) {
 	if status == "favorite" && userID > 0 {
 		query = query.Where("youtube_videos.id IN (SELECT DISTINCT audio_id FROM favorites WHERE user_id = ?)", userID)
 	} else if status == "listening" && userID > 0 {
-		query = query.Where("youtube_videos.id IN (SELECT DISTINCT audio_id FROM listening_progress WHERE user_id = ? AND progress_percent > 0 AND (progress_percent < 95 OR completed = 0))", userID)
+		query = query.Where(
+			"youtube_videos.id IN (SELECT DISTINCT audio_id FROM listening_progress WHERE user_id = ? AND progress_percent > 0 AND (progress_percent < 95 OR completed = 0)) AND youtube_videos.id NOT IN (SELECT audio_id FROM user_audio_states WHERE user_id = ? AND completed_all = 1)",
+			userID, userID,
+		)
 	} else if status == "completed" && userID > 0 {
-		query = query.Where("youtube_videos.id IN (SELECT DISTINCT audio_id FROM listening_progress WHERE user_id = ? AND (progress_percent >= 95 OR completed = 1))", userID)
+		query = query.Where(
+			"(youtube_videos.id IN (SELECT audio_id FROM user_audio_states WHERE user_id = ? AND completed_all = 1) OR youtube_videos.id IN (SELECT DISTINCT audio_id FROM listening_progress WHERE user_id = ? AND (progress_percent >= 95 OR completed = 1)))",
+			userID, userID,
+		)
 	}
 
 	// Lọc theo người tải lên cụ thể (Hỗ trợ URL /library?userId=123 hoặc status=user_123)
@@ -452,12 +480,33 @@ func (h *Handler) ListAudios(c *gin.Context) {
 		filterUserIDStr = strings.TrimPrefix(status, "user_")
 	}
 
+	isViewingOwnUploads := false
 	if filterUserIDStr != "" {
 		if targetUID, err := strconv.ParseUint(filterUserIDStr, 10, 32); err == nil && targetUID > 0 {
 			query = query.Where("youtube_videos.created_by = ?", targetUID)
+			if userID > 0 && uint(targetUID) == userID {
+				isViewingOwnUploads = true
+			}
 		}
 	} else if (status == "my" || c.Query("my") == "true") && userID > 0 {
 		query = query.Where("youtube_videos.created_by = ?", userID)
+		isViewingOwnUploads = true
+	}
+
+	// Visibility rules:
+	// - HIDDEN: admin-hidden, never visible in public/user library
+	// - PRIVATE: owner-hidden from public library, visible to owner in Của tôi or personal lists
+	// - ACTIVE / empty: public
+	if isViewingOwnUploads && userID > 0 {
+		if userRole == domain.RoleAdmin {
+			query = query.Where("(youtube_videos.status IS NULL OR youtube_videos.status = '' OR youtube_videos.status IN (?, ?, ?))", domain.StatusActive, domain.StatusPrivate, domain.StatusHidden)
+		} else {
+			query = query.Where("(youtube_videos.status IS NULL OR youtube_videos.status = '' OR youtube_videos.status IN (?, ?))", domain.StatusActive, domain.StatusPrivate)
+		}
+	} else if (status == "listening" || status == "completed" || status == "favorite") && userID > 0 {
+		query = query.Where("(youtube_videos.status IS NULL OR youtube_videos.status = '' OR youtube_videos.status = ? OR (youtube_videos.status = ? AND youtube_videos.created_by = ?))", domain.StatusActive, domain.StatusPrivate, userID)
+	} else {
+		query = query.Where("(youtube_videos.status IS NULL OR youtube_videos.status = '' OR youtube_videos.status = ?)", domain.StatusActive)
 	}
 
 	// Đếm tổng số bản ghi phù hợp
@@ -591,6 +640,16 @@ func (h *Handler) ListAudios(c *gin.Context) {
 		h.db.Where("user_id = ? AND audio_id IN ?", userID, audioIDs).Find(&favs)
 		for _, f := range favs {
 			favMap[f.AudioID] = true
+		}
+	}
+
+	// Tối ưu N+1: Lấy trạng thái đã xem toàn bộ truyện (user_audio_states) theo batch
+	completedAllMap := make(map[uint]bool)
+	if userID > 0 {
+		var states []domain.UserAudioState
+		h.db.Where("user_id = ? AND audio_id IN ? AND completed_all = ?", userID, audioIDs, true).Find(&states)
+		for _, st := range states {
+			completedAllMap[st.AudioID] = true
 		}
 	}
 
@@ -733,6 +792,10 @@ func (h *Handler) ListAudios(c *gin.Context) {
 		a.CurrentEpisodeID = resume.CurrentEpisodeID
 		a.CurrentEpisodeNumber = resume.CurrentEpisodeNumber
 		a.CurrentEpisodeTitle = resume.CurrentEpisodeTitle
+		if completedAllMap[a.ID] {
+			a.CompletedAll = true
+			a.ProgressPercent = 100
+		}
 
 		// fields=lite: chỉ trả tập đang nghe (đủ cho UI thẻ/hero), không trả toàn bộ episodes
 		if isLite {
@@ -854,9 +917,15 @@ func (h *Handler) sortListeningAudioIDs(userID uint, candidateIDs []uint) []uint
 func (h *Handler) GetAudioByID(c *gin.Context) {
 	id := c.Param("id")
 	userID := middleware.GetCurrentUserID(c)
+	userRole := middleware.GetCurrentUserRole(c)
 
 	var audio domain.Audio
 	if err := h.db.Preload("Category").Preload("Tags").First(&audio, id).Error; err != nil {
+		response.NotFound(c, "Không tìm thấy Audio")
+		return
+	}
+
+	if !canViewAudioRecord(audio, userID, userRole) {
 		response.NotFound(c, "Không tìm thấy Audio")
 		return
 	}
@@ -868,6 +937,7 @@ func (h *Handler) GetAudioByID(c *gin.Context) {
 	} else {
 		currentUser = domain.User{Role: domain.RoleGuest, IsGuest: true, Membership: domain.MembershipFree}
 	}
+	vipAccess := logic.ResolveUserVIPAccess(h.db, currentUser)
 
 	// Lấy danh sách episodes
 	var episodes []domain.Episode
@@ -889,22 +959,29 @@ func (h *Handler) GetAudioByID(c *gin.Context) {
 		return p.EpisodeID
 	})
 
-	// Gắn progress và trạng thái VIP/Khóa vào từng episode (tôn trọng FreeEpisodesCount & kiểm tra hạn VIP)
-	freeLimit := 1
-	if audio.FreeEpisodesCount != nil {
-		freeLimit = *audio.FreeEpisodesCount
+	completedAll := false
+	if userID > 0 {
+		var uState domain.UserAudioState
+		if err := h.db.Where("user_id = ? AND audio_id = ?", userID, audio.ID).Take(&uState).Error; err == nil && uState.CompletedAll {
+			completedAll = true
+		}
 	}
+
+	// Gắn progress và trạng thái VIP/Nghe thử/Khóa từ một nguồn sự thật duy nhất (policy_engine)
 	for i := range episodes {
 		if p, found := progressByEp[episodes[i].ID]; found {
 			episodes[i].Completed = p.Completed
 			episodes[i].ProgressPercent = p.ProgressPercent
 			episodes[i].PositionSeconds = p.PositionSeconds
 		}
-		if audio.IsVIPOnly && (freeLimit == 0 || episodes[i].EpisodeNumber > freeLimit) {
-			episodes[i].IsVIP = true
+		if completedAll {
+			episodes[i].Completed = true
+			episodes[i].ProgressPercent = 100
 		}
-		canAccess, _ := logic.CanAccessEpisode(currentUser, audio, episodes[i])
-		episodes[i].IsLocked = !canAccess
+		ev := logic.EvaluateEpisodeAccess(currentUser, vipAccess, audio, episodes[i])
+		episodes[i].IsVIP = ev.IsVip
+		episodes[i].IsFreePreview = ev.IsFreePreview
+		episodes[i].IsLocked = ev.IsLocked
 	}
 	audio.Episodes = episodes
 	audio.TotalEpisodes = len(episodes)
@@ -928,6 +1005,10 @@ func (h *Handler) GetAudioByID(c *gin.Context) {
 	audio.FormattedPosition = resume.FormattedPosition
 	audio.CurrentEpisodeID = resume.CurrentEpisodeID
 	audio.CurrentEpisodeNumber = resume.CurrentEpisodeNumber
+	if completedAll {
+		audio.CompletedAll = true
+		audio.ProgressPercent = 100
+	}
 	// Lấy số lượt xem (View Count): 1 user nghe >= 15% của 1 tập = 1 view duy nhất, không cộng dồn của 1 user
 	var viewCount int64
 	h.db.Model(&domain.ListeningProgress{}).
@@ -937,6 +1018,150 @@ func (h *Handler) GetAudioByID(c *gin.Context) {
 	audio.ViewCount = viewCount
 
 	response.OK(c, audio, nil)
+}
+
+// GetRelatedAudios scans the full active catalog and returns 4-tier ranked related audios,
+// guaranteeing all sibling parts of the same series (both earlier and later parts) appear first.
+func (h *Handler) GetRelatedAudios(c *gin.Context) {
+	idStr := strings.TrimSpace(c.Param("id"))
+	audioID64, err := strconv.ParseUint(idStr, 10, 32)
+	if err != nil || audioID64 == 0 {
+		response.NotFound(c, "Không tìm thấy Audio")
+		return
+	}
+
+	var current domain.Audio
+	if err := h.db.Preload("Category").Preload("Tags").First(&current, uint(audioID64)).Error; err != nil {
+		response.NotFound(c, "Không tìm thấy Audio")
+		return
+	}
+	current.TagNames = lo.Map(current.Tags, func(t domain.Tag, _ int) string { return t.Name })
+	if current.Category != nil {
+		current.CategoryName = current.Category.Name
+	}
+
+	limit := 60
+	if limitStr := strings.TrimSpace(c.Query("limit")); limitStr != "" {
+		if parsed, convErr := strconv.Atoi(limitStr); convErr == nil && parsed > 0 {
+			if parsed > 120 {
+				parsed = 120
+			}
+			limit = parsed
+		}
+	}
+
+	var candidates []domain.Audio
+	if err := h.db.Model(&domain.Audio{}).
+		Select(catalogAudioSelectColumns).
+		Where("youtube_videos.id != ? AND COALESCE(youtube_videos.status, '') IN (?, ?)", current.ID, "", domain.StatusActive).
+		Find(&candidates).Error; err != nil {
+		response.Internal(c, "Lỗi truy vấn danh sách audio liên quan: "+err.Error())
+		return
+	}
+
+	if len(candidates) == 0 {
+		c.Header("Cache-Control", "public, max-age=15, must-revalidate")
+		response.OK(c, []logic.RelatedAudioMatch{}, gin.H{
+			"total":             0,
+			"seriesCount":       0,
+			"currentPartNumber": nil,
+		})
+		return
+	}
+
+	// Batch-load categories
+	var categories []domain.Category
+	_ = h.db.Find(&categories).Error
+	catByID := make(map[uint]*domain.Category, len(categories))
+	for i := range categories {
+		cat := categories[i]
+		catByID[cat.ID] = &cat
+	}
+
+	// Batch-load tags for all active audios in one join query
+	type audioTagRow struct {
+		AudioID uint   `gorm:"column:audio_id"`
+		TagName string `gorm:"column:tag_name"`
+	}
+	var tagRows []audioTagRow
+	_ = h.db.Table("audio_tags").
+		Select("audio_tags.audio_id as audio_id, tags.name as tag_name").
+		Joins("JOIN tags ON tags.id = audio_tags.tag_id").
+		Scan(&tagRows).Error
+	tagsByAudio := make(map[uint][]string)
+	for _, tr := range tagRows {
+		if tr.AudioID > 0 && tr.TagName != "" {
+			tagsByAudio[tr.AudioID] = append(tagsByAudio[tr.AudioID], tr.TagName)
+		}
+	}
+
+	// Batch-load view counts so non-series tie-breaking uses real popularity
+	type viewRow struct {
+		AudioID uint  `gorm:"column:audio_id"`
+		Views   int64 `gorm:"column:views"`
+	}
+	var viewRows []viewRow
+	_ = h.db.Model(&domain.ListeningProgress{}).
+		Select("audio_id, COUNT(DISTINCT user_id) as views").
+		Where("progress_percent >= 15.0").
+		Group("audio_id").
+		Scan(&viewRows).Error
+	viewsByAudio := make(map[uint]int64, len(viewRows))
+	for _, vr := range viewRows {
+		viewsByAudio[vr.AudioID] = vr.Views
+	}
+
+	for i := range candidates {
+		cid := candidates[i].ID
+		if cat, ok := catByID[candidates[i].CategoryID]; ok {
+			candidates[i].Category = cat
+			candidates[i].CategoryName = cat.Name
+		}
+		if tnames, ok := tagsByAudio[cid]; ok {
+			candidates[i].TagNames = tnames
+		}
+		candidates[i].ViewCount = viewsByAudio[cid]
+	}
+
+	ranked := logic.RankRelatedAudios(current, candidates, limit)
+
+	// Hydrate episode counts and formatted durations only for the returned matches
+	if len(ranked.Matches) > 0 {
+		matchedIDs := make([]uint, 0, len(ranked.Matches))
+		for _, m := range ranked.Matches {
+			matchedIDs = append(matchedIDs, m.Audio.ID)
+		}
+		type epCountRow struct {
+			AudioID uint `gorm:"column:audio_id"`
+			Total   int  `gorm:"column:total"`
+		}
+		var epCounts []epCountRow
+		_ = h.db.Model(&domain.Episode{}).
+			Select("audio_id, COUNT(*) as total").
+			Where("audio_id IN ?", matchedIDs).
+			Group("audio_id").
+			Scan(&epCounts).Error
+		epCountMap := make(map[uint]int, len(epCounts))
+		for _, row := range epCounts {
+			epCountMap[row.AudioID] = row.Total
+		}
+
+		for i := range ranked.Matches {
+			a := &ranked.Matches[i].Audio
+			a.FormattedDuration = logic.FormatDuration(a.TotalDurationSeconds)
+			a.TotalEpisodes = epCountMap[a.ID]
+			if a.TotalEpisodes <= 0 {
+				a.TotalEpisodes = 1
+			}
+		}
+	}
+
+	c.Header("Cache-Control", "public, max-age=15, must-revalidate")
+	response.OK(c, ranked.Matches, gin.H{
+		"total":             len(ranked.Matches),
+		"seriesCount":       ranked.SeriesCount,
+		"currentPartNumber": ranked.CurrentPartNumber,
+	})
 }
 
 func (h *Handler) GetImportQuota(c *gin.Context) {
@@ -960,7 +1185,8 @@ func (h *Handler) GetImportQuota(c *gin.Context) {
 		return
 	}
 
-	isVipOrAdmin := logic.IsActiveVIPOrAdmin(currentUser)
+	vipAccess := logic.ResolveUserVIPAccess(h.db, currentUser)
+	isVipOrAdmin := vipAccess.IsAdmin || vipAccess.HasFeature(domain.FeatureUnlimitedImport)
 
 	now := time.Now()
 	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
@@ -971,7 +1197,7 @@ func (h *Handler) GetImportQuota(c *gin.Context) {
 		Count(&todayCount)
 
 	siteCfg := h.loadSiteConfig()
-	canImport, reason := logic.CanImportYouTubeWithConfig(currentUser, int(todayCount), siteCfg)
+	canImport, reason := logic.CanImportYouTubeWithAccess(currentUser, vipAccess, int(todayCount), siteCfg)
 
 	remaining := siteCfg.FreeImportDailyLimit - int(todayCount)
 	if remaining < 0 {
@@ -1006,7 +1232,8 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 		Count(&todayCount)
 
 	siteCfg := h.loadSiteConfig()
-	if can, msg := logic.CanImportYouTubeWithConfig(currentUser, int(todayCount), siteCfg); !can {
+	vipAccess := logic.ResolveUserVIPAccess(h.db, currentUser)
+	if can, msg := logic.CanImportYouTubeWithAccess(currentUser, vipAccess, int(todayCount), siteCfg); !can {
 		response.Forbidden(c, msg)
 		return
 	}
@@ -1042,11 +1269,35 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 		return
 	}
 
-	// 4. Lấy Metadata từ YouTube (Innertube / oEmbed)
+	// 4. Lấy Metadata từ YouTube (Innertube / oEmbed) & kiểm tra quyền phát công khai
 	meta, err := external.FetchYouTubeMetadata(videoID)
 	if err != nil {
-		response.BadRequest(c, "Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát")
+		msg := strings.TrimSpace(err.Error())
+		if msg == "" {
+			msg = "Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát"
+		}
+		response.BadRequest(c, msg)
 		return
+	}
+
+	verifiedStreamStatus := domain.StreamStatusUnknown
+	var verifiedStreamAt *time.Time
+	verifiedMime := ""
+	if !meta.PlayabilityVerified && h.streamExtractor != nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+		info, extErr := h.streamExtractor.Extract(ctx, videoID)
+		cancel()
+		if extErr != nil {
+			classified := external.ClassifyExtractorError(extErr)
+			response.BadRequest(c, classified.Message)
+			return
+		}
+		nowUTC := time.Now().UTC()
+		verifiedStreamStatus = domain.StreamStatusOK
+		verifiedStreamAt = &nowUTC
+		if info != nil {
+			verifiedMime = info.MIME
+		}
 	}
 
 	// 5. Suy luận thời lượng (Duration Inference)
@@ -1106,6 +1357,9 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 			TotalDurationSeconds: duration,
 			CategoryID:           categoryID,
 			Status:               domain.StatusActive,
+			StreamStatus:         verifiedStreamStatus,
+			StreamCheckedAt:      verifiedStreamAt,
+			AudioMime:            verifiedMime,
 			IsVIPOnly:            isVIPOnly,
 			FreeEpisodesCount:    &freeCount,
 			CreatedBy:            currentUser.ID, // Ghi nhận ID người nhập
@@ -1223,15 +1477,29 @@ func (h *Handler) UpdateAudio(c *gin.Context) {
 		updates["category_id"] = req.CategoryID
 	}
 	if req.Status != "" {
-		updates["status"] = req.Status
-	}
-	if req.IsVIPOnly != nil {
-		updates["is_vip_only"] = *req.IsVIPOnly
-	}
-	if req.FreeEpisodesCount != nil {
-		updates["free_episodes_count"] = *req.FreeEpisodesCount
+		nextStatus := strings.ToUpper(strings.TrimSpace(req.Status))
+		if userRole != domain.RoleAdmin {
+			if strings.EqualFold(audio.Status, domain.StatusHidden) {
+				response.Forbidden(c, "Audio này đang bị quản trị viên ẩn, bạn không thể thay đổi trạng thái hiển thị")
+				return
+			}
+			if nextStatus != domain.StatusActive && nextStatus != domain.StatusPrivate {
+				response.BadRequest(c, "Trạng thái không hợp lệ (chỉ hỗ trợ ACTIVE hoặc PRIVATE)")
+				return
+			}
+		} else if nextStatus != domain.StatusActive && nextStatus != domain.StatusPrivate && nextStatus != domain.StatusHidden {
+			response.BadRequest(c, "Trạng thái không hợp lệ")
+			return
+		}
+		updates["status"] = nextStatus
 	}
 	if userRole == domain.RoleAdmin {
+		if req.IsVIPOnly != nil {
+			updates["is_vip_only"] = *req.IsVIPOnly
+		}
+		if req.FreeEpisodesCount != nil {
+			updates["free_episodes_count"] = *req.FreeEpisodesCount
+		}
 		if req.ThumbnailURL != nil {
 			updates["thumbnail_url"] = strings.TrimSpace(*req.ThumbnailURL)
 		}
@@ -1266,8 +1534,8 @@ func (h *Handler) UpdateAudio(c *gin.Context) {
 		}
 	}
 
-	// Đồng bộ trạng thái VIP và số tập miễn phí của các tập
-	if req.IsVIPOnly != nil || req.FreeEpisodesCount != nil {
+	// Đồng bộ trạng thái VIP và số tập miễn phí của các tập (chỉ ADMIN)
+	if userRole == domain.RoleAdmin && (req.IsVIPOnly != nil || req.FreeEpisodesCount != nil) {
 		vipOnly := audio.IsVIPOnly
 		if req.IsVIPOnly != nil {
 			vipOnly = *req.IsVIPOnly
@@ -1355,12 +1623,17 @@ func (h *Handler) DeleteAudio(c *gin.Context) {
 			return fmt.Errorf("lỗi xóa yêu thích: %w", err)
 		}
 
-		// 5. Xóa các tập logic (episodes) liên quan
+		// 5. Xóa trạng thái audio theo user (user_audio_states)
+		if err := tx.Exec("DELETE FROM user_audio_states WHERE audio_id = ?", audio.ID).Error; err != nil {
+			return fmt.Errorf("lỗi xóa trạng thái người dùng: %w", err)
+		}
+
+		// 6. Xóa các tập logic (episodes) liên quan
 		if err := tx.Exec("DELETE FROM episodes WHERE audio_id = ?", audio.ID).Error; err != nil {
 			return fmt.Errorf("lỗi xóa danh sách tập: %w", err)
 		}
 
-		// 6. Xóa bản ghi audio chính trong bảng youtube_videos
+		// 7. Xóa bản ghi audio chính trong bảng youtube_videos
 		if err := tx.Delete(&audio).Error; err != nil {
 			return fmt.Errorf("lỗi xóa bản ghi audio: %w", err)
 		}
@@ -1428,7 +1701,11 @@ func (h *Handler) PreviewYouTube(c *gin.Context) {
 
 	meta, err := external.FetchYouTubeMetadata(videoID)
 	if err != nil {
-		response.BadRequest(c, "Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát")
+		msg := strings.TrimSpace(err.Error())
+		if msg == "" {
+			msg = "Video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát"
+		}
+		response.BadRequest(c, msg)
 		return
 	}
 
@@ -1476,7 +1753,7 @@ func (h *Handler) CreateStreamToken(c *gin.Context) {
 		response.NotFound(c, "Không tìm thấy Audio")
 		return
 	}
-	if audio.Status != "" && audio.Status != domain.StatusActive {
+	if !canViewAudioRecord(audio, userID, middleware.GetCurrentUserRole(c)) {
 		response.Forbidden(c, "Audio này hiện không khả dụng để phát")
 		return
 	}
@@ -1553,8 +1830,9 @@ func (h *Handler) CreateStreamToken(c *gin.Context) {
 		targetEp = domain.Episode{EpisodeNumber: 1, IsVIP: audio.IsVIPOnly}
 	}
 
-	if can, msg := logic.CanAccessEpisode(currentUser, audio, targetEp); !can {
-		response.Forbidden(c, msg)
+	vipAccess := logic.ResolveUserVIPAccess(h.db, currentUser)
+	if ev := logic.EvaluateEpisodeAccess(currentUser, vipAccess, audio, targetEp); ev.IsLocked {
+		response.Forbidden(c, ev.Reason)
 		return
 	}
 
@@ -1594,6 +1872,52 @@ func (h *Handler) CreateStreamToken(c *gin.Context) {
 		"audioMime":    audio.AudioMime,
 		"quality":      extractOpts.Quality,
 	}, nil)
+}
+
+// OpenYouTubeSynced verifies VIP RBAC + yt_sync quota, consumes 1 credit atomically, and redirects to YouTube at t.
+func (h *Handler) OpenYouTubeSynced(c *gin.Context) {
+	id := c.Param("id")
+	userID := middleware.GetCurrentUserID(c)
+	userRole := middleware.GetCurrentUserRole(c)
+
+	var audio domain.Audio
+	if err := h.db.First(&audio, id).Error; err != nil {
+		response.NotFound(c, "Không tìm thấy Audio")
+		return
+	}
+	if !canViewAudioRecord(audio, userID, userRole) {
+		response.NotFound(c, "Không tìm thấy Audio")
+		return
+	}
+
+	var currentUser domain.User
+	if err := h.db.First(&currentUser, userID).Error; err != nil {
+		response.Unauthorized(c, "Vui lòng đăng nhập để sử dụng tính năng này")
+		return
+	}
+
+	sec := 0
+	if rawT := strings.TrimSpace(c.Query("t")); rawT != "" {
+		if parsed, err := strconv.Atoi(rawT); err == nil && parsed > 0 {
+			sec = parsed
+		}
+	}
+
+	_, allowed, code, msg := logic.ConsumeYouTubeSync(h.db, currentUser, audio.ID, sec)
+	if !allowed {
+		c.JSON(403, gin.H{
+			"success": false,
+			"code":    code,
+			"error":   msg,
+		})
+		return
+	}
+
+	targetURL := fmt.Sprintf("https://www.youtube.com/watch?v=%s", audio.YoutubeVideoID)
+	if sec > 0 {
+		targetURL = fmt.Sprintf("%s&t=%ds", targetURL, sec)
+	}
+	c.Redirect(302, targetURL)
 }
 
 // CheckAudioStream probes whether the audio's YouTube video can be extracted for direct streaming

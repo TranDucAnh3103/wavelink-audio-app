@@ -5,15 +5,25 @@ import { Check, AlertTriangle, Info, X } from 'lucide-react';
 
 export type ToastType = 'success' | 'error' | 'info';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastOptions {
+  action?: ToastAction;
+}
+
 export interface ToastMessage {
   id: string;
   message: string;
   type: ToastType;
+  action?: ToastAction;
 }
 
 interface ToastState {
   toasts: ToastMessage[];
-  addToast: (message: string, type?: ToastType) => void;
+  addToast: (message: string, type?: ToastType, options?: ToastOptions) => void;
   removeToast: (id: string) => void;
   clearAll: () => void;
 }
@@ -24,9 +34,9 @@ let dismissTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
-  addToast: (message, type = 'success') => {
+  addToast: (message, type = 'success', options) => {
     const now = Date.now();
-    if (message === lastToastMessage && now - lastToastTime < 1500) {
+    if (message === lastToastMessage && now - lastToastTime < 1500 && !options?.action) {
       return;
     }
     lastToastMessage = message;
@@ -37,9 +47,9 @@ export const useToastStore = create<ToastState>((set) => ({
     }
 
     const id = Math.random().toString(36).substring(2, 9);
-    set({ toasts: [{ id, message, type }] });
+    set({ toasts: [{ id, message, type, action: options?.action }] });
 
-    const duration = type === 'error' ? 2800 : 2200;
+    const duration = options?.action ? 4000 : type === 'error' ? 2800 : 2200;
     dismissTimer = setTimeout(() => {
       set({ toasts: [] });
     }, duration);
@@ -55,9 +65,12 @@ export const useToastStore = create<ToastState>((set) => ({
 }));
 
 export const toast = {
-  success: (msg: string) => useToastStore.getState().addToast(msg, 'success'),
-  error: (msg: string) => useToastStore.getState().addToast(msg, 'error'),
-  info: (msg: string) => useToastStore.getState().addToast(msg, 'info'),
+  success: (msg: string, options?: ToastOptions) =>
+    useToastStore.getState().addToast(msg, 'success', options),
+  error: (msg: string, options?: ToastOptions) =>
+    useToastStore.getState().addToast(msg, 'error', options),
+  info: (msg: string, options?: ToastOptions) =>
+    useToastStore.getState().addToast(msg, 'info', options),
   dismiss: () => useToastStore.getState().clearAll(),
 };
 
@@ -104,6 +117,19 @@ export const ToastContainer: React.FC = () => {
             <span className="truncate max-w-[240px] sm:max-w-[300px] leading-tight select-none font-bold">
               {t.message}
             </span>
+            {t.action && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  t.action?.onClick();
+                  removeToast(t.id);
+                }}
+                className="px-2 py-0.5 rounded-full bg-[#FFE600] text-[#111113] border border-[#111113] text-[10px] font-black shrink-0 hover:opacity-90"
+              >
+                {t.action.label}
+              </button>
+            )}
             <button
               type="button"
               className="opacity-60 hover:opacity-100 ml-0.5 p-0.5 shrink-0 flex items-center justify-center"

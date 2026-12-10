@@ -912,3 +912,165 @@ func TestGetHomeSummary_GroupsUnicodeAuthorsWithoutHavingErrorAndOrdersSeries(t 
 		t.Fatalf("expected second part in seriesCandidates")
 	}
 }
+
+func TestGetRelatedAudios_FindsAllFiveSeriesPartsAcrossLargeCatalogAndExcludesHidden(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	cat := domain.Category{Name: "Xuyên Không", Slug: "xuyen-khong"}
+	if err := db.Create(&cat).Error; err != nil {
+		t.Fatalf("failed to create category: %v", err)
+	}
+	tagGeneric := domain.Tag{Name: "Full", Slug: "full"}
+	tagSpecific := domain.Tag{Name: "Học Viện", Slug: "hoc-vien"}
+	_ = db.Create(&tagGeneric).Error
+	_ = db.Create(&tagSpecific).Error
+
+	baseTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var seriesIDs []uint
+	// Seed Parts 1, 2, 3 FIRST (oldest, outside newest 60!)
+	for p := 1; p <= 3; p++ {
+		a := domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("serOld%d", p),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=serOld%d", p),
+			Title:                fmt.Sprintf("Học Viện Siêu Phàm - Phần %d", p),
+			Author:               "Thỏ Con Audio",
+			CategoryID:           cat.ID,
+			TotalDurationSeconds: 7200,
+			Status:               domain.StatusActive,
+			CreatedAt:            baseTime.Add(time.Duration(p) * time.Hour),
+		}
+		if err := db.Create(&a).Error; err != nil {
+			t.Fatalf("failed to create old series part %d: %v", p, err)
+		}
+		_ = db.Exec("INSERT INTO audio_tags (audio_id, tag_id) VALUES (?, ?), (?, ?)", a.ID, tagGeneric.ID, a.ID, tagSpecific.ID).Error
+		seriesIDs = append(seriesIDs, a.ID)
+	}
+
+	// Seed 70 newer unrelated audios in the same category so Parts 1..3 fall outside top 60 newest
+	for i := 1; i <= 70; i++ {
+		a := domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("noise%03d", i),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=noise%03d", i),
+			Title:                fmt.Sprintf("Xuyên Không Truyện Ngẫu Nhiên Số %d", i),
+			Author:               fmt.Sprintf("Kênh Khác %d", i),
+			CategoryID:           cat.ID,
+			TotalDurationSeconds: 3600,
+			Status:               domain.StatusActive,
+			CreatedAt:            baseTime.Add(time.Duration(10+i) * time.Hour),
+		}
+		if err := db.Create(&a).Error; err != nil {
+			t.Fatalf("failed to create noise audio %d: %v", i, err)
+		}
+	}
+
+	// Seed Parts 4 and 5 later
+	for p := 4; p <= 5; p++ {
+		a := domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("serNew%d", p),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=serNew%d", p),
+			Title:                fmt.Sprintf("Học Viện Siêu Phàm - Phần %d", p),
+			Author:               "Thỏ Con Audio",
+			CategoryID:           cat.ID,
+			TotalDurationSeconds: 7200,
+			Status:               domain.StatusActive,
+			CreatedAt:            baseTime.Add(time.Duration(90+p) * time.Hour),
+		}
+		if err := db.Create(&a).Error; err != nil {
+			t.Fatalf("failed to create new series part %d: %v", p, err)
+		}
+		_ = db.Exec("INSERT INTO audio_tags (audio_id, tag_id) VALUES (?, ?), (?, ?)", a.ID, tagGeneric.ID, a.ID, tagSpecific.ID).Error
+		seriesIDs = append(seriesIDs, a.ID)
+	}
+
+	// Seed a HIDDEN sibling part that must be excluded
+	hiddenPart := domain.Audio{
+		YoutubeVideoID:       "serHidden6",
+		YoutubeURL:           "https://www.youtube.com/watch?v=serHidden6",
+		Title:                "Học Viện Siêu Phàm - Phần 6",
+		Author:               "Thỏ Con Audio",
+		CategoryID:           cat.ID,
+		TotalDurationSeconds: 7200,
+		Status:               domain.StatusHidden,
+		CreatedAt:            baseTime.Add(100 * time.Hour),
+	}
+	_ = db.Create(&hiddenPart).Error
+
+	r := gin.New()
+	h := audio.NewHandler(db)
+	r.GET("/api/v1/audios/:id/related", h.GetRelatedAudios)
+
+	// Query from Part 4 (seriesIDs[3]) -> must return [Part 5, Part 1, Part 2, Part 3] at top
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/audios/%d/related?limit=60", seriesIDs[3]), nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
+	}
+
+	var resp struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			Audio        domain.Audio `json:"audio"`
+			Score        int          `json:"score"`
+			Tier         int          `json:"tier"`
+			PrimaryLabel string       `json:"primaryLabel"`
+			IsSameSeries bool         `json:"isSameSeries"`
+			PartNumber   *int         `json:"partNumber"`
+			PartRelation string       `json:"partRelation"`
+		} `json:"data"`
+		Meta struct {
+			Total             int  `json:"total"`
+			SeriesCount       int  `json:"seriesCount"`
+			CurrentPartNumber *int `json:"currentPartNumber"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid json: %v", err)
+	}
+
+	if resp.Meta.SeriesCount != 4 {
+		t.Fatalf("expected meta.seriesCount=4, got %d", resp.Meta.SeriesCount)
+	}
+	if resp.Meta.CurrentPartNumber == nil || *resp.Meta.CurrentPartNumber != 4 {
+		t.Fatalf("expected meta.currentPartNumber=4, got %v", resp.Meta.CurrentPartNumber)
+	}
+
+	wantSeriesOrder := []uint{seriesIDs[4], seriesIDs[0], seriesIDs[1], seriesIDs[2]}
+	for i, wantID := range wantSeriesOrder {
+		if resp.Data[i].Audio.ID != wantID {
+			t.Fatalf("index %d: expected series audio ID %d, got %d", i, wantID, resp.Data[i].Audio.ID)
+		}
+		if !resp.Data[i].IsSameSeries || resp.Data[i].PrimaryLabel != "Cùng bộ" {
+			t.Fatalf("index %d: expected IsSameSeries=true & Cùng bộ, got %+v", i, resp.Data[i])
+		}
+	}
+	if resp.Data[0].PartRelation != "next" || resp.Data[3].PartRelation != "prev" {
+		t.Fatalf("expected Part 5='next' and Part 3='prev', got %q and %q", resp.Data[0].PartRelation, resp.Data[3].PartRelation)
+	}
+	for _, m := range resp.Data {
+		if m.Audio.ID == hiddenPart.ID {
+			t.Fatalf("hidden audio %d must not appear in related results", hiddenPart.ID)
+		}
+	}
+
+	// Non-existent ID -> 404
+	req404 := httptest.NewRequest(http.MethodGet, "/api/v1/audios/999999/related", nil)
+	w404 := httptest.NewRecorder()
+	r.ServeHTTP(w404, req404)
+	if w404.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing audio, got %d", w404.Code)
+	}
+}

@@ -33,7 +33,7 @@ func setupMembershipTest(t *testing.T) (*gin.Engine, *gorm.DB, *membership.Handl
 	if sqlDB, err := db.DB(); err == nil {
 		sqlDB.SetMaxOpenConns(1)
 	}
-	if err := db.AutoMigrate(&domain.User{}, &domain.MembershipOrder{}, &domain.SystemSetting{}, &domain.Notification{}, &domain.SupportTicket{}, &domain.AdminAuditLog{}); err != nil {
+	if err := db.AutoMigrate(&domain.User{}, &domain.UserEntitlement{}, &domain.MembershipOrder{}, &domain.SystemSetting{}, &domain.Notification{}, &domain.SupportTicket{}, &domain.AdminAuditLog{}); err != nil {
 		t.Fatalf("failed to migrate tables: %v", err)
 	}
 

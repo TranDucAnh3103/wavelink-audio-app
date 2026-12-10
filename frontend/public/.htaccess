@@ -3,7 +3,7 @@
 # - Hỗ trợ Single Page Application (SPA) Routing (React Router v6)
 # - Phục vụ trực tiếp SEO & Agentic Discovery files (robots.txt, sitemap.xml, llms.txt, ai-catalog.json)
 # - Tối ưu bfcache & Browser Caching cho Assets băm tên
-# - Tăng tốc nén Gzip / Brotli & Bảo mật HTTP Headers (CSP linh hoạt Cloudflare Tunnel)
+# - Tăng tốc nén Gzip / Brotli & Bảo mật HTTP Headers (CSP Cloudflare Named Tunnel api-wavelink.stephen.id.vn)
 # ==============================================================================
 
 # ------------------------------------------------------------------------------
@@ -98,7 +98,7 @@ Options -Indexes -MultiViews
   Header always set Referrer-Policy "strict-origin-when-cross-origin"
   Header always set Cross-Origin-Opener-Policy "same-origin-allow-popups"
   Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
-  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://apis.google.com https://www.youtube.com https://s.ytimg.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https://*.trycloudflare.com https://wavelink-audio-app-backend-latest.onrender.com https://*.googlevideo.com; connect-src 'self' https://*.trycloudflare.com wss://*.trycloudflare.com https://wavelink-audio-app-backend-latest.onrender.com wss://wavelink-audio-app-backend-latest.onrender.com https://accounts.google.com https://www.googleapis.com https://noembed.com https://www.youtube.com https://cloudflareinsights.com https://static.cloudflareinsights.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://accounts.google.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self' https://accounts.google.com; frame-ancestors 'self';"
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://apis.google.com https://www.youtube.com https://s.ytimg.com https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https://api-wavelink.stephen.id.vn https://wavelink-audio-app-backend-latest.onrender.com https://*.googlevideo.com; connect-src 'self' https://api-wavelink.stephen.id.vn wss://api-wavelink.stephen.id.vn https://wavelink-audio-app-backend-latest.onrender.com wss://wavelink-audio-app-backend-latest.onrender.com https://accounts.google.com https://www.googleapis.com https://noembed.com https://www.youtube.com https://cloudflareinsights.com https://static.cloudflareinsights.com; frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://accounts.google.com; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self' https://accounts.google.com; frame-ancestors 'self';"
 </IfModule>
 
 # ------------------------------------------------------------------------------

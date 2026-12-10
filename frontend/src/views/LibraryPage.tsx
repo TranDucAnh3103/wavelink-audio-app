@@ -11,8 +11,17 @@ import {
   Play,
   Pause,
   RefreshCw,
+  EyeOff,
 } from 'lucide-react';
-import { useAudios, useToggleFavorite } from '@/hooks/useAudio';
+import {
+  useAudios,
+  useDeleteAudio,
+  useMarkAudioCompleted,
+  useRemoveFromListeningHistory,
+  useToggleAudioVisibility,
+  useToggleFavorite,
+} from '@/hooks/useAudio';
+import { useMyMembership } from '@/hooks/useMembership';
 import { useCategories } from '@/hooks/useCategories';
 import { useTags } from '@/hooks/useTags';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
@@ -28,6 +37,12 @@ import { DEFAULT_PAGE_SIZE } from '@/config/pagination';
 import { AudioListPaginationMeta, getAudioListMeta } from '@/services/audioService';
 import { getOptimizedThumbnailUrl, handleImageFallback } from '@/lib/utils';
 import { buildPlayerPath } from '@/lib/slug';
+import { Modal } from '@/components/ui/Modal';
+import { SwipeableAudioCard } from '@/components/library/SwipeableAudioCard';
+import { QuickEditAudioModal } from '@/components/library/QuickEditAudioModal';
+import { resolveCardSwipeActions, type CardQuickAction } from '@/lib/audioCardActions';
+import { hasVipFeature } from '@/lib/vipFeatures';
+import type { AudioItem } from '@/types';
 import {
   clearLibraryReturnState,
   peekLibraryReturnState,
@@ -51,7 +66,16 @@ export const LibraryPage: React.FC = () => {
         retryPlayback: s.retryPlayback,
       }))
     );
+  const { data: myMembership } = useMyMembership();
   const toggleFavoriteMutation = useToggleFavorite();
+  const deleteAudioMutation = useDeleteAudio();
+  const toggleVisibilityMutation = useToggleAudioVisibility();
+  const markCompletedMutation = useMarkAudioCompleted();
+  const removeHistoryMutation = useRemoveFromListeningHistory();
+
+  const [openSwipeAudioId, setOpenSwipeAudioId] = useState<string | null>(null);
+  const [editingAudio, setEditingAudio] = useState<AudioItem | null>(null);
+  const [deletingAudio, setDeletingAudio] = useState<AudioItem | null>(null);
 
   const urlCategory = searchParams.get('categoryId')
     ? Number(searchParams.get('categoryId'))
@@ -115,6 +139,27 @@ export const LibraryPage: React.FC = () => {
   });
   const [highlightedAudioId, setHighlightedAudioId] = useState<string | null>(null);
   const pageSize = DEFAULT_PAGE_SIZE;
+
+  // Performance-safe global closer: 0 listeners when no swipe tray is open; 1 listener pair while open
+  useEffect(() => {
+    if (!openSwipeAudioId || typeof window === 'undefined') return;
+    const handleScroll = () => setOpenSwipeAudioId(null);
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(`[data-swipe-card-id="${openSwipeAudioId}"]`)) return;
+      setOpenSwipeAudioId(null);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true, capture: true });
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      window.removeEventListener('scroll', handleScroll, true);
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [openSwipeAudioId]);
+
+  useEffect(() => {
+    setOpenSwipeAudioId(null);
+  }, [activeCategory, activeStatus, searchQuery, urlUserId, currentPage]);
 
   const isGuestClientStatusFilter = Boolean(
     (!user || user.isGuest) &&
@@ -349,6 +394,88 @@ export const LibraryPage: React.FC = () => {
     setSearchParams({});
   };
 
+  const swipeContext = isViewingMyStories
+    ? 'my'
+    : activeStatus === 'listening' || activeStatus === 'favorite' || activeStatus === 'completed'
+      ? activeStatus
+      : 'all';
+
+  const handleCardQuickAction = async (audio: AudioItem, action: CardQuickAction) => {
+    switch (action.key) {
+      case 'edit':
+        setEditingAudio(audio);
+        break;
+      case 'toggle_visibility': {
+        const current = String(audio.status || 'ACTIVE').toUpperCase();
+        if (current === 'HIDDEN') {
+          toast.error('Audio này đang bị quản trị viên ẩn');
+          return;
+        }
+        const nextStatus: 'ACTIVE' | 'PRIVATE' = current === 'PRIVATE' ? 'ACTIVE' : 'PRIVATE';
+        try {
+          await toggleVisibilityMutation.mutateAsync({ id: audio.id, nextStatus });
+          toast.success(
+            nextStatus === 'PRIVATE'
+              ? 'Đã ẩn khỏi thư viện chung (chỉ mình bạn thấy ở mục Của tôi)'
+              : 'Đã công khai audio lên thư viện chung',
+            {
+              action: {
+                label: 'Hoàn tác',
+                onClick: () => {
+                  toggleVisibilityMutation.mutate({
+                    id: audio.id,
+                    nextStatus: nextStatus === 'PRIVATE' ? 'ACTIVE' : 'PRIVATE',
+                  });
+                },
+              },
+            }
+          );
+        } catch (err: any) {
+          toast.error(err?.response?.data?.error || 'Không thể đổi trạng thái hiển thị');
+        }
+        break;
+      }
+      case 'delete_audio':
+        setDeletingAudio(audio);
+        break;
+      case 'mark_completed':
+      case 'unmark_completed': {
+        const completed = action.key === 'mark_completed';
+        try {
+          await markCompletedMutation.mutateAsync({ audioId: audio.id, completed });
+          toast.success(
+            completed
+              ? 'Đã đánh dấu hoàn thành toàn bộ truyện'
+              : 'Đã bỏ trạng thái hoàn thành toàn bộ truyện'
+          );
+        } catch (err: any) {
+          toast.error(err?.response?.data?.error || 'Không thể cập nhật trạng thái hoàn thành');
+        }
+        break;
+      }
+      case 'remove_history':
+        try {
+          await removeHistoryMutation.mutateAsync(audio.id);
+          toast.success('Đã xóa khỏi lịch sử & tiến độ nghe của bạn');
+        } catch (err: any) {
+          toast.error(err?.response?.data?.error || 'Không thể xóa khỏi danh sách');
+        }
+        break;
+      case 'remove_favorite':
+        toggleFavoriteMutation.mutate(audio.id, {
+          onSuccess: () => {
+            toast.info('Đã bỏ khỏi danh sách yêu thích', {
+              action: {
+                label: 'Hoàn tác',
+                onClick: () => toggleFavoriteMutation.mutate(audio.id),
+              },
+            });
+          },
+        });
+        break;
+    }
+  };
+
   return (
     <div className="w-full max-w-6xl mx-auto px-4 md:px-6 flex flex-col pb-36 md:pb-28 gap-4 pt-2 fade-in-comic">
       {/* Filter Toolbar */}
@@ -536,17 +663,33 @@ export const LibraryPage: React.FC = () => {
           className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5"
           id="lib-audio-list"
         >
-          {paginatedAudios.map((a) => {
+          {paginatedAudios.map((a, idx) => {
             const isTargetAudio = Boolean(currentAudio && String(currentAudio.id) === String(a.id));
             const isCurrentlyPlaying = Boolean(isTargetAudio && isPlaying);
             const isThisBuffering = Boolean(isTargetAudio && isBuffering && (isPlaying || isRetrying));
             const isThisError = Boolean(isTargetAudio && playbackError && !isThisBuffering);
+            const swipeActions = resolveCardSwipeActions({
+              context: swipeContext,
+              audio: a,
+              user,
+            });
+            const cardStatusUpper = String(a.status || 'ACTIVE').toUpperCase();
             return (
-              <article
+              <SwipeableAudioCard
                 key={a.id}
+                audioId={a.id}
+                actions={swipeActions}
+                isOpen={openSwipeAudioId === String(a.id)}
+                onOpenChange={(open) => setOpenSwipeAudioId(open ? String(a.id) : null)}
+                onAction={(action) => handleCardQuickAction(a, action)}
+                showPeekHint={isViewingMyStories && idx === 0}
+              >
+              <article
                 data-library-audio-id={String(a.id)}
                 data-testid={`library-audio-card-${a.id}`}
                 className={`card-comic card-stretched p-3.5 flex flex-col justify-between gap-3 relative group transition-shadow ${
+                  cardStatusUpper === 'PRIVATE' ? 'opacity-90 border-dashed' : ''
+                } ${
                   highlightedAudioId === String(a.id)
                     ? 'ring-4 ring-[#FFE600] ring-offset-2'
                     : ''
@@ -593,6 +736,16 @@ export const LibraryPage: React.FC = () => {
                           {a.createdBy && user && a.createdBy === user.id && (
                             <span className="badge-comic badge-comic-yellow text-[8px] py-0 px-1 font-black">
                               CỦA TÔI
+                            </span>
+                          )}
+                          {cardStatusUpper === 'PRIVATE' && (
+                            <span className="badge-comic badge-comic-white text-[8px] py-0 px-1 font-black inline-flex items-center gap-0.5">
+                              <EyeOff className="w-2.5 h-2.5" /> RIÊNG TƯ
+                            </span>
+                          )}
+                          {cardStatusUpper === 'HIDDEN' && (
+                            <span className="badge-comic badge-comic-red text-[8px] py-0 px-1 font-black inline-flex items-center gap-0.5">
+                              <EyeOff className="w-2.5 h-2.5" /> ĐÃ ẨN
                             </span>
                           )}
                         </div>
@@ -693,13 +846,10 @@ export const LibraryPage: React.FC = () => {
                           }
                           togglePlay();
                         } else {
-                          const isVipOrAdmin =
-                            user?.role === 'VIP' ||
-                            user?.role === 'ADMIN' ||
-                            user?.membership === 'VIP';
+                          const canPlayVip = hasVipFeature(user, myMembership, 'vip_audio');
                           const isVipAudio = Boolean(a.isVIPOnly || a.isVipOnly);
-                          const totalEps = a.totalEpisodes || a.episodes?.length || 1;
-                          if (isVipAudio && !isVipOrAdmin && totalEps <= 1) {
+                          const freeLimit = a.freeEpisodesCount !== undefined && a.freeEpisodesCount !== null ? a.freeEpisodesCount : 1;
+                          if (isVipAudio && !canPlayVip && freeLimit <= 0) {
                             toast.error(
                               'Nội dung này độc quyền dành riêng cho thành viên VIP. Vui lòng nâng cấp gói!'
                             );
@@ -744,6 +894,7 @@ export const LibraryPage: React.FC = () => {
                   </div>
                 </div>
               </article>
+              </SwipeableAudioCard>
             );
           })}
         </div>
@@ -766,6 +917,37 @@ export const LibraryPage: React.FC = () => {
           }}
         />
       )}
+
+      <QuickEditAudioModal
+        audio={editingAudio}
+        onClose={() => setEditingAudio(null)}
+      />
+
+      <Modal
+        isOpen={Boolean(deletingAudio)}
+        onClose={() => setDeletingAudio(null)}
+        title="Xác nhận xóa audio"
+        confirmText={deleteAudioMutation.isPending ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
+        cancelText="Hủy"
+        isDanger
+        onConfirm={async () => {
+          if (!deletingAudio) return false;
+          try {
+            await deleteAudioMutation.mutateAsync(deletingAudio.id);
+            toast.success('Đã xóa audio khỏi hệ thống');
+            return true;
+          } catch (err: any) {
+            toast.error(err?.response?.data?.error || 'Không thể xóa audio');
+            return false;
+          }
+        }}
+        size="sm"
+      >
+        <p className="text-xs sm:text-sm font-semibold text-[var(--ink-secondary)] leading-relaxed">
+          Bạn có chắc chắn muốn xóa vĩnh viễn{' '}
+          <strong className="text-[var(--ink-primary)]">{deletingAudio?.title}</strong> khỏi hệ thống? Toàn bộ danh sách tập và tiến độ liên quan sẽ bị xóa.
+        </p>
+      </Modal>
     </div>
   );
 };

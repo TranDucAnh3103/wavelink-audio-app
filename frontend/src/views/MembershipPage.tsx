@@ -36,6 +36,7 @@ import { MembershipOrder } from '@/types';
 import { Modal } from '@/components/ui/Modal';
 import { toast } from '@/components/ui/Toast';
 import { formatVND } from '@/lib/utils';
+import { VIP_FEATURE_CATALOG, formatYtSyncLimitLabel } from '@/lib/vipFeatures';
 import { MembershipSkeleton } from '@/components/common/Skeletons';
 
 export const MembershipPage: React.FC = () => {
@@ -588,6 +589,21 @@ export const MembershipPage: React.FC = () => {
                     <p className="text-[11px] font-semibold text-[var(--ink-secondary)] mt-0.5">
                       {pkg.description}
                     </p>
+                    {Array.isArray(pkg.features) && pkg.features.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-2">
+                        {pkg.features.map((fk) => {
+                          const meta = VIP_FEATURE_CATALOG.find((x) => x.key === fk);
+                          if (!meta) return null;
+                          return (
+                            <span key={fk} className="badge-comic badge-comic-white text-[9px] py-0 px-1.5 font-bold">
+                              {fk === 'yt_sync'
+                                ? `Đồng bộ YT: ${formatYtSyncLimitLabel(pkg.ytSyncLimit)}`
+                                : meta.label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
 

@@ -15,14 +15,45 @@ import (
 )
 
 type YouTubeMetadata struct {
-	VideoID           string   `json:"videoId"`
-	Title             string   `json:"title"`
-	Author            string   `json:"author"`
-	ThumbnailURL      string   `json:"thumbnailUrl"`
-	DurationSeconds   int      `json:"durationSeconds"`
-	FormattedDuration string   `json:"formattedDuration"`
-	Description       string   `json:"description"`
-	Keywords          []string `json:"keywords,omitempty"`
+	VideoID             string   `json:"videoId"`
+	Title               string   `json:"title"`
+	Author              string   `json:"author"`
+	ThumbnailURL        string   `json:"thumbnailUrl"`
+	DurationSeconds     int      `json:"durationSeconds"`
+	FormattedDuration   string   `json:"formattedDuration"`
+	Description         string   `json:"description"`
+	Keywords            []string `json:"keywords,omitempty"`
+	PlayabilityVerified bool     `json:"playabilityVerified,omitempty"`
+}
+
+type innertubeProfile struct {
+	clientName    string
+	clientVersion string
+	androidSDKVer int
+	userAgent     string
+}
+
+var innertubeProfiles = []innertubeProfile{
+	{
+		clientName:    "MWEB",
+		clientVersion: "2.20240101.01.00",
+		userAgent:     "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
+	},
+	{
+		clientName:    "TVHTML5",
+		clientVersion: "7.20240101.01.00",
+		userAgent:     "Mozilla/5.0 (SMART-TV; Linux; Tizen 5.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/5.0 TV Safari/538.1",
+	},
+	{
+		clientName:    "ANDROID_TESTSUITE",
+		clientVersion: "1.9",
+		userAgent:     "Google-HTTP-Java-Client/1.43.3 (gzip)",
+	},
+	{
+		clientName:    "WEB",
+		clientVersion: "2.20240101.01.00",
+		userAgent:     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+	},
 }
 
 type oEmbedResponse struct {
@@ -46,8 +77,10 @@ type innertubeClientPayload struct {
 
 type innertubePlayerResponse struct {
 	PlayabilityStatus struct {
-		Status string `json:"status"`
-		Reason string `json:"reason"`
+		Status                    string          `json:"status"`
+		Reason                    string          `json:"reason"`
+		ErrorScreen               json.RawMessage `json:"errorScreen"`
+		PaygatedQualitiesMetadata json.RawMessage `json:"paygatedQualitiesMetadata"`
 	} `json:"playabilityStatus"`
 	VideoDetails struct {
 		VideoID          string   `json:"videoId"`
@@ -56,6 +89,7 @@ type innertubePlayerResponse struct {
 		Author           string   `json:"author"`
 		ShortDescription string   `json:"shortDescription"`
 		Keywords         []string `json:"keywords"`
+		IsLiveContent    bool     `json:"isLiveContent"`
 		Thumbnail        struct {
 			Thumbnails []struct {
 				URL string `json:"url"`
@@ -73,7 +107,15 @@ type innertubePlayerResponse struct {
 	} `json:"microformat"`
 }
 
-// FetchYouTubeMetadata lấy metadata và thời lượng video chính xác 100% bằng đa chiến lược (Multi-strategy)
+func parseInnertubeLengthSeconds(ir innertubePlayerResponse) int {
+	lengthSec, _ := strconv.Atoi(ir.VideoDetails.LengthSeconds)
+	if lengthSec <= 0 {
+		lengthSec, _ = strconv.Atoi(ir.Microformat.PlayerMicroformatRenderer.LengthSeconds)
+	}
+	return lengthSec
+}
+
+// FetchYouTubeMetadata lấy metadata, thời lượng và kiểm tra khả năng phát công khai từ YouTube.
 func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 	trimmedID := strings.TrimSpace(videoID)
 	if trimmedID == "" {
@@ -83,23 +125,33 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 	var title, author, thumb, description string
 	var keywords []string
 	var duration int
+	var playabilityVerified bool
 
 	// Chiến lược 1: Thử gọi YouTube Data API v3 nếu có YOUTUBE_API_KEY
 	if apiKey := os.Getenv("YOUTUBE_API_KEY"); apiKey != "" {
-		if meta, err := fetchYouTubeDataAPI(trimmedID, apiKey); err == nil && meta != nil {
-			if meta.DurationSeconds > 0 {
-				return meta, nil
+		meta, err := fetchYouTubeDataAPI(trimmedID, apiKey)
+		if err != nil {
+			if pErr, ok := err.(*PlayabilityError); ok {
+				return nil, pErr
 			}
+		} else if meta != nil {
 			title = meta.Title
 			author = meta.Author
 			thumb = meta.ThumbnailURL
 			description = meta.Description
 			keywords = append(keywords, meta.Keywords...)
+			if meta.DurationSeconds > 0 {
+				duration = meta.DurationSeconds
+			}
 		}
 	}
 
-	// Chiến lược 2: Gọi YouTube Innertube API v1 (0% quota, không bị chặn bởi Cloudflare/Datacenter trên Render)
-	if meta := fetchInnertubeProfiles(trimmedID); meta != nil {
+	// Chiến lược 2: Luôn chạy YouTube Innertube Player API để kiểm tra quyền phát công khai (chặn hội viên/xóa/riêng tư)
+	meta, pErr := fetchInnertubeWithPlayability(trimmedID)
+	if pErr != nil {
+		return nil, pErr
+	}
+	if meta != nil {
 		if title == "" && meta.Title != "" {
 			title = meta.Title
 		}
@@ -112,17 +164,21 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 		if description == "" && meta.Description != "" {
 			description = meta.Description
 		}
-		if len(meta.Keywords) > 0 {
+		if len(keywords) == 0 && len(meta.Keywords) > 0 {
 			keywords = append(keywords, meta.Keywords...)
 		}
-		if meta.DurationSeconds > 0 {
+		if duration <= 0 && meta.DurationSeconds > 0 {
 			duration = meta.DurationSeconds
 		}
+		playabilityVerified = meta.PlayabilityVerified
 	}
 
-	// Chiến lược 3: Nếu title/author/thumb chưa có, dùng oEmbed (noembed + direct)
+	// Chiến lược 3: Nếu title/author/thumb chưa có, dùng direct oEmbed trước (chặn 404/401/403 trước khi dùng noembed)
 	if title == "" || author == "" || thumb == "" {
-		oembedMeta := fetchOEmbedMetadata(trimmedID)
+		oembedMeta, oembedErr := fetchOEmbedMetadata(trimmedID)
+		if oembedErr != nil {
+			return nil, oembedErr
+		}
 		if oembedMeta != nil {
 			if title == "" && oembedMeta.Title != "" {
 				title = oembedMeta.Title
@@ -149,7 +205,10 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 	// NẾU TẤT CẢ CHIẾN LƯỢC ĐỀU KHÔNG LẤY ĐƯỢC TIÊU ĐỀ THẬT TỪ YOUTUBE:
 	// Video không tồn tại, link bậy bạ hoặc video bị xóa -> BẮT BUỘC BÁO LỖI, KHÔNG TẠO METADATA GIẢ!
 	if title == "" {
-		return nil, fmt.Errorf("video YouTube không tồn tại, ở chế độ riêng tư hoặc không thể phát")
+		return nil, &PlayabilityError{
+			Code:    PlayabilityDeletedOrLost,
+			Message: FormatPlayabilityMessage(PlayabilityDeletedOrLost),
+		}
 	}
 
 	if author == "" {
@@ -165,50 +224,23 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 	}
 
 	return &YouTubeMetadata{
-		VideoID:           trimmedID,
-		Title:             title,
-		Author:            author,
-		ThumbnailURL:      thumb,
-		DurationSeconds:   duration,
-		FormattedDuration: formattedDur,
-		Description:       description,
-		Keywords:          keywords,
+		VideoID:             trimmedID,
+		Title:               title,
+		Author:              author,
+		ThumbnailURL:        thumb,
+		DurationSeconds:     duration,
+		FormattedDuration:   formattedDur,
+		Description:         description,
+		Keywords:            keywords,
+		PlayabilityVerified: playabilityVerified,
 	}, nil
 }
 
-// fetchInnertubeProfiles thử lần lượt các client profile của Innertube để vượt qua mọi rào cản IP/bot-check
-func fetchInnertubeProfiles(videoID string) *YouTubeMetadata {
+// fetchInnertubeWithPlayability kiểm tra Innertube PlayabilityStatus & errorScreen và trả metadata nếu hợp lệ.
+func fetchInnertubeWithPlayability(videoID string) (*YouTubeMetadata, *PlayabilityError) {
 	client := &http.Client{Timeout: 5 * time.Second}
 
-	profiles := []struct {
-		clientName    string
-		clientVersion string
-		androidSDKVer int
-		userAgent     string
-	}{
-		{
-			clientName:    "MWEB",
-			clientVersion: "2.20240101.01.00",
-			userAgent:     "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
-		},
-		{
-			clientName:    "TVHTML5",
-			clientVersion: "7.20240101.01.00",
-			userAgent:     "Mozilla/5.0 (SMART-TV; Linux; Tizen 5.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/5.0 TV Safari/538.1",
-		},
-		{
-			clientName:    "ANDROID_TESTSUITE",
-			clientVersion: "1.9",
-			userAgent:     "Google-HTTP-Java-Client/1.43.3 (gzip)",
-		},
-		{
-			clientName:    "WEB",
-			clientVersion: "2.20240101.01.00",
-			userAgent:     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-		},
-	}
-
-	for _, p := range profiles {
+	for _, p := range innertubeProfiles {
 		payload := innertubeClientPayload{
 			VideoID: videoID,
 		}
@@ -245,14 +277,33 @@ func fetchInnertubeProfiles(videoID string) *YouTubeMetadata {
 			continue
 		}
 
-		// Nếu YouTube báo lỗi video không tồn tại
-		if innertubeResp.PlayabilityStatus.Status == "ERROR" {
-			continue
+		lengthSec := parseInnertubeLengthSeconds(innertubeResp)
+		subreason, hasOffer := ExtractInnertubeErrorSubreason(innertubeResp.PlayabilityStatus.ErrorScreen)
+		if len(innertubeResp.PlayabilityStatus.PaygatedQualitiesMetadata) > 0 {
+			hasOffer = true
 		}
 
-		lengthSec, _ := strconv.Atoi(innertubeResp.VideoDetails.LengthSeconds)
-		if lengthSec <= 0 {
-			lengthSec, _ = strconv.Atoi(innertubeResp.Microformat.PlayerMicroformatRenderer.LengthSeconds)
+		check := ClassifyInnertubePlayability(
+			innertubeResp.PlayabilityStatus.Status,
+			innertubeResp.PlayabilityStatus.Reason,
+			subreason,
+			hasOffer,
+			innertubeResp.VideoDetails.IsLiveContent,
+			lengthSec,
+		)
+
+		// Nếu xác định chắc chắn là video khóa hội viên / bị xóa / mất kênh / riêng tư / giới hạn -> chặn ngay
+		if !check.Playable && !check.Inconclusive {
+			return nil, &PlayabilityError{
+				Code:      check.Code,
+				Message:   check.Message,
+				RawReason: check.RawReason,
+			}
+		}
+
+		if !check.Playable {
+			// Inconclusive (bot-check tạm thời), thử profile tiếp theo
+			continue
 		}
 
 		title := strings.TrimSpace(innertubeResp.VideoDetails.Title)
@@ -267,35 +318,34 @@ func fetchInnertubeProfiles(videoID string) *YouTubeMetadata {
 
 		thumb := ""
 		if len(innertubeResp.VideoDetails.Thumbnail.Thumbnails) > 0 {
-			// Lấy thumbnail chất lượng cao nhất ở cuối mảng
 			thumb = innertubeResp.VideoDetails.Thumbnail.Thumbnails[len(innertubeResp.VideoDetails.Thumbnail.Thumbnails)-1].URL
 		}
 		if thumb == "" {
 			thumb = fmt.Sprintf("https://img.youtube.com/vi/%s/hqdefault.jpg", videoID)
 		}
 
-		// Nếu lấy được lengthSec hoặc title hợp lệ
 		if lengthSec > 0 || title != "" {
 			return &YouTubeMetadata{
-				VideoID:           videoID,
-				Title:             title,
-				Author:            author,
-				ThumbnailURL:      thumb,
-				DurationSeconds:   lengthSec,
-				FormattedDuration: logic.FormatDuration(lengthSec),
-				Description:       strings.TrimSpace(innertubeResp.VideoDetails.ShortDescription),
-				Keywords:          innertubeResp.VideoDetails.Keywords,
-			}
+				VideoID:             videoID,
+				Title:               title,
+				Author:              author,
+				ThumbnailURL:        thumb,
+				DurationSeconds:     lengthSec,
+				FormattedDuration:   logic.FormatDuration(lengthSec),
+				Description:         strings.TrimSpace(innertubeResp.VideoDetails.ShortDescription),
+				Keywords:            innertubeResp.VideoDetails.Keywords,
+				PlayabilityVerified: true,
+			}, nil
 		}
 	}
 
-	return nil
+	return nil, nil
 }
 
-// fetchYouTubeDataAPI gọi Google YouTube Data API v3 nếu có API key
+// fetchYouTubeDataAPI gọi Google YouTube Data API v3 nếu có API key (kèm status để chặn video riêng tư/bị xóa)
 func fetchYouTubeDataAPI(videoID, apiKey string) (*YouTubeMetadata, error) {
 	client := &http.Client{Timeout: 5 * time.Second}
-	apiURL := fmt.Sprintf("https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails&id=%s&key=%s", videoID, apiKey)
+	apiURL := fmt.Sprintf("https://www.googleapis.com/youtube/v3/videos?part=snippet,contentDetails,status&id=%s&key=%s", videoID, apiKey)
 
 	resp, err := client.Get(apiURL)
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -322,6 +372,10 @@ func fetchYouTubeDataAPI(videoID, apiKey string) (*YouTubeMetadata, error) {
 			ContentDetails struct {
 				Duration string `json:"duration"`
 			} `json:"contentDetails"`
+			Status struct {
+				UploadStatus  string `json:"uploadStatus"`
+				PrivacyStatus string `json:"privacyStatus"`
+			} `json:"status"`
 		} `json:"items"`
 	}
 
@@ -330,6 +384,23 @@ func fetchYouTubeDataAPI(videoID, apiKey string) (*YouTubeMetadata, error) {
 	}
 
 	item := data.Items[0]
+	privacy := strings.ToLower(strings.TrimSpace(item.Status.PrivacyStatus))
+	if privacy == "private" {
+		return nil, &PlayabilityError{
+			Code:      PlayabilityPrivate,
+			Message:   FormatPlayabilityMessage(PlayabilityPrivate),
+			RawReason: "data api privacyStatus=private",
+		}
+	}
+	uploadStatus := strings.ToLower(strings.TrimSpace(item.Status.UploadStatus))
+	if uploadStatus == "deleted" || uploadStatus == "rejected" || uploadStatus == "failed" {
+		return nil, &PlayabilityError{
+			Code:      PlayabilityDeletedOrLost,
+			Message:   FormatPlayabilityMessage(PlayabilityDeletedOrLost),
+			RawReason: "data api uploadStatus=" + uploadStatus,
+		}
+	}
+
 	duration := logic.ParseISO8601Duration(item.ContentDetails.Duration)
 	thumb := item.Snippet.Thumbnails.High.URL
 	if thumb == "" {
@@ -348,48 +419,69 @@ func fetchYouTubeDataAPI(videoID, apiKey string) (*YouTubeMetadata, error) {
 	}, nil
 }
 
-// fetchOEmbedMetadata lấy metadata tiêu đề/tác giả từ noembed và direct oEmbed
-func fetchOEmbedMetadata(videoID string) *YouTubeMetadata {
+// fetchOEmbedMetadata ưu tiên direct YouTube oEmbed để bắt 404/401/403 trước khi fallback noembed
+func fetchOEmbedMetadata(videoID string) (*YouTubeMetadata, *PlayabilityError) {
 	client := &http.Client{Timeout: 4 * time.Second}
 
-	// 1. noembed
+	// 1. Direct YouTube oEmbed (không bị cache cũ như noembed)
+	directURL := fmt.Sprintf("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=%s&format=json", videoID)
+	resp, err := client.Get(directURL)
+	if err == nil {
+		statusCode := resp.StatusCode
+		var data oEmbedResponse
+		if statusCode == http.StatusOK {
+			_ = json.NewDecoder(resp.Body).Decode(&data)
+		}
+		_ = resp.Body.Close()
+
+		if statusCode == http.StatusNotFound {
+			return nil, &PlayabilityError{
+				Code:      PlayabilityDeletedOrLost,
+				Message:   FormatPlayabilityMessage(PlayabilityDeletedOrLost),
+				RawReason: "oembed 404",
+			}
+		}
+		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+			return nil, &PlayabilityError{
+				Code:      PlayabilityPrivate,
+				Message:   FormatPlayabilityMessage(PlayabilityPrivate),
+				RawReason: fmt.Sprintf("oembed %d", statusCode),
+			}
+		}
+		if statusCode == http.StatusOK && data.Title != "" {
+			return &YouTubeMetadata{
+				VideoID:      videoID,
+				Title:        data.Title,
+				Author:       data.AuthorName,
+				ThumbnailURL: fmt.Sprintf("https://img.youtube.com/vi/%s/hqdefault.jpg", videoID),
+			}, nil
+		}
+	}
+
+	// 2. Fallback noembed nếu direct oEmbed gặp lỗi mạng tạm thời
 	targetURL := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
 	apiURL := fmt.Sprintf("https://noembed.com/embed?url=%s", targetURL)
 	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
 	if err == nil {
 		req.Header.Set("User-Agent", "WaveLinkAudio/2.0")
 		resp, err := client.Do(req)
-		if err == nil && resp.StatusCode == http.StatusOK {
+		if err == nil {
 			defer resp.Body.Close()
-			var data oEmbedResponse
-			if err := json.NewDecoder(resp.Body).Decode(&data); err == nil && data.Title != "" {
-				return &YouTubeMetadata{
-					VideoID:      videoID,
-					Title:        data.Title,
-					Author:       data.AuthorName,
-					ThumbnailURL: data.ThumbnailURL,
+			if resp.StatusCode == http.StatusOK {
+				var data oEmbedResponse
+				if err := json.NewDecoder(resp.Body).Decode(&data); err == nil && data.Title != "" {
+					return &YouTubeMetadata{
+						VideoID:      videoID,
+						Title:        data.Title,
+						Author:       data.AuthorName,
+						ThumbnailURL: data.ThumbnailURL,
+					}, nil
 				}
 			}
 		}
 	}
 
-	// 2. Direct oEmbed
-	directURL := fmt.Sprintf("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=%s&format=json", videoID)
-	resp, err := client.Get(directURL)
-	if err == nil && resp.StatusCode == http.StatusOK {
-		defer resp.Body.Close()
-		var data oEmbedResponse
-		if err := json.NewDecoder(resp.Body).Decode(&data); err == nil && data.Title != "" {
-			return &YouTubeMetadata{
-				VideoID:      videoID,
-				Title:        data.Title,
-				Author:       data.AuthorName,
-				ThumbnailURL: fmt.Sprintf("https://img.youtube.com/vi/%s/hqdefault.jpg", videoID),
-			}
-		}
-	}
-
-	return nil
+	return nil, nil
 }
 
 func fetchWatchPageDuration(videoID string) int {

@@ -9,6 +9,7 @@ export interface Episode {
   completed?: boolean;
   progressPercent?: number;
   positionSeconds?: number;
+  isFreePreview?: boolean;
   isLocked?: boolean;
   isVip?: boolean;
 }
@@ -28,7 +29,7 @@ export interface AudioItem {
   totalDurationSeconds: number;
   formattedDuration?: string;
   totalEpisodes: number;
-  status?: string; // 'ACTIVE' | 'PLAYING' | 'HIDDEN'
+  status?: string; // 'ACTIVE' | 'PRIVATE' | 'HIDDEN'
   streamStatus?: 'UNKNOWN' | 'OK' | 'FAILED';
   audioMime?: string;
   currentEpisodeId?: number;
@@ -46,6 +47,7 @@ export interface AudioItem {
   updatedAt?: string;
   episodes?: Episode[];
   viewCount?: number;
+  completedAll?: boolean;
 }
 
 export interface AudioFilter {

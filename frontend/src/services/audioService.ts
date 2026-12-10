@@ -10,6 +10,7 @@ import { guestSessionService } from './guestSessionService';
 import { progressService } from './progressService';
 import { reconcileAudioWithLocalSnapshot } from '@/lib/progressSnapshot';
 import { buildHomeSummaryFromAudios } from '@/lib/seriesGrouping';
+import type { RelatedAudioMatch } from '@/lib/relatedAudios';
 import { useAuthStore } from '@/stores/authStore';
 
 export interface AudioListPaginationMeta {
@@ -505,8 +506,17 @@ export const audioService = {
           };
         }
       } catch (err: unknown) {
-        const apiErr = err as { status?: number; message?: string };
-        if (apiErr.status === 400 || (apiErr.message && (apiErr.message.includes('không tồn tại') || apiErr.message.includes('không thể phát')))) {
+        const apiErr = err as { status?: number; message?: string; response?: { status?: number } };
+        const status = apiErr.status ?? apiErr.response?.status;
+        if (
+          status === 400 ||
+          (apiErr.message &&
+            (apiErr.message.includes('không tồn tại') ||
+              apiErr.message.includes('không thể phát') ||
+              apiErr.message.includes('hội viên') ||
+              apiErr.message.includes('riêng tư') ||
+              apiErr.message.includes('đã bị xóa')))
+        ) {
           throw err;
         }
         console.warn('previewYouTube live backend failed, fallback to noembed', err);
@@ -648,8 +658,17 @@ export const audioService = {
           throw new Error(res.data.error?.message || 'Lỗi nhập URL YouTube');
         }
       } catch (err: unknown) {
-        const apiErr = err as { status?: number; message?: string; name?: string };
-        if (apiErr.status === 400 || (apiErr.message && (apiErr.message.includes('không tồn tại') || apiErr.message.includes('không thể phát')))) {
+        const apiErr = err as { status?: number; message?: string; name?: string; response?: { status?: number } };
+        const status = apiErr.status ?? apiErr.response?.status;
+        if (
+          status === 400 ||
+          (apiErr.message &&
+            (apiErr.message.includes('không tồn tại') ||
+              apiErr.message.includes('không thể phát') ||
+              apiErr.message.includes('hội viên') ||
+              apiErr.message.includes('riêng tư') ||
+              apiErr.message.includes('đã bị xóa')))
+        ) {
           throw err;
         }
         const msg = (err as Error).message || '';
@@ -890,5 +909,26 @@ export const audioService = {
       };
     }>(`/audios/${audioId}/check-stream`, undefined, { timeout: 35000 });
     return res.data.data;
+  },
+
+  async getRelatedAudios(
+    id: number | string,
+    isLive = true,
+    limit = 60
+  ): Promise<RelatedAudioMatch[] | null> {
+    if (!isLive || !id) return null;
+    try {
+      const res = await axiosClient.get<{
+        success: boolean;
+        data: RelatedAudioMatch[];
+      }>(`/audios/${id}/related?limit=${limit}`);
+      if (res.data.success && Array.isArray(res.data.data)) {
+        return res.data.data;
+      }
+      return null;
+    } catch (err) {
+      console.warn('getRelatedAudios live API failed, fallback to catalog', err);
+      return null;
+    }
   },
 };

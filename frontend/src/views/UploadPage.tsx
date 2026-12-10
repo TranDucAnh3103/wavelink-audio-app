@@ -241,6 +241,25 @@ export const UploadPage: React.FC = () => {
         throw new Error('Video YouTube không tồn tại hoặc bị lỗi phát');
       }
     } catch (err: unknown) {
+      const apiErr = err as { status?: number; message?: string; response?: { status?: number } };
+      const status = apiErr.status ?? apiErr.response?.status;
+      const msg = apiErr.message || 'Video YouTube không thể phát công khai trên WaveLink.';
+
+      // Nếu backend đã xác định chắc chắn video không phát công khai (400: hội viên, xóa, mất kênh, riêng tư, giới hạn),
+      // tuyệt đối không fallback qua YouTube Iframe để bypass kiểm duyệt!
+      if (
+        status === 400 ||
+        msg.includes('hội viên') ||
+        msg.includes('riêng tư') ||
+        msg.includes('đã bị xóa') ||
+        msg.includes('không thể phát công khai')
+      ) {
+        setUrlError(msg);
+        setPreviewData(null);
+        setDurationInput('');
+        return;
+      }
+
       const probeDur = await resolveYouTubeDurationViaIframe(videoId);
       if (!isMountedRef.current) return;
       if (probeDur > 0) {
@@ -265,7 +284,6 @@ export const UploadPage: React.FC = () => {
           true
         );
       } else {
-        const msg = (err as Error)?.message || 'Video YouTube không tồn tại hoặc không thể phát!';
         setUrlError(msg);
         setPreviewData(null);
         setDurationInput('');

@@ -20,6 +20,7 @@ import (
 
 	"audio-app-backend/config"
 	"audio-app-backend/core/domain"
+	"audio-app-backend/core/logic"
 	"audio-app-backend/infra/external"
 	"audio-app-backend/modules/notification"
 	"audio-app-backend/server/middleware"
@@ -77,6 +78,8 @@ type VIPPackage struct {
 	Discount     string   `json:"discount"`
 	Description  string   `json:"description"`
 	Perks        []string `json:"perks"`
+	Features     []string `json:"features"`
+	YTSyncLimit  int      `json:"ytSyncLimit"` // -1 = unlimited, 0 = none, >0 = cap
 	IsLocked     bool     `json:"isLocked,omitempty"`
 	IsCurrent    bool     `json:"isCurrent,omitempty"`
 	CanUpgrade   bool     `json:"canUpgrade,omitempty"`
@@ -183,18 +186,40 @@ func (h *Handler) GetPaymentSettings() PaymentInfo {
 
 func (h *Handler) GetDynamicPackages() []VIPPackage {
 	if val := h.GetSettingValue("vip_packages"); val != "" {
-		var pkgs []VIPPackage
-		if err := json.Unmarshal([]byte(val), &pkgs); err == nil && len(pkgs) > 0 {
-			for i := range pkgs {
-				if pkgs[i].PriceVND <= 0 && pkgs[i].Amount > 0 {
-					pkgs[i].PriceVND = pkgs[i].Amount
+		type rawPkg struct {
+			VIPPackage
+			RawFeatures    []string `json:"features"`
+			RawYTSyncLimit *int     `json:"ytSyncLimit"`
+		}
+		var rawPkgs []rawPkg
+		if err := json.Unmarshal([]byte(val), &rawPkgs); err == nil && len(rawPkgs) > 0 {
+			pkgs := make([]VIPPackage, len(rawPkgs))
+			for i, rp := range rawPkgs {
+				p := rp.VIPPackage
+				if p.PriceVND <= 0 && p.Amount > 0 {
+					p.PriceVND = p.Amount
 				}
-				if pkgs[i].Amount <= 0 && pkgs[i].PriceVND > 0 {
-					pkgs[i].Amount = pkgs[i].PriceVND
+				if p.Amount <= 0 && p.PriceVND > 0 {
+					p.Amount = p.PriceVND
 				}
-				pkgs[i].IsLocked = false
-				pkgs[i].IsCurrent = false
-				pkgs[i].CanUpgrade = false
+				def := logic.DefaultPolicyForPlan(p.ID, p.DurationDays)
+				limit := def.YTSyncLimit
+				if rp.RawYTSyncLimit != nil {
+					limit = *rp.RawYTSyncLimit
+				}
+				norm := logic.NormalizeVIPPlanPolicy(logic.VIPPlanPolicy{
+					ID:           p.ID,
+					Name:         p.Name,
+					DurationDays: p.DurationDays,
+					Features:     rp.RawFeatures,
+					YTSyncLimit:  limit,
+				})
+				p.Features = norm.Features
+				p.YTSyncLimit = norm.YTSyncLimit
+				p.IsLocked = false
+				p.IsCurrent = false
+				p.CanUpgrade = false
+				pkgs[i] = p
 			}
 			return pkgs
 		}
@@ -213,11 +238,18 @@ var AvailablePackages = []VIPPackage{
 		DurationDays: 30,
 		OriginalCost: 59000,
 		Discount:     "Tiết kiệm 17%",
-		Description:  "Trải nghiệm toàn bộ kho truyện VIP & không giới hạn import",
+		Description:  "Trải nghiệm toàn bộ kho truyện VIP, import không giới hạn & 1.000 lượt đồng bộ YouTube",
+		Features: []string{
+			domain.FeatureVipAudio,
+			domain.FeatureUnlimitedImport,
+			domain.FeatureYtSync,
+			domain.FeatureVipBadge,
+		},
+		YTSyncLimit: 1000,
 		Perks: []string{
 			"Mở khóa 100% truyện độc quyền VIP",
 			"Không giới hạn số lượt import YouTube",
-			"Đồng bộ tiến trình đám mây ưu tiên cao nhất",
+			"Đồng bộ YouTube 2 chiều & mở đúng mốc giờ (1.000 lượt)",
 			"Huy hiệu VIP Member phong cách Manga",
 		},
 	},
@@ -229,11 +261,19 @@ var AvailablePackages = []VIPPackage{
 		DurationDays: 90,
 		OriginalCost: 177000,
 		Discount:     "Tiết kiệm 27% (Khuyên dùng)",
-		Description:  "Tiết kiệm 27% - Đồng bộ tốc độ cao",
+		Description:  "Tiết kiệm 27% - 5.000 lượt đồng bộ YouTube & hỗ trợ ưu tiên",
+		Features: []string{
+			domain.FeatureVipAudio,
+			domain.FeatureUnlimitedImport,
+			domain.FeatureYtSync,
+			domain.FeatureVipBadge,
+			domain.FeaturePrioritySupport,
+		},
+		YTSyncLimit: 5000,
 		Perks: []string{
 			"Mọi đặc quyền của gói VIP 1 Tháng",
-			"Thời lượng kéo dài 90 ngày liên tục",
-			"Cộng dồn thời hạn nếu đang có gói cũ",
+			"Đồng bộ YouTube 2 chiều & mở đúng mốc giờ (5.000 lượt)",
+			"Cộng dồn thời hạn & lượt đồng bộ khi nâng cấp",
 			"Hỗ trợ ưu tiên khi gặp sự cố kỹ thuật",
 		},
 	},
@@ -245,12 +285,20 @@ var AvailablePackages = []VIPPackage{
 		DurationDays: 365,
 		OriginalCost: 708000,
 		Discount:     "Tiết kiệm 44% (Siêu rẻ)",
-		Description:  "Tiết kiệm 44% - Đặc quyền tối cao",
+		Description:  "Tiết kiệm 44% - Đồng bộ YouTube không giới hạn & đặc quyền tối cao",
+		Features: []string{
+			domain.FeatureVipAudio,
+			domain.FeatureUnlimitedImport,
+			domain.FeatureYtSync,
+			domain.FeatureVipBadge,
+			domain.FeaturePrioritySupport,
+		},
+		YTSyncLimit: -1,
 		Perks: []string{
 			"Toàn bộ đặc quyền cao cấp nhất của hệ thống",
+			"Đồng bộ YouTube 2 chiều & mở đúng mốc giờ KHÔNG GIỚI HẠN",
 			"365 ngày VIP không lo gia hạn",
-			"Huy hiệu Gold VIP Độc Bản",
-			"Nhận thông báo sớm nhất khi có audio bom tấn mới",
+			"Huy hiệu Gold VIP Độc Bản & ưu tiên hỗ trợ",
 		},
 	},
 }
@@ -283,9 +331,11 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	mem := rg.Group("/membership")
 	{
 		mem.GET("/packages", h.GetPackages)
+		mem.GET("/feature-catalog", h.GetFeatureCatalog)
 		mem.GET("/payment-info", h.GetPaymentInfo)
 		mem.POST("/payos/webhook", h.PayOSWebhook)
 		mem.GET("/me", middleware.RequireAuth(), h.GetMyMembership)
+		mem.POST("/youtube-sync/consume", middleware.RequireAuth(), h.ConsumeYouTubeSyncQuota)
 		mem.GET("/orders", middleware.RequireAuth(), h.GetMyOrders)
 		mem.POST("/orders", middleware.RequireAuth(), h.CreateOrder)
 		mem.GET("/orders/:orderCode", middleware.RequireAuth(), h.GetOrder)
@@ -542,6 +592,24 @@ func (h *Handler) AdminUpdatePackages(c *gin.Context) {
 			}
 		}
 		p.Perks = cleanPerks
+		if p.Features == nil {
+			p.Features = logic.DefaultPolicyForPlan(p.ID, p.DurationDays).Features
+		} else {
+			p.Features = domain.SanitizeFeatureKeys(p.Features)
+		}
+		hasYtSync := false
+		for _, f := range p.Features {
+			if f == domain.FeatureYtSync {
+				hasYtSync = true
+				break
+			}
+		}
+		if !hasYtSync {
+			p.YTSyncLimit = 0
+		} else if p.YTSyncLimit < -1 || p.YTSyncLimit > 1000000 {
+			response.BadRequest(c, fmt.Sprintf("Hạn mức đồng bộ YouTube của gói '%s' không hợp lệ (-1 hoặc 0..1.000.000)", p.Name))
+			return
+		}
 		p.IsLocked = false
 		p.IsCurrent = false
 		p.CanUpgrade = false
@@ -561,6 +629,7 @@ func (h *Handler) AdminUpdatePackages(c *gin.Context) {
 		response.Internal(c, "Không thể lưu cấu hình gói VIP: "+err.Error())
 		return
 	}
+	logic.InvalidateVIPPlanPolicyCache()
 
 	middleware.RecordAudit(h.db, c, "vip_packages_update", "system", "vip_packages", "Gói VIP", fmt.Sprintf("%d gói", len(cleaned)))
 	response.OK(c, cleaned, nil)
@@ -571,6 +640,7 @@ func (h *Handler) AdminResetPackages(c *gin.Context) {
 		response.Internal(c, "Không thể khôi phục gói VIP mặc định: "+err.Error())
 		return
 	}
+	logic.InvalidateVIPPlanPolicyCache()
 	middleware.RecordAudit(h.db, c, "vip_packages_reset", "system", "vip_packages", "Gói VIP", "Khôi phục mặc định")
 	out := make([]VIPPackage, len(AvailablePackages))
 	copy(out, AvailablePackages)
@@ -763,9 +833,13 @@ func (h *Handler) GetMyMembership(c *gin.Context) {
 			"membership": domain.MembershipFree,
 			"role":       domain.RoleUser,
 		})
+		_ = logic.ClearUserEntitlement(h.db, u.ID)
+		middleware.InvalidateUserAuth(u.ID)
 		u.Membership = domain.MembershipFree
 		u.Role = domain.RoleUser
 	}
+
+	access := logic.ResolveUserVIPAccess(h.db, u)
 
 	daysRemaining := 0
 	if u.VipExpiresAt != nil && u.VipExpiresAt.After(now) {
@@ -803,7 +877,16 @@ func (h *Handler) GetMyMembership(c *gin.Context) {
 		"membership":         u.Membership,
 		"isVip":              isVip,
 		"vipExpiresAt":       u.VipExpiresAt,
+		"vipActivatedAt":     access.ActivatedAt,
 		"daysRemaining":      daysRemaining,
+		"planId":             access.PlanID,
+		"planName":           access.PlanName,
+		"features":           access.Features,
+		"featureCatalog":     domain.AllVIPFeatures(),
+		"ytSyncQuota":        access.YTSyncQuota,
+		"ytSyncUsed":         access.YTSyncUsed,
+		"ytSyncRemaining":    access.YTSyncRemaining,
+		"ytSyncUnlimited":    access.YTSyncUnlimited,
 		"latestOrder":        latestOrderResp,
 		"activePendingOrder": activePendingResp,
 		"latestPaidOrder":    latestPaidResp,
@@ -1239,6 +1322,7 @@ func (h *Handler) completeOrderAndUpgradeVIP(order *domain.MembershipOrder) (*do
 	now := time.Now().UTC()
 	upgraded := false
 	var updatedUser domain.User
+	dynamicPackages := h.GetDynamicPackages()
 
 	var pendingNotif *domain.Notification
 	err := h.db.Transaction(func(tx *gorm.DB) error {
@@ -1280,6 +1364,23 @@ func (h *Handler) completeOrderAndUpgradeVIP(order *domain.MembershipOrder) (*do
 			"membership":     domain.MembershipVIP,
 			"vip_expires_at": &newExpiry,
 		}).Error; err != nil {
+			return err
+		}
+
+		planPolicy := logic.DefaultPolicyForPlan(order.PackageID, order.DurationDays)
+		for _, pkg := range dynamicPackages {
+			if strings.EqualFold(pkg.ID, order.PackageID) {
+				planPolicy = logic.VIPPlanPolicy{
+					ID:           pkg.ID,
+					Name:         pkg.Name,
+					DurationDays: pkg.DurationDays,
+					Features:     pkg.Features,
+					YTSyncLimit:  pkg.YTSyncLimit,
+				}
+				break
+			}
+		}
+		if err := logic.ActivateUserEntitlement(tx, u.ID, planPolicy, nil, nil, newExpiry); err != nil {
 			return err
 		}
 
@@ -1674,6 +1775,7 @@ func (h *Handler) CancelVIP(c *gin.Context) {
 		response.Internal(c, "Lỗi hủy gói VIP")
 		return
 	}
+	_ = logic.ClearUserEntitlement(h.db, userID)
 	middleware.InvalidateUserAuth(userID)
 
 	notif := domain.Notification{
@@ -1688,6 +1790,56 @@ func (h *Handler) CancelVIP(c *gin.Context) {
 	notification.CreateSafeNotification(h.db, notif)
 
 	response.OK(c, gin.H{"message": "Đã hủy gói VIP thành công", "user": u}, nil)
+}
+
+func (h *Handler) GetFeatureCatalog(c *gin.Context) {
+	response.OK(c, domain.AllVIPFeatures(), nil)
+}
+
+func (h *Handler) ConsumeYouTubeSyncQuota(c *gin.Context) {
+	userID := middleware.GetCurrentUserID(c)
+	if userID == 0 {
+		response.Unauthorized(c, "Vui lòng đăng nhập để sử dụng đồng bộ YouTube")
+		return
+	}
+
+	var req struct {
+		AudioID       uint `json:"audioId"`
+		TargetSeconds int  `json:"targetSeconds"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	var u domain.User
+	if err := h.db.First(&u, userID).Error; err != nil {
+		response.NotFound(c, "Người dùng không tồn tại")
+		return
+	}
+
+	access, allowed, code, msg := logic.ConsumeYouTubeSync(h.db, u, req.AudioID, req.TargetSeconds)
+	if !allowed {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success":         false,
+			"error":           msg,
+			"code":            code,
+			"planId":          access.PlanID,
+			"planName":        access.PlanName,
+			"ytSyncQuota":     access.YTSyncQuota,
+			"ytSyncUsed":      access.YTSyncUsed,
+			"ytSyncRemaining": access.YTSyncRemaining,
+			"ytSyncUnlimited": access.YTSyncUnlimited,
+		})
+		return
+	}
+
+	response.OK(c, gin.H{
+		"allowed":         true,
+		"planId":          access.PlanID,
+		"planName":        access.PlanName,
+		"ytSyncQuota":     access.YTSyncQuota,
+		"ytSyncUsed":      access.YTSyncUsed,
+		"ytSyncRemaining": access.YTSyncRemaining,
+		"ytSyncUnlimited": access.YTSyncUnlimited,
+	}, nil)
 }
 
 func (h *Handler) notifyAdmins(title, message, link string) {

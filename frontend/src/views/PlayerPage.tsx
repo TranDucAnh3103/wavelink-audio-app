@@ -38,7 +38,14 @@ import {
   ClipboardPaste,
 } from 'lucide-react';
 import { useAudio, useToggleFavorite } from '@/hooks/useAudio';
+import { useMyMembership } from '@/hooks/useMembership';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
+import {
+  getEpisodeAccessFlags,
+  getYouTubeSyncAccess,
+  hasVipFeature,
+  type YouTubeSyncDenyReason,
+} from '@/lib/vipFeatures';
 import { usePlayerStore, htmlAudioEngine } from '@/stores/playerStore';
 import {
   clearVideoStreamFailed,
@@ -110,14 +117,18 @@ const PlayerYouTubeBadgeLink: React.FC<{
   isTargetAudioPlaying: boolean;
   fallbackPosition: number;
   mutedBtnClass: string;
-  onSyncAndPause: (livePos: number, pct: number) => void;
+  canUseYtSync: boolean;
+  onSyncAndPause: (livePos: number, pct: number, absSec: number) => void;
+  onLockedClick: (absSec: number, formattedAbs: string) => void;
 }> = ({
   youtubeVideoId,
   activeEp,
   isTargetAudioPlaying,
   fallbackPosition,
   mutedBtnClass,
+  canUseYtSync,
   onSyncAndPause,
+  onLockedClick,
 }) => {
   const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
   const epDur = activeEp.duration || activeEp.endSeconds - activeEp.startSeconds || 14400;
@@ -126,13 +137,29 @@ const PlayerYouTubeBadgeLink: React.FC<{
   const formattedAbs = formatTime(absSec, absSec >= 3600);
   const url = buildYouTubeUrlAtTimestamp(youtubeVideoId, absSec);
 
+  if (!canUseYtSync) {
+    return (
+      <button
+        type="button"
+        data-testid="open-youtube-synced-link"
+        onClick={() => onLockedClick(absSec, formattedAbs)}
+        className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold hover:text-[#8338EC] whitespace-nowrap ${mutedBtnClass}`}
+        title="Tính năng mở YouTube đúng mốc thời gian chỉ dành cho thành viên VIP"
+      >
+        <Youtube className="w-3.5 h-3.5 shrink-0 text-[#E63946]" strokeWidth={2.25} />
+        <Lock className="w-3 h-3 shrink-0 text-[#8338EC]" strokeWidth={2.5} />
+        <span>YouTube{absSec > 0 ? ` · ${formattedAbs}` : ''}</span>
+      </button>
+    );
+  }
+
   return (
     <a
       data-testid="open-youtube-synced-link"
       href={url}
       target="_blank"
       rel="noopener noreferrer"
-      onClick={() => onSyncAndPause(pos, pct)}
+      onClick={() => onSyncAndPause(pos, pct, absSec)}
       className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold hover:text-[#E63946] whitespace-nowrap ${mutedBtnClass}`}
       title={
         absSec > 0
@@ -332,12 +359,13 @@ const YtSyncCurrentPositionBox: React.FC<{
   youtubeVideoId?: string;
   isTargetAudioPlaying: boolean;
   fallbackPosition: number;
+  canCopySyncedUrl: boolean;
   onCopy: () => void;
-}> = ({ activeEp, youtubeVideoId, isTargetAudioPlaying, fallbackPosition, onCopy }) => {
+}> = ({ activeEp, youtubeVideoId, isTargetAudioPlaying, fallbackPosition, canCopySyncedUrl, onCopy }) => {
   const pos = useLiveEpisodePosition(isTargetAudioPlaying, fallbackPosition);
   const absSec = getAbsoluteYouTubeSeconds(activeEp, pos);
   const formattedAbs = formatTime(absSec, absSec >= 3600);
-  const hasUrl = Boolean(youtubeVideoId && buildYouTubeUrlAtTimestamp(youtubeVideoId, absSec));
+  const hasUrl = Boolean(canCopySyncedUrl && youtubeVideoId && buildYouTubeUrlAtTimestamp(youtubeVideoId, absSec));
 
   return (
     <div className="card-comic-sm p-3 bg-[var(--surface-accent-soft)] flex flex-col gap-2">
@@ -372,6 +400,13 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { user, isLive } = useAuthStore();
+  const { data: myMembership } = useMyMembership();
+  const [ytPaywallState, setYtPaywallState] = useState<{
+    open: boolean;
+    reason: YouTubeSyncDenyReason;
+    absSec: number;
+    formattedAbs: string;
+  } | null>(null);
 
   const { data: fetchedAudio, isLoading, isError, refetch } = useAudio(id, initialAudio);
   const toggleFavoriteMutation = useToggleFavorite();
@@ -683,64 +718,84 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     const seconds = parseYouTubeTimestampValue(rawT);
     appliedUrlTimestampKeyRef.current = dedupeKey;
 
+    const clearUrlT = () => {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('t');
+      setSearchParams(nextParams, { replace: true });
+    };
+
+    const ytSyncAccess = getYouTubeSyncAccess(user, myMembership);
+    if (!ytSyncAccess.allowed) {
+      clearUrlT();
+      toast.info(
+        ytSyncAccess.reason === 'quota_exceeded'
+          ? 'Bạn đã dùng hết lượt đồng bộ YouTube của gói hiện tại. Vui lòng nâng cấp VIP!'
+          : 'Đồng bộ mốc thời gian YouTube (?t=) chỉ dành cho thành viên VIP!'
+      );
+      return;
+    }
+
     if (seconds !== null && seconds > 0) {
       const mapped = mapAbsoluteSecondsToEpisode(audio, seconds);
       if (mapped) {
-        const updatedAudio = applyMappedPositionToAudioCache(audio, mapped);
-        queryClient.setQueryData(['audio', id], (old: AudioItem | null | undefined) =>
-          old ? applyMappedPositionToAudioCache(old, mapped) : updatedAudio
-        );
-        setYtSyncedInfo({
-          position: mapped.formattedEpisodePos,
-          epNumber: mapped.episode.episodeNumber,
-        });
-        const epIdx = episodesList.findIndex((ep) => ep.id === mapped.episode.id);
-        if (epIdx !== -1) {
-          setEpisodePage(Math.floor(epIdx / DEFAULT_PAGE_SIZE) + 1);
-        }
+        void (async () => {
+          try {
+            const consumeRes = await api.membership.consumeYouTubeSync(audio.id, seconds, isLive);
+            if (!consumeRes.allowed) {
+              toast.error(consumeRes.error || 'Không thể đồng bộ thời gian YouTube');
+              return;
+            }
+          } catch {
+            // Do not block local preview if network transient error
+          }
 
-        const isVipOrAdm =
-          user?.role === 'VIP' || user?.role === 'ADMIN' || user?.membership === 'VIP';
-        const epIsVip = Boolean(audio.isVIPOnly || audio.isVipOnly || mapped.episode.isVip);
-        const freeLimit = audio.freeEpisodesCount !== undefined ? audio.freeEpisodesCount : 1;
-        const locked =
-          !isVipOrAdm &&
-          epIsVip &&
-          (mapped.episode.episodeNumber > freeLimit ||
-            freeLimit === 0 ||
-            Boolean(mapped.episode.isLocked));
+          const updatedAudio = applyMappedPositionToAudioCache(audio, mapped);
+          queryClient.setQueryData(['audio', id], (old: AudioItem | null | undefined) =>
+            old ? applyMappedPositionToAudioCache(old, mapped) : updatedAudio
+          );
+          setYtSyncedInfo({
+            position: mapped.formattedEpisodePos,
+            epNumber: mapped.episode.episodeNumber,
+          });
+          const epIdx = episodesList.findIndex((ep) => ep.id === mapped.episode.id);
+          if (epIdx !== -1) {
+            setEpisodePage(Math.floor(epIdx / DEFAULT_PAGE_SIZE) + 1);
+          }
 
-        if (isTargetAudioPlaying && !locked) {
-          play(updatedAudio, mapped.episode, mapped.positionSeconds);
-        }
+          const canVipAudio = hasVipFeature(user, myMembership, 'vip_audio');
+          const epFlags = getEpisodeAccessFlags(audio, mapped.episode, canVipAudio);
 
-        void syncAudioToYouTubeTimestamp(audio, seconds, isLive)
-          .then(() => {
-            queryClient.invalidateQueries({ queryKey: ['audio'] });
-          })
-          .catch(() => {});
+          if (isTargetAudioPlaying && !epFlags.isLocked) {
+            play(updatedAudio, mapped.episode, mapped.positionSeconds);
+          }
 
-        toast.success(
-          `Đã đồng bộ từ YouTube (${mapped.formattedAbsolute}) → Tập ${mapped.episode.episodeNumber} (${mapped.formattedEpisodePos})`
-        );
+          void syncAudioToYouTubeTimestamp(audio, seconds, isLive)
+            .then(() => {
+              queryClient.invalidateQueries({ queryKey: ['audio'] });
+              queryClient.invalidateQueries({ queryKey: ['my-membership'] });
+            })
+            .catch(() => {});
+
+          toast.success(
+            `Đã đồng bộ từ YouTube (${mapped.formattedAbsolute}) → Tập ${mapped.episode.episodeNumber} (${mapped.formattedEpisodePos})`
+          );
+        })();
       }
     }
 
-    const nextParams = new URLSearchParams(searchParams);
-    nextParams.delete('t');
-    setSearchParams(nextParams, { replace: true });
+    clearUrlT();
   }, [
     audio,
     episodesList,
     id,
     isLive,
     isTargetAudioPlaying,
+    myMembership,
     play,
     queryClient,
     searchParams,
     setSearchParams,
-    user?.membership,
-    user?.role,
+    user,
   ]);
 
   const showSkeletonFallback = useDelayedFallback(isLoading && !audio, 180);
@@ -805,8 +860,9 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     );
   }
 
-  const isVipOrAdmin =
-    user?.role === 'VIP' || user?.role === 'ADMIN' || user?.membership === 'VIP';
+  const canAccessVipAudio = hasVipFeature(user, myMembership, 'vip_audio');
+  const isVipOrAdmin = canAccessVipAudio;
+  const ytSyncAccess = getYouTubeSyncAccess(user, myMembership);
   const isVipAudio = Boolean(audio.isVIPOnly || audio.isVipOnly);
   const isGuest = !user || user.isGuest || user.role === 'GUEST';
 
@@ -828,23 +884,24 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     }
   };
 
-  const isEpLocked = (ep: { episodeNumber: number; isVip?: boolean; isLocked?: boolean }) => {
-    if (isVipOrAdmin) return false;
-    const isVip = isVipAudio || Boolean(ep.isVip);
-    if (!isVip) return false;
-    const freeLimit = audio.freeEpisodesCount !== undefined ? audio.freeEpisodesCount : 1;
-    return ep.episodeNumber > freeLimit || freeLimit === 0 || Boolean(ep.isLocked);
-  };
+  const isEpLocked = (ep: { episodeNumber: number; isVip?: boolean; isFreePreview?: boolean; isLocked?: boolean }) =>
+    getEpisodeAccessFlags(audio, ep, canAccessVipAudio).isLocked;
 
   const handleLockedEpisodeAction = (customMsg?: string) => {
+    const freeLimit =
+      audio.freeEpisodesCount !== undefined && audio.freeEpisodesCount !== null
+        ? Math.max(0, Number(audio.freeEpisodesCount))
+        : 1;
+    const defaultVipMsg =
+      freeLimit <= 0
+        ? 'Truyện này chỉ dành riêng cho thành viên VIP. Vui lòng nâng cấp gói để nghe!'
+        : `Từ Tập ${freeLimit + 1} trở đi chỉ dành riêng cho thành viên VIP. Vui lòng nâng cấp gói để tiếp tục nghe!`;
+
     if (isGuest) {
       toast.info(customMsg || 'Tập VIP chỉ dành cho thành viên. Vui lòng đăng nhập để nghe!');
       navigate('/login');
     } else {
-      toast.error(
-        customMsg ||
-          'Tập 2 trở đi chỉ dành riêng cho thành viên VIP. Vui lòng nâng cấp gói để tiếp tục nghe!'
-      );
+      toast.error(customMsg || defaultVipMsg);
       navigate('/membership');
     }
   };
@@ -1034,7 +1091,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     }
   };
 
-  const handleOpenYouTubeSynced = (livePos?: number, pct?: number) => {
+  const handleOpenYouTubeSynced = (livePos?: number, pct?: number, absSec?: number) => {
     if (activeEp?.id) {
       const posToSave = livePos ?? getCurrentPositionForAction();
       const pctToSave =
@@ -1053,6 +1110,15 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
       ).catch(() => {});
       queryClient.invalidateQueries({ queryKey: ['audio'] });
     }
+    void api.membership
+      .consumeYouTubeSync(audio.id, absSec ?? getAbsoluteYouTubeSeconds(activeEp, livePos ?? getCurrentPositionForAction()), isLive)
+      .then((res) => {
+        queryClient.invalidateQueries({ queryKey: ['my-membership'] });
+        if (!res.allowed && res.code === 'YT_SYNC_QUOTA_EXCEEDED') {
+          toast.error(res.error || 'Bạn đã dùng hết lượt đồng bộ YouTube của gói hiện tại.');
+        }
+      })
+      .catch(() => {});
     if (isTargetAudioPlaying && isPlaying) {
       pause();
     }
@@ -1088,12 +1154,40 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
   };
 
   const handleApplyYouTubeSync = async () => {
+    if (!ytSyncAccess.allowed) {
+      setIsYtSyncModalOpen(false);
+      setYtPaywallState({
+        open: true,
+        reason: ytSyncAccess.reason,
+        absSec: effectiveSyncSeconds ?? 0,
+        formattedAbs: formatTime(effectiveSyncSeconds ?? 0, (effectiveSyncSeconds ?? 0) >= 3600),
+      });
+      return;
+    }
     if (effectiveSyncSeconds === null) {
       toast.error('Vui lòng nhập hoặc dán mốc thời gian Giờ / Phút / Giây');
       return;
     }
     setIsApplyingYtSync(true);
     try {
+      const consumeRes = await api.membership.consumeYouTubeSync(audio.id, effectiveSyncSeconds, isLive);
+      if (!consumeRes.allowed) {
+        setIsYtSyncModalOpen(false);
+        setYtPaywallState({
+          open: true,
+          reason:
+            consumeRes.code === 'YT_SYNC_QUOTA_EXCEEDED'
+              ? 'quota_exceeded'
+              : consumeRes.code === 'FEATURE_DISABLED'
+                ? 'feature_disabled'
+                : 'vip_required',
+          absSec: effectiveSyncSeconds,
+          formattedAbs: formatTime(effectiveSyncSeconds, effectiveSyncSeconds >= 3600),
+        });
+        queryClient.invalidateQueries({ queryKey: ['my-membership'] });
+        return;
+      }
+
       const mapped = await syncAudioToYouTubeTimestamp(audio, effectiveSyncSeconds, isLive);
       if (!mapped) {
         toast.error('Không tìm thấy danh sách tập để đồng bộ thời gian');
@@ -1105,6 +1199,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
         old ? applyMappedPositionToAudioCache(old, mapped) : updatedAudio
       );
       queryClient.invalidateQueries({ queryKey: ['audio'] });
+      queryClient.invalidateQueries({ queryKey: ['my-membership'] });
       setYtSyncedInfo({
         position: mapped.formattedEpisodePos,
         epNumber: mapped.episode.episodeNumber,
@@ -1313,10 +1408,23 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                     data-testid="open-yt-sync-btn"
                     onClick={() => setIsYtSyncModalOpen(true)}
                     className={`px-2 py-1 rounded-lg inline-flex items-center gap-1 text-[11px] font-bold hover:text-[#3A86FF] whitespace-nowrap ${MUTED_CONTROL_BTN_CLASS}`}
-                    title="Đồng bộ mốc thời gian nghe hai chiều giữa YouTube và WaveLink"
+                    title={
+                      ytSyncAccess.allowed
+                        ? 'Đồng bộ mốc thời gian nghe hai chiều giữa YouTube và WaveLink'
+                        : 'Đặc quyền VIP: Đồng bộ mốc thời gian nghe hai chiều giữa YouTube và WaveLink'
+                    }
                   >
-                    <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+                    {ytSyncAccess.allowed ? (
+                      <Link2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.25} />
+                    ) : (
+                      <Lock className="w-3 h-3 shrink-0 text-[#8338EC]" strokeWidth={2.5} />
+                    )}
                     <span>Đồng bộ YT</span>
+                    {!ytSyncAccess.allowed && (
+                      <span className="px-1 py-0 rounded bg-[#8338EC] text-white text-[8px] font-black">
+                        VIP
+                      </span>
+                    )}
                   </button>
                   {audio.youtubeVideoId && (
                     <PlayerYouTubeBadgeLink
@@ -1325,7 +1433,16 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                       isTargetAudioPlaying={isTargetAudioPlaying}
                       fallbackPosition={fallbackPosition}
                       mutedBtnClass={MUTED_CONTROL_BTN_CLASS}
-                      onSyncAndPause={(posNow, pctNow) => handleOpenYouTubeSynced(posNow, pctNow)}
+                      canUseYtSync={ytSyncAccess.allowed}
+                      onSyncAndPause={(posNow, pctNow, absSec) => handleOpenYouTubeSynced(posNow, pctNow, absSec)}
+                      onLockedClick={(absSec, formattedAbs) =>
+                        setYtPaywallState({
+                          open: true,
+                          reason: ytSyncAccess.reason,
+                          absSec,
+                          formattedAbs,
+                        })
+                      }
                     />
                   )}
                 </div>
@@ -1803,8 +1920,10 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                   ep.duration || Math.max(1, ep.endSeconds - ep.startSeconds) || 14400;
                 const staticEpPercent = Math.min(100, Math.round(ep.progressPercent || 0));
                 const isCompleted = ep.completed || staticEpPercent >= 95;
-                const epLocked = isEpLocked(ep);
-                const epIsVip = isVipAudio || Boolean(ep.isVip);
+                const epFlags = getEpisodeAccessFlags(audio, ep, canAccessVipAudio);
+                const epLocked = epFlags.isLocked;
+                const epIsVip = epFlags.isVip;
+                const epIsFreePreview = epFlags.isFreePreview;
                 const epDisplayTitle = formatEpisodeListTitle(ep);
 
                 return (
@@ -1898,13 +2017,19 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                         <span className="font-extrabold text-xs sm:text-[13px] text-[var(--ink-primary)] leading-snug break-words">
                           {epDisplayTitle}
                         </span>
-                        {epIsVip && ep.episodeNumber === 1 && (
-                          <span className="badge-comic badge-comic-teal text-[8px] py-0 px-1 font-black shrink-0">
-                            <Eye className="w-2.5 h-2.5" /> XEM TRƯỚC TẬP 1
+                        {epIsFreePreview && (
+                          <span
+                            data-testid={`episode-free-preview-badge-${ep.episodeNumber}`}
+                            className="badge-comic badge-comic-teal text-[8px] py-0 px-1 font-black shrink-0"
+                          >
+                            <Eye className="w-2.5 h-2.5" /> MIỄN PHÍ
                           </span>
                         )}
-                        {epIsVip && ep.episodeNumber > 1 && (
-                          <span className="badge-comic badge-comic-purple text-[8px] py-0 px-1 font-black shrink-0">
+                        {epIsVip && (
+                          <span
+                            data-testid={`episode-vip-badge-${ep.episodeNumber}`}
+                            className="badge-comic badge-comic-purple text-[8px] py-0 px-1 font-black shrink-0"
+                          >
                             <Crown className="w-2.5 h-2.5 text-[#FFE600]" /> VIP
                           </span>
                         )}
@@ -2217,6 +2342,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
               youtubeVideoId={audio.youtubeVideoId}
               isTargetAudioPlaying={isTargetAudioPlaying}
               fallbackPosition={fallbackPosition}
+              canCopySyncedUrl={ytSyncAccess.allowed}
               onCopy={handleCopySyncedYouTubeUrl}
             />
           )}
@@ -2298,15 +2424,100 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             </div>
           )}
 
+          {ytSyncAccess.allowed ? (
+            <button
+              type="button"
+              data-testid="apply-yt-sync-btn"
+              disabled={effectiveSyncSeconds === null || isApplyingYtSync}
+              onClick={handleApplyYouTubeSync}
+              className="btn-comic btn-comic-primary text-xs py-2.5 font-black w-full justify-center disabled:opacity-50"
+            >
+              {isApplyingYtSync ? 'Đang đồng bộ...' : 'Áp dụng & Lưu Mốc Nghe'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="yt-sync-upgrade-btn"
+              onClick={() => {
+                setIsYtSyncModalOpen(false);
+                navigate(isGuest ? '/login' : '/membership');
+              }}
+              className="btn-comic btn-comic-yellow text-xs py-2.5 font-black w-full justify-center"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>
+                {ytSyncAccess.reason === 'quota_exceeded'
+                  ? 'Hết lượt đồng bộ — Nâng cấp gói VIP'
+                  : isGuest
+                    ? 'Đăng nhập / Nâng cấp VIP để áp dụng'
+                    : 'Nâng cấp VIP để áp dụng'}
+              </span>
+            </button>
+          )}
+        </div>
+      </Modal>
+
+      {/* VIP YouTube Sync Paywall Modal */}
+      <Modal
+        isOpen={Boolean(ytPaywallState?.open)}
+        onClose={() => setYtPaywallState(null)}
+        title="ĐẶC QUYỀN VIP · ĐỒNG BỘ YOUTUBE"
+        showFooter={false}
+        size="sm"
+      >
+        <div className="flex flex-col gap-3" data-testid="yt-sync-paywall-modal">
+          <div className="card-comic-sm p-3 bg-[var(--surface-accent-soft)] flex items-start gap-2.5">
+            <Crown className="w-5 h-5 text-[#8338EC] shrink-0 mt-0.5" strokeWidth={2.5} />
+            <div className="flex flex-col gap-1 text-xs">
+              <span className="font-black text-[var(--ink-primary)]">
+                {ytPaywallState?.reason === 'quota_exceeded'
+                  ? 'Đã hết lượt đồng bộ YouTube của gói hiện tại'
+                  : ytPaywallState?.reason === 'feature_disabled'
+                    ? 'Gói hiện tại chưa bật quyền Đồng bộ YouTube'
+                    : 'Mở khóa Đồng bộ YouTube 2 chiều'}
+              </span>
+              <span className="font-semibold text-[var(--ink-secondary)] leading-relaxed">
+                {ytPaywallState?.reason === 'quota_exceeded'
+                  ? 'Nâng cấp lên gói VIP 3 Tháng (5.000 lượt) hoặc VIP 1 Năm (Không giới hạn) để tiếp tục mở YouTube đúng giây đang nghe.'
+                  : ytPaywallState && ytPaywallState.absSec > 0
+                    ? `Nâng cấp VIP để mở YouTube ngay tại mốc ${ytPaywallState.formattedAbs} và đồng bộ 2 chiều giữa YouTube & WaveLink.`
+                    : 'Thành viên VIP có thể đồng bộ 2 chiều và mở video YouTube đúng ngay mốc thời gian đang nghe.'}
+              </span>
+            </div>
+          </div>
+
           <button
             type="button"
-            data-testid="apply-yt-sync-btn"
-            disabled={effectiveSyncSeconds === null || isApplyingYtSync}
-            onClick={handleApplyYouTubeSync}
-            className="btn-comic btn-comic-primary text-xs py-2.5 font-black w-full justify-center disabled:opacity-50"
+            data-testid="yt-paywall-upgrade-cta"
+            onClick={() => {
+              setYtPaywallState(null);
+              navigate(isGuest ? '/login' : '/membership');
+            }}
+            className="btn-comic btn-comic-yellow text-xs py-2.5 font-black w-full justify-center"
           >
-            {isApplyingYtSync ? 'Đang đồng bộ...' : 'Áp dụng & Lưu Mốc Nghe'}
+            <Crown className="w-4 h-4" />
+            <span>
+              {isGuest
+                ? 'Đăng nhập để dùng VIP'
+                : ytPaywallState?.absSec
+                  ? `Nâng cấp VIP — Mở tiếp tại ${ytPaywallState.formattedAbs}`
+                  : 'Nâng cấp gói VIP ngay'}
+            </span>
           </button>
+
+          {audio.youtubeVideoId && (
+            <a
+              data-testid="yt-paywall-open-start-link"
+              href={`https://www.youtube.com/watch?v=${audio.youtubeVideoId}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => setYtPaywallState(null)}
+              className="btn-comic text-xs py-2 font-bold w-full justify-center bg-[var(--surface-elevated)]"
+            >
+              <Youtube className="w-4 h-4 text-[#E63946]" />
+              <span>Mở YouTube từ đầu (00:00)</span>
+            </a>
+          )}
         </div>
       </Modal>
     </div>

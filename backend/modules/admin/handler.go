@@ -2,6 +2,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"audio-app-backend/core/domain"
+	"audio-app-backend/core/logic"
 	"audio-app-backend/infra/external"
 	"audio-app-backend/modules/notification"
 	"audio-app-backend/modules/stream"
@@ -20,10 +22,11 @@ import (
 )
 
 type Handler struct {
-	db                *gorm.DB
-	streamCache       *stream.URLCache
-	streamExtractor   external.StreamExtractor
-	onTaxonomyChanged func()
+	db                 *gorm.DB
+	streamCache        *stream.URLCache
+	streamExtractor    external.StreamExtractor
+	playabilityChecker func(ctx context.Context, videoID string) external.PlayabilityCheckResult
+	onTaxonomyChanged  func()
 }
 
 func NewHandler(db *gorm.DB) *Handler {
@@ -33,6 +36,11 @@ func NewHandler(db *gorm.DB) *Handler {
 func (h *Handler) SetStreamDeps(cache *stream.URLCache, extractor external.StreamExtractor) {
 	h.streamCache = cache
 	h.streamExtractor = extractor
+}
+
+// SetPlayabilityChecker allows injecting a custom playability probe (primarily for tests).
+func (h *Handler) SetPlayabilityChecker(fn func(ctx context.Context, videoID string) external.PlayabilityCheckResult) {
+	h.playabilityChecker = fn
 }
 
 func (h *Handler) SetOnTaxonomyChanged(fn func()) {
@@ -85,6 +93,7 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 		g.POST("/audios/reclassify-all", h.ReclassifyAllAudios)
 		g.POST("/audios/import-batch", h.ImportBatch)
 		g.POST("/audios/check-streams", h.CheckStreamsBatch)
+		g.POST("/audios/audit-playability", h.AuditPlayabilityChunk)
 		g.GET("/audios/:id/episodes", h.ListAudioEpisodes)
 		g.POST("/audios/:id/episodes/batch-chapters", h.BatchChapters)
 		g.POST("/episodes/bulk", h.BulkEpisodes)
@@ -330,10 +339,23 @@ func (h *Handler) GetUser(c *gin.Context) {
 		})
 	}
 
+	vipAccess := logic.ResolveUserVIPAccess(h.db, u)
+
 	response.OK(c, gin.H{
 		"user":          u,
 		"vipActive":     isVIPActive(u, now),
 		"daysRemaining": daysLeft(u, now),
+		"entitlement": gin.H{
+			"planId":          vipAccess.PlanID,
+			"planName":        vipAccess.PlanName,
+			"features":        vipAccess.Features,
+			"ytSyncQuota":     vipAccess.YTSyncQuota,
+			"ytSyncUsed":      vipAccess.YTSyncUsed,
+			"ytSyncRemaining": vipAccess.YTSyncRemaining,
+			"ytSyncUnlimited": vipAccess.YTSyncUnlimited,
+			"activatedAt":     vipAccess.ActivatedAt,
+			"expiresAt":       vipAccess.ExpiresAt,
+		},
 		"stats": gin.H{
 			"listenSeconds": listenSecs,
 			"plays":         plays,
@@ -522,10 +544,57 @@ func (h *Handler) UpdateUser(c *gin.Context) {
 
 var errNotFound = errors.New("khÃ´ng tÃ¬m tháº¥y ngÆ°á»i dÃ¹ng")
 
+type grantVIPInput struct {
+	Days        int
+	PackageID   string
+	Features    []string
+	YTSyncLimit *int
+}
+
 func (h *Handler) grantVIP(id uint, days int) error {
-	if days < 1 || days > 3650 {
-		return errors.New("sá»‘ ngÃ y VIP pháº£i tá»« 1 Ä‘áº¿n 3650")
+	return h.grantVIPWithPolicy(id, grantVIPInput{Days: days})
+}
+
+func (h *Handler) grantVIPWithPolicy(id uint, in grantVIPInput) error {
+	planMap := logic.GetVIPPlanPolicyMap(h.db)
+	pkgID := strings.ToUpper(strings.TrimSpace(in.PackageID))
+
+	var chosenPlan logic.VIPPlanPolicy
+	hasChosenPlan := false
+	if pkgID != "" {
+		if p, ok := planMap[pkgID]; ok {
+			chosenPlan = p
+			hasChosenPlan = true
+		} else if pkgID == "CUSTOM" {
+			chosenPlan = logic.VIPPlanPolicy{
+				ID:           "CUSTOM",
+				Name:         "VIP Tùy chỉnh",
+				DurationDays: in.Days,
+				Features:     domain.SanitizeFeatureKeys(in.Features),
+				YTSyncLimit:  1000,
+			}
+			hasChosenPlan = true
+		}
 	}
+
+	days := in.Days
+	if days <= 0 && hasChosenPlan && chosenPlan.DurationDays > 0 {
+		days = chosenPlan.DurationDays
+	}
+	if days < 1 || days > 3650 {
+		return errors.New("số ngày VIP phải từ 1 đến 3650")
+	}
+
+	if !hasChosenPlan {
+		chosenPlan = logic.DefaultPolicyForPlan("", days)
+		if p, ok := planMap[chosenPlan.ID]; ok {
+			chosenPlan = p
+		}
+	}
+	if len(in.Features) > 0 {
+		chosenPlan.Features = domain.SanitizeFeatureKeys(in.Features)
+	}
+
 	var u domain.User
 	if err := h.db.First(&u, id).Error; err != nil {
 		return errNotFound
@@ -540,16 +609,28 @@ func (h *Handler) grantVIP(id uint, days int) error {
 	if u.Role == domain.RoleAdmin {
 		role = domain.RoleAdmin
 	}
-	if err := h.db.Model(&domain.User{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"role":           role,
-		"membership":     domain.MembershipVIP,
-		"vip_expires_at": &expiry,
-	}).Error; err != nil {
+
+	var customFeatures []string
+	if pkgID == "CUSTOM" || len(in.Features) > 0 {
+		customFeatures = chosenPlan.Features
+	}
+
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&domain.User{}).Where("id = ?", id).Updates(map[string]interface{}{
+			"role":           role,
+			"membership":     domain.MembershipVIP,
+			"vip_expires_at": &expiry,
+		}).Error; err != nil {
+			return err
+		}
+		return logic.ActivateUserEntitlement(tx, id, chosenPlan, customFeatures, in.YTSyncLimit, expiry)
+	}); err != nil {
 		return err
 	}
+
 	middleware.InvalidateUserAuth(id)
-	h.notify(id, "Báº¡n Ä‘Ã£ Ä‘Æ°á»£c cáº¥p VIP",
-		fmt.Sprintf("Quáº£n trá»‹ viÃªn Ä‘Ã£ cáº¥p %d ngÃ y VIP cho báº¡n. Háº¡n dÃ¹ng Ä‘áº¿n %s.", days, expiry.Format("02/01/2006")),
+	h.notify(id, "Bạn đã được cấp VIP",
+		fmt.Sprintf("Quản trị viên đã cấp %d ngày VIP (%s) cho bạn. Hạn dùng đến %s.", days, chosenPlan.Name, expiry.Format("02/01/2006")),
 		"/profile", "VIP")
 	return nil
 }
@@ -563,11 +644,16 @@ func (h *Handler) revokeVIP(id uint) error {
 	if u.Role == domain.RoleAdmin {
 		role = domain.RoleAdmin
 	}
-	err := h.db.Model(&domain.User{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"role":           role,
-		"membership":     domain.MembershipFree,
-		"vip_expires_at": nil,
-	}).Error
+	err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&domain.User{}).Where("id = ?", id).Updates(map[string]interface{}{
+			"role":           role,
+			"membership":     domain.MembershipFree,
+			"vip_expires_at": nil,
+		}).Error; err != nil {
+			return err
+		}
+		return logic.ClearUserEntitlement(tx, id)
+	})
 	if err == nil {
 		middleware.InvalidateUserAuth(id)
 	}
@@ -624,6 +710,8 @@ func (h *Handler) removeUser(actor, id uint) error {
 			"DELETE FROM listening_progress WHERE user_id = ?",
 			"DELETE FROM listening_history WHERE user_id = ?",
 			"DELETE FROM favorites WHERE user_id = ?",
+			"DELETE FROM user_audio_states WHERE user_id = ?",
+			"DELETE FROM user_entitlements WHERE user_id = ?",
 			"DELETE FROM notifications WHERE user_id = ?",
 			"DELETE FROM notification_preferences WHERE user_id = ?",
 		} {
@@ -646,17 +734,29 @@ func (h *Handler) GrantVIP(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Days int `json:"days"`
+		Days        int      `json:"days"`
+		PackageID   string   `json:"packageId"`
+		Features    []string `json:"features"`
+		YTSyncLimit *int     `json:"ytSyncLimit"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Sá»‘ ngÃ y khÃ´ng há»£p lá»‡")
+		response.BadRequest(c, "Dữ liệu cấp VIP không hợp lệ")
 		return
 	}
-	if err := h.grantVIP(id, req.Days); err != nil {
+	if err := h.grantVIPWithPolicy(id, grantVIPInput{
+		Days:        req.Days,
+		PackageID:   req.PackageID,
+		Features:    req.Features,
+		YTSyncLimit: req.YTSyncLimit,
+	}); err != nil {
 		response.BadRequest(c, capitalize(err.Error()))
 		return
 	}
-	h.audit(c, "grant_vip", "user", fmt.Sprint(id), "", fmt.Sprintf("+%d ngày", req.Days))
+	detail := fmt.Sprintf("+%d ngày", req.Days)
+	if req.PackageID != "" {
+		detail = fmt.Sprintf("gói %s (%d ngày)", req.PackageID, req.Days)
+	}
+	h.audit(c, "grant_vip", "user", fmt.Sprint(id), "", detail)
 	h.respondUser(c, id)
 }
 

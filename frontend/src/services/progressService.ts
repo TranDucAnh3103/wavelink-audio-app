@@ -166,4 +166,31 @@ export const progressService = {
       }
     }
   },
+
+  async removeAudioProgressAndHistory(audioId: number | string, isLive = true): Promise<void> {
+    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('auth_token') : null;
+    if (token && isLive) {
+      await axiosClient.delete(`/progress/${audioId}`);
+    }
+    guestSessionService.removeGuestAudioData(audioId);
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const qStr = localStorage.getItem(OFFLINE_QUEUE_KEY);
+        if (qStr) {
+          const q: ProgressPayload[] = JSON.parse(qStr);
+          const filtered = q.filter((item) => String(item.audioId) !== String(audioId));
+          localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(filtered));
+        }
+      } catch {}
+    }
+  },
+
+  async markAudioCompleted(audioId: number | string, completed = true, isLive = true): Promise<void> {
+    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('auth_token') : null;
+    if (token && isLive) {
+      await axiosClient.post(`/progress/${audioId}/complete`, { completed });
+    }
+    guestSessionService.setGuestAudioCompleted(audioId, completed);
+  },
 };
