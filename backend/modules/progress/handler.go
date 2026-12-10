@@ -1,6 +1,7 @@
 package progress
 
 import (
+	"strconv"
 	"time"
 
 	"audio-app-backend/core/domain"
@@ -38,6 +39,8 @@ func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.PUT("/progress", middleware.RequireAuth(), h.UpdateProgress)
 	rg.PUT("/progress/batch", middleware.RequireAuth(), h.BatchUpdateProgress)
 	rg.GET("/progress/:audioId", middleware.RequireAuth(), h.GetLatestProgress)
+	rg.DELETE("/progress/:audioId", middleware.RequireAuth(), h.DeleteAudioProgressAndHistory)
+	rg.POST("/progress/:audioId/complete", middleware.RequireAuth(), h.SetAudioCompletedAll)
 }
 
 func (h *Handler) UpdateProgress(c *gin.Context) {
@@ -55,13 +58,14 @@ func (h *Handler) UpdateProgress(c *gin.Context) {
 		dur = ep.DurationSeconds
 	}
 
-	// Kiểm tra quyền hạn nghe tập VIP (tập 1 miễn phí, tập 2+ yêu cầu VIP)
+	// Kiểm tra quyền hạn nghe tập VIP (tôn trọng RBAC feature vip_audio & freeEpisodesCount)
 	var audio domain.Audio
 	if err := h.db.First(&audio, req.AudioID).Error; err == nil && (audio.IsVIPOnly || ep.IsVIP) {
 		var currentUser domain.User
 		h.db.First(&currentUser, userID)
-		if can, msg := logic.CanAccessEpisode(currentUser, audio, ep); !can {
-			response.Forbidden(c, msg)
+		vipAccess := logic.ResolveUserVIPAccess(h.db, currentUser)
+		if ev := logic.EvaluateEpisodeAccess(currentUser, vipAccess, audio, ep); ev.IsLocked {
+			response.Forbidden(c, ev.Reason)
 			return
 		}
 	}
@@ -202,4 +206,92 @@ func (h *Handler) GetLatestProgress(c *gin.Context) {
 	}
 
 	response.OK(c, prog, nil)
+}
+
+// DeleteAudioProgressAndHistory removes the caller's listening progress, listening history, and completed state
+// for an audio without touching the underlying audio catalog item.
+func (h *Handler) DeleteAudioProgressAndHistory(c *gin.Context) {
+	userID := middleware.GetCurrentUserID(c)
+	audioID64, err := strconv.ParseUint(c.Param("audioId"), 10, 32)
+	if err != nil || audioID64 == 0 {
+		response.BadRequest(c, "Mã audio không hợp lệ")
+		return
+	}
+	audioID := uint(audioID64)
+
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ? AND audio_id = ?", userID, audioID).Delete(&domain.ListeningProgress{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ? AND audio_id = ?", userID, audioID).Delete(&domain.ListeningHistory{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ? AND audio_id = ?", userID, audioID).Delete(&domain.UserAudioState{}).Error; err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		response.Internal(c, "Không thể xóa tiến trình nghe: "+err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"audioId": audioID, "removed": true}, nil)
+}
+
+// SetAudioCompletedAll marks or unmarks an entire audio story as completed in a single user_audio_states row
+// so multi-episode stories never bloat listening_progress.
+func (h *Handler) SetAudioCompletedAll(c *gin.Context) {
+	userID := middleware.GetCurrentUserID(c)
+	audioID64, err := strconv.ParseUint(c.Param("audioId"), 10, 32)
+	if err != nil || audioID64 == 0 {
+		response.BadRequest(c, "Mã audio không hợp lệ")
+		return
+	}
+	audioID := uint(audioID64)
+
+	var audio domain.Audio
+	if err := h.db.Select("id").First(&audio, audioID).Error; err != nil {
+		response.NotFound(c, "Không tìm thấy Audio")
+		return
+	}
+
+	var req struct {
+		Completed *bool `json:"completed"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	completed := true
+	if req.Completed != nil {
+		completed = *req.Completed
+	}
+
+	now := time.Now().UTC()
+	if completed {
+		st := domain.UserAudioState{
+			UserID:       userID,
+			AudioID:      audioID,
+			CompletedAll: true,
+			UpdatedAt:    now,
+		}
+		if err := h.db.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "user_id"}, {Name: "audio_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{"completed_all", "updated_at"}),
+		}).Create(&st).Error; err != nil {
+			response.Internal(c, "Không thể cập nhật trạng thái hoàn thành: "+err.Error())
+			return
+		}
+	} else {
+		if err := h.db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Where("user_id = ? AND audio_id = ?", userID, audioID).Delete(&domain.UserAudioState{}).Error; err != nil {
+				return err
+			}
+			return tx.Model(&domain.ListeningProgress{}).
+				Where("user_id = ? AND audio_id = ?", userID, audioID).
+				Update("completed", false).Error
+		}); err != nil {
+			response.Internal(c, "Không thể bỏ trạng thái hoàn thành: "+err.Error())
+			return
+		}
+	}
+
+	response.OK(c, gin.H{"audioId": audioID, "completed": completed}, nil)
 }

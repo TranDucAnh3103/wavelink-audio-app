@@ -110,6 +110,8 @@ func AutoMigrate(db *gorm.DB) error {
 	slog.Info("Đang chạy GORM AutoMigrate cho tất cả thực thể...")
 	models := []interface{}{
 		&domain.User{},
+		&domain.UserEntitlement{},
+		&domain.UserAudioState{},
 		&domain.Category{},
 		&domain.Tag{},
 		&domain.Audio{},

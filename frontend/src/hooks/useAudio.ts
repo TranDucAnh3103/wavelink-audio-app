@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { AudioFilter, AudioItem, Episode, HomeSummaryData, ImportYouTubePayload } from '@/types';
 import { useAuthStore } from '@/stores/authStore';
+import { usePlayerStore } from '@/stores/playerStore';
 import { attachAudioListMeta, audioService, getAudioListMeta } from '@/services/audioService';
 import { groupTopAuthors } from '@/lib/seriesGrouping';
 import { reconcileAudioWithLocalSnapshot } from '@/lib/progressSnapshot';
@@ -233,7 +234,9 @@ export function useUpdateAudio() {
     },
     onSuccess: (_, { id }) => {
       queryClient.invalidateQueries({ queryKey: ['audios'] });
+      queryClient.invalidateQueries({ queryKey: ['audios', 'home-summary'] });
       queryClient.invalidateQueries({ queryKey: ['audio', id] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
       queryClient.invalidateQueries({ queryKey: ['tags'] });
       queryClient.invalidateQueries({ queryKey: ['categories'] });
     },
@@ -248,9 +251,67 @@ export function useDeleteAudio() {
       const { isLive } = useAuthStore.getState();
       return api.audio.deleteAudio(id, isLive);
     },
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      const playerState = usePlayerStore.getState();
+      if (playerState.currentAudio && String(playerState.currentAudio.id) === String(id)) {
+        playerState.reset();
+      }
       queryClient.invalidateQueries({ queryKey: ['audios'] });
+      queryClient.invalidateQueries({ queryKey: ['audios', 'home-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['audio', id] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
       queryClient.invalidateQueries({ queryKey: ['stats'] });
+    },
+  });
+}
+
+export function useToggleAudioVisibility() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, nextStatus }: { id: number | string; nextStatus: 'ACTIVE' | 'PRIVATE' }) => {
+      const { isLive } = useAuthStore.getState();
+      return api.audio.updateAudio(id, { status: nextStatus }, isLive);
+    },
+    onSuccess: (_, { id }) => {
+      queryClient.invalidateQueries({ queryKey: ['audios'] });
+      queryClient.invalidateQueries({ queryKey: ['audios', 'home-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['audio', id] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+    },
+  });
+}
+
+export function useMarkAudioCompleted() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ audioId, completed }: { audioId: number | string; completed: boolean }) => {
+      const { isLive } = useAuthStore.getState();
+      return api.progress.markAudioCompleted(audioId, completed, isLive);
+    },
+    onSuccess: (_, { audioId }) => {
+      queryClient.invalidateQueries({ queryKey: ['audios'] });
+      queryClient.invalidateQueries({ queryKey: ['audios', 'home-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['audio', audioId] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+    },
+  });
+}
+
+export function useRemoveFromListeningHistory() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (audioId: number | string) => {
+      const { isLive } = useAuthStore.getState();
+      return api.progress.removeAudioProgressAndHistory(audioId, isLive);
+    },
+    onSuccess: (_, audioId) => {
+      queryClient.invalidateQueries({ queryKey: ['audios'] });
+      queryClient.invalidateQueries({ queryKey: ['audios', 'home-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['audio', audioId] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
     },
   });
 }

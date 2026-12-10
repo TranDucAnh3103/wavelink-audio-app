@@ -22,20 +22,100 @@ export interface AuthorHighlight {
   sampleThumbnail: string;
 }
 
+export interface SeriesPartInfo {
+  partNumber: number | null;
+  rangeStart: number | null;
+  isFinalPart: boolean;
+}
+
+const TOTAL_COUNT_PHRASE_RE =
+  /(?:full|trọn\s*bộ|tron\s*bo|bản\s*full|ban\s*full)\s*\.?\s*\d{1,5}\s*(?:tập|tap|chương|chuong|phần|phan|quyển|quyen|hồi|hoi|ep|episode|part|vol|volume)\b/giu;
+
+const EXPLICIT_PART_WORD_RE =
+  /(?:^|[\s\-|–—:/•(\[,])(?:phần|phan|part|quyển|quyen|season|vol(?:ume)?)\s*\.?\s*0*(\d{1,3})(?:\s*(?:\/|of)\s*\d{1,3})?(?=$|[\s\-|–—:/•)\],.!?;])/iu;
+
+const EXPLICIT_SHORT_PART_RE =
+  /(?:^|[\s\-|–—:/•(\[,])(?:p|q|s)\s*\.?\s*0*(\d{1,3})(?:\s*(?:\/|of)\s*\d{1,3})?(?=$|[\s\-|–—:/•)\],.!?;])/iu;
+
+const CHAPTER_RANGE_RE =
+  /(?:^|[\s\-|–—:/•(\[,])(?:tập|tap|chương|chuong|hồi|hoi|c|ch)\s*\.?\s*0*(\d{1,5})\s*(?:-|–|~|→|đến|den|to)\s*0*(\d{1,5})(?=$|[\s\-|–—:/•)\],.!?;])/iu;
+
+const BRACKETED_RANGE_RE = /[\[(]\s*0*(\d{1,5})\s*(?:-|–|~|→)\s*0*(\d{1,5})\s*[\])]/u;
+
+const SINGLE_TAP_PART_RE =
+  /(?:^|[\s\-|–—:/•(\[,])(?:tập|tap)\s*\.?\s*0*(\d{1,3})(?=$|[\s\-|–—:/•)\],.!?;])/iu;
+
+const FINAL_PART_RE =
+  /(?:phần\s*cuối|phan\s*cuoi|tập\s*cuối|tap\s*cuoi|chương\s*cuối|chuong\s*cuoi|[\[(]\s*(?:end|hết|het|cuối|cuoi)\s*[\])]|[\-|–—:/•]\s*(?:end|hết|het)\s*$)/iu;
+
 const LEADING_PART_RE =
-  /^\s*(?:\[(?:full|trọn\s*bộ|bản\s*full|audio(?:\s*truyện)?|(?:tập|chương|phần|quyển|hồi|ep(?:isode)?|part|vol(?:ume)?|p\.?)\s*[\d\s\-–~→đếnvà,./]*)\]|\((?:full|trọn\s*bộ|bản\s*full|(?:tập|chương|phần|quyển|hồi|ep(?:isode)?|part|vol(?:ume)?|p\.?)\s*[\d\s\-–~→đếnvà,./]*)\)|(?:full(?:\s*(?:truyện|bộ|audio))?(?:\s*\d+\s*(?:tập|chương|phần|quyển|hồi))?|trọn\s*bộ(?:\s*\d+\s*(?:tập|chương|phần))?|truyện\s*audio)\s*[-:|•–—]*\s*|(?:(?:tập|chương|phần|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?|p)\s*\.?\s*\d+(?:\s*[-–~→đếnvà,./]+\s*\d+)*(?:\s*(?:cuối|end|hết|full))?\s*[-:|•–—]*))\s*[-:|•–—]*\s*/iu;
+  /^\s*(?:\[(?:full|trọn\s*bộ|bản\s*full|audio(?:\s*truyện)?|(?:tập|chương|phần|quyển|hồi|ep(?:isode)?|part|vol(?:ume)?|season|p\.?|q\.?)\s*[\d\s\-–~→đếnvà,/of.]*)\]|\((?:full|trọn\s*bộ|bản\s*full|audio(?:\s*truyện)?|(?:tập|chương|phần|quyển|hồi|ep(?:isode)?|part|vol(?:ume)?|season|p\.?|q\.?)\s*[\d\s\-–~→đếnvà,/of.]*)\)|(?:full(?:\s*(?:truyện|bộ|audio))?(?:\s*\d+\s*(?:tập|chương|phần|quyển|hồi))?|trọn\s*bộ(?:\s*\d+\s*(?:tập|chương|phần))?|bản\s*full|truyện\s*audio(?:\s*hay)?|audio\s*truyện(?:\s*hay)?|review\s*truyện|tóm\s*tắt\s*truyện|nghe\s*truyện)\s*[-:|•–—]*\s*|(?:(?:tập|chương|phần|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?|season|p|q)\s*\.?\s*\d+(?:\s*[-–~→đếnvà,./of]+\s*\d+)*(?:\s*(?:cuối|end|hết|full))?\s*[-:|•–—]*)|#\d+\s*[-:|•–—]*)\s*[-:|•–—]*\s*/iu;
 
 const BRACKETED_PART_RE =
-  /\s*[\[(]\s*(?:tập|phần|chương|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?|p\.?|full|trọn\s*bộ|bản\s*full|#)\s*\.?\s*[\d\s\-–~→đếnvà,./]*(?:cuối|end|hết|mới)?\s*[\])]\s*$/iu;
+  /\s*[\[(]\s*(?:(?:tập|phần|chương|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?|season|p\.?|q\.?|#)\s*\.?\s*[\d\s\-–~→đếnvà,/of.]*(?:cuối|end|hết|mới)?|\d+\s*(?:\/|of|-|–|~|→)\s*\d+|full|trọn\s*bộ|bản\s*full|hoàn\s*thành|kết\s*thúc|end|hết|thuyết\s*minh|vietsub)\s*[\])]\s*$/iu;
 
 const SEPARATOR_PART_RE =
-  /\s*[-|–—:/•]+\s*(?:(?:tập|phần|chương|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?|p)\s*\.?\s*(?:\d+(?:\s*[-–~→đếnvà,./]+\s*\d+)*|cuối|end|hết|mới)|full(?:\s*\d+\s*(?:tập|chương|phần))?|trọn\s*bộ(?:\s*\d+\s*tập)?|#\d+|\d+\s*\/\s*\d+)\s*$/iu;
+  /\s*[-|–—:/•]+\s*(?:(?:tập|phần|chương|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?|season|p|q)\s*\.?\s*(?:\d+(?:\s*[-–~→đếnvà,./of]+\s*\d+)*|cuối|end|hết|mới)|full(?:\s*\d+\s*(?:tập|chương|phần))?(?:\s*(?:bộ|truyện|audio))?|trọn\s*bộ(?:\s*\d+\s*tập)?|bản\s*full|hoàn\s*thành|kết\s*thúc|thuyết\s*minh|vietsub|truyện\s*audio(?:\s*hay)?|audio\s*truyện(?:\s*hay|full)?|review\s*truyện|#\d+|\d+\s*\/\s*\d+)\s*$/iu;
 
 const TRAILING_BARE_PART_RE =
-  /\s+(?:(?:tập|phần|chương|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?)\s*\.?\s*(?:\d+(?:\s*[-–~→đếnvà,./]+\s*\d+)*|cuối|end|hết)|p\.?\s*\d+|#\d+|\d+\s*\/\s*\d+)\s*$/iu;
+  /\s+(?:(?:tập|phần|chương|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?|season)\s*\.?\s*(?:\d+(?:\s*[-–~→đếnvà,./of]+\s*\d+)*|cuối|end|hết)|(?:p|q)\.?\s*\d+(?:\s*\/\s*\d+)?|#\d+|\d+\s*\/\s*\d+|full|end|hết)\s*$/iu;
 
 const INLINE_SEGMENT_PART_RE =
-  /\s*[-|–—:/•]+\s*(?:tập|phần|chương|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?)\s*\.?\s*\d+(?:\s*[-–~→đếnvà,./]+\s*\d+)*(?=\s*[|\-–—:/•(\[])/iu;
+  /\s*[-|–—:/•]+\s*(?:tập|phần|chương|quyển|hồi|part|ep(?:isode)?|vol(?:ume)?|season|p|q)\s*\.?\s*\d+(?:\s*[-–~→đếnvà,./of]+\s*\d+)*(?=\s*[|\-–—:/•(\[])/iu;
+
+function normalizeUnicodeBrackets(input: string): string {
+  return (input || '')
+    .replace(/[【『「［]/g, '[')
+    .replace(/[】』」］]/g, ']')
+    .replace(/（/g, '(')
+    .replace(/）/g, ')');
+}
+
+/**
+ * Extracts explicit part number, chapter range start, or final-part hint from an audiobook title,
+ * ignoring total-count phrases like "Full 700 Tập".
+ */
+export function extractSeriesPartInfo(rawTitle: string): SeriesPartInfo {
+  const normalized = normalizeUnicodeBrackets(rawTitle || '').replace(/\s+/g, ' ').trim();
+  if (!normalized) {
+    return { partNumber: null, rangeStart: null, isFinalPart: false };
+  }
+
+  const cleaned = normalized.replace(TOTAL_COUNT_PHRASE_RE, ' ');
+
+  let partNumber: number | null = null;
+  const wordMatch = cleaned.match(EXPLICIT_PART_WORD_RE);
+  if (wordMatch?.[1]) {
+    const parsed = Number(wordMatch[1]);
+    if (Number.isFinite(parsed) && parsed > 0) partNumber = parsed;
+  } else {
+    const shortMatch = cleaned.match(EXPLICIT_SHORT_PART_RE);
+    if (shortMatch?.[1]) {
+      const parsed = Number(shortMatch[1]);
+      if (Number.isFinite(parsed) && parsed > 0) partNumber = parsed;
+    }
+  }
+
+  let rangeStart: number | null = null;
+  const rangeMatch = cleaned.match(CHAPTER_RANGE_RE) || cleaned.match(BRACKETED_RANGE_RE);
+  if (rangeMatch?.[1]) {
+    const parsed = Number(rangeMatch[1]);
+    if (Number.isFinite(parsed) && parsed > 0) rangeStart = parsed;
+  }
+
+  if (partNumber === null && rangeStart === null) {
+    const tapMatch = cleaned.match(SINGLE_TAP_PART_RE);
+    if (tapMatch?.[1]) {
+      const parsed = Number(tapMatch[1]);
+      if (Number.isFinite(parsed) && parsed > 0) partNumber = parsed;
+    }
+  }
+
+  const isFinalPart =
+    partNumber === null && rangeStart === null && FINAL_PART_RE.test(cleaned);
+
+  return { partNumber, rangeStart, isFinalPart };
+}
 
 const BOILERPLATE_WORDS = new Set([
   'full',
@@ -85,11 +165,11 @@ const BOILERPLATE_WORDS = new Set([
  * Strips episode/part/full markers from a story title so separate uploads of the same series match.
  */
 export function extractSeriesBaseTitle(rawTitle: string): string {
-  let clean = (rawTitle || '').replace(/\s+/g, ' ').trim();
+  let clean = normalizeUnicodeBrackets(rawTitle || '').replace(/\s+/g, ' ').trim();
   if (!clean) return '';
 
   // Strip repeated leading/trailing/mid episode or "Full" badges cleanly
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     const prev = clean;
     clean = clean.replace(LEADING_PART_RE, '').trim();
     clean = clean.replace(BRACKETED_PART_RE, '').trim();
@@ -234,8 +314,11 @@ function computeVerifiedSearchQuery(baseTitle: string, items: AudioItem[]): stri
 
 function sortItemsInSeriesOrder(items: AudioItem[]): AudioItem[] {
   const getPartHint = (title: string): number | null => {
-    const m = title.match(/(?:tập|chương|phần|quyển|hồi|part|p\.?|ep(?:isode)?|#)\s*(\d+)/iu);
-    return m ? Number(m[1]) : null;
+    const info = extractSeriesPartInfo(title);
+    if (info.partNumber !== null) return info.partNumber;
+    if (info.rangeStart !== null) return info.rangeStart;
+    if (info.isFinalPart) return Number.MAX_SAFE_INTEGER - 1;
+    return null;
   };
   return [...items].sort((a, b) => {
     const hintA = getPartHint(a.title);

@@ -8,6 +8,8 @@ export interface MembershipPackage {
   originalCost?: number;
   discount?: string;
   perks?: string[];
+  features?: string[];
+  ytSyncLimit?: number; // -1 = unlimited, 0 = none, >0 = quota
   isLocked?: boolean;
   isCurrent?: boolean;
   canUpgrade?: boolean;
@@ -24,6 +26,12 @@ export interface PaymentInfo {
   bankReadOnly?: boolean;
 }
 
+export interface VIPFeatureCatalogItem {
+  key: string;
+  label: string;
+  description: string;
+}
+
 export interface MyMembership {
   userId?: number;
   username?: string;
@@ -31,7 +39,16 @@ export interface MyMembership {
   membership?: string;
   isVip: boolean;
   vipExpiresAt?: string | null;
+  vipActivatedAt?: string | null;
   daysRemaining?: number;
+  planId?: string;
+  planName?: string;
+  features?: string[];
+  featureCatalog?: VIPFeatureCatalogItem[];
+  ytSyncQuota?: number;
+  ytSyncUsed?: number;
+  ytSyncRemaining?: number;
+  ytSyncUnlimited?: boolean;
   latestOrder?: MembershipOrder | null;
   activePendingOrder?: MembershipOrder | null;
   latestPaidOrder?: MembershipOrder | null;

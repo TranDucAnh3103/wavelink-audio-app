@@ -37,6 +37,11 @@ vi.mock('@/hooks/useHistory', () => ({
 vi.mock('@/hooks/useAudio', () => ({
   useAudios: () => ({ data: [], isLoading: false }),
   useImportQuota: () => ({ data: null }),
+  useUpdateAudio: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useDeleteAudio: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useToggleAudioVisibility: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useMarkAudioCompleted: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useRemoveFromListeningHistory: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
 }));
 
 vi.mock('@/hooks/useStats', () => ({

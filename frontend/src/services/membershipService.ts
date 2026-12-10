@@ -228,11 +228,13 @@ const FALLBACK_PACKAGES: MembershipPackage[] = [
     amount: 49000,
     originalCost: 59000,
     discount: 'Tiết kiệm 17%',
-    description: 'Trải nghiệm toàn bộ kho truyện VIP & không giới hạn import',
+    description: 'Trải nghiệm toàn bộ kho truyện VIP, import không giới hạn & 1.000 lượt đồng bộ YouTube',
+    features: ['vip_audio', 'unlimited_import', 'yt_sync', 'vip_badge'],
+    ytSyncLimit: 1000,
     perks: [
       'Mở khóa 100% truyện độc quyền VIP',
       'Không giới hạn số lượt import YouTube',
-      'Đồng bộ tiến trình đám mây ưu tiên cao nhất',
+      'Đồng bộ YouTube 2 chiều & mở đúng mốc giờ (1.000 lượt)',
       'Huy hiệu VIP Member phong cách Manga',
     ],
   },
@@ -244,11 +246,13 @@ const FALLBACK_PACKAGES: MembershipPackage[] = [
     amount: 129000,
     originalCost: 177000,
     discount: 'Tiết kiệm 27% (Khuyên dùng)',
-    description: 'Tiết kiệm 15% - Đồng bộ tốc độ cao',
+    description: 'Tiết kiệm 27% - 5.000 lượt đồng bộ YouTube & hỗ trợ ưu tiên',
+    features: ['vip_audio', 'unlimited_import', 'yt_sync', 'vip_badge', 'priority_support'],
+    ytSyncLimit: 5000,
     perks: [
       'Mọi đặc quyền của gói VIP 1 Tháng',
-      'Thời lượng kéo dài 90 ngày liên tục',
-      'Cộng dồn thời hạn nếu đang có gói cũ',
+      'Đồng bộ YouTube 2 chiều & mở đúng mốc giờ (5.000 lượt)',
+      'Cộng dồn thời hạn & lượt đồng bộ khi nâng cấp',
       'Hỗ trợ ưu tiên khi gặp sự cố kỹ thuật',
     ],
   },
@@ -260,12 +264,14 @@ const FALLBACK_PACKAGES: MembershipPackage[] = [
     amount: 399000,
     originalCost: 708000,
     discount: 'Tiết kiệm 44% (Siêu rẻ)',
-    description: 'Tiết kiệm 35% - Đặc quyền tối cao',
+    description: 'Tiết kiệm 44% - Đồng bộ YouTube không giới hạn & đặc quyền tối cao',
+    features: ['vip_audio', 'unlimited_import', 'yt_sync', 'vip_badge', 'priority_support'],
+    ytSyncLimit: -1,
     perks: [
       'Toàn bộ đặc quyền cao cấp nhất của hệ thống',
+      'Đồng bộ YouTube 2 chiều & mở đúng mốc giờ KHÔNG GIỚI HẠN',
       '365 ngày VIP không lo gia hạn',
-      'Huy hiệu Gold VIP Độc Bản',
-      'Nhận thông báo sớm nhất khi có audio bom tấn mới',
+      'Huy hiệu Gold VIP Độc Bản & ưu tiên hỗ trợ',
     ],
   },
 ];
@@ -854,5 +860,57 @@ export const membershipService = {
       return true;
     }
     return false;
+  },
+
+  async consumeYouTubeSync(
+    audioId: number | string,
+    targetSeconds = 0,
+    isLive = true
+  ): Promise<{
+    allowed: boolean;
+    code?: string;
+    error?: string;
+    ytSyncQuota?: number;
+    ytSyncUsed?: number;
+    ytSyncRemaining?: number;
+    ytSyncUnlimited?: boolean;
+  }> {
+    if (!isLive) {
+      return { allowed: true, ytSyncUnlimited: true };
+    }
+    try {
+      const res = await axiosClient.post<{
+        success: boolean;
+        data?: {
+          allowed: boolean;
+          ytSyncQuota?: number;
+          ytSyncUsed?: number;
+          ytSyncRemaining?: number;
+          ytSyncUnlimited?: boolean;
+        };
+      }>('/membership/youtube-sync/consume', {
+        audioId: Number(audioId) || 0,
+        targetSeconds: Math.max(0, Math.round(targetSeconds || 0)),
+      });
+      if (res.data?.success && res.data.data) {
+        return res.data.data;
+      }
+      return { allowed: true };
+    } catch (err: any) {
+      const status = err?.response?.status;
+      const body = err?.response?.data;
+      if (status === 403 && body) {
+        return {
+          allowed: false,
+          code: body.code || 'VIP_REQUIRED',
+          error: body.error || body.message || 'Không thể sử dụng đồng bộ YouTube',
+          ytSyncQuota: body.ytSyncQuota,
+          ytSyncUsed: body.ytSyncUsed,
+          ytSyncRemaining: body.ytSyncRemaining,
+          ytSyncUnlimited: body.ytSyncUnlimited,
+        };
+      }
+      throw err;
+    }
   },
 };

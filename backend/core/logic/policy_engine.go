@@ -50,7 +50,18 @@ func CanImportYouTubeWithConfig(user domain.User, todayImportCount int, cfg doma
 	if IsActiveVIPOrAdmin(user) {
 		return true, ""
 	}
+	return canImportNonVIP(user, todayImportCount, cfg)
+}
 
+// CanImportYouTubeWithAccess kiểm tra quyền nhập link YouTube có xét thẻ RBAC unlimited_import của gói VIP.
+func CanImportYouTubeWithAccess(user domain.User, access ResolvedVIPAccess, todayImportCount int, cfg domain.SiteConfig) (bool, string) {
+	if access.IsAdmin || access.HasFeature(domain.FeatureUnlimitedImport) {
+		return true, ""
+	}
+	return canImportNonVIP(user, todayImportCount, cfg)
+}
+
+func canImportNonVIP(user domain.User, todayImportCount int, cfg domain.SiteConfig) (bool, string) {
 	if user.IsGuest || user.Role == domain.RoleGuest {
 		return false, "Khách vãng lai không thể nhập link. Vui lòng đăng nhập hoặc nâng cấp tài khoản."
 	}
@@ -77,6 +88,58 @@ func CanAccessAudio(user domain.User, audio domain.Audio) (bool, string) {
 	return true, ""
 }
 
+// EpisodeAccessResult là nguồn sự thật duy nhất (Single Source of Truth) về quyền truy cập từng tập VIP.
+type EpisodeAccessResult struct {
+	IsVip         bool
+	IsFreePreview bool
+	IsLocked      bool
+	Reason        string
+}
+
+// EvaluateEpisodeAccess tính toán đồng nhất trạng thái VIP, Nghe thử miễn phí và Khóa VIP của một tập.
+func EvaluateEpisodeAccess(user domain.User, access ResolvedVIPAccess, audio domain.Audio, episode domain.Episode) EpisodeAccessResult {
+	if !audio.IsVIPOnly && !episode.IsVIP {
+		return EpisodeAccessResult{IsVip: false, IsFreePreview: false, IsLocked: false}
+	}
+
+	freeCount := 1
+	if audio.FreeEpisodesCount != nil {
+		freeCount = *audio.FreeEpisodesCount
+	}
+	if freeCount < 0 {
+		freeCount = 0
+	}
+
+	var isFreePreview bool
+	var isVipEp bool
+	if audio.IsVIPOnly {
+		isFreePreview = freeCount > 0 && episode.EpisodeNumber <= freeCount && !episode.IsVIP
+		isVipEp = !isFreePreview
+	} else {
+		isVipEp = episode.IsVIP
+		isFreePreview = false
+	}
+
+	if !isVipEp {
+		return EpisodeAccessResult{IsVip: false, IsFreePreview: isFreePreview, IsLocked: false}
+	}
+
+	if access.HasFeature(domain.FeatureVipAudio) {
+		return EpisodeAccessResult{IsVip: true, IsFreePreview: false, IsLocked: false}
+	}
+
+	reason := "Tập VIP chỉ dành riêng cho thành viên VIP. Vui lòng nâng cấp gói để tiếp tục nghe."
+	if user.IsGuest || user.Role == domain.RoleGuest || user.ID == 0 {
+		reason = "Tập VIP chỉ dành cho thành viên. Vui lòng đăng nhập để tiếp tục nghe."
+	}
+	return EpisodeAccessResult{
+		IsVip:         true,
+		IsFreePreview: false,
+		IsLocked:      true,
+		Reason:        reason,
+	}
+}
+
 // CanAccessEpisode kiểm tra quyền nghe từng tập audio (tập 1..freeCount miễn phí nghe thử, các tập sau khóa nếu là VIP)
 func CanAccessEpisode(user domain.User, audio domain.Audio, episode domain.Episode) (bool, string) {
 	if !audio.IsVIPOnly && !episode.IsVIP {
@@ -94,7 +157,7 @@ func CanAccessEpisode(user domain.User, audio domain.Audio, episode domain.Episo
 	}
 
 	// Nếu tập nằm trong số tập cho phép nghe thử miễn phí
-	if freeCount > 0 && episode.EpisodeNumber <= freeCount {
+	if freeCount > 0 && episode.EpisodeNumber <= freeCount && !episode.IsVIP {
 		return true, ""
 	}
 

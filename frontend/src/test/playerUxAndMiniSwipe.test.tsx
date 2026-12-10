@@ -35,7 +35,7 @@ const baseCurrentAudio: AudioItem = {
   author: 'KinN Truyện Audio',
   categoryId: 10,
   categoryName: 'Hệ Thống',
-  tags: ['Full', '#Hệ Thống'],
+  tags: ['Full', '#Hệ Thống', 'Điểm Danh'],
   description:
     'Giới thiệu truyện rất dài để kiểm tra thu gọn mô tả trên trang player. ' +
     'Triệu Phàm là một nhân viên giao hàng bình thường bỗng xuyên không thành đích trưởng tử. ' +
@@ -73,7 +73,7 @@ function buildCatalog(count: number): AudioItem[] {
       author: i <= 6 ? 'KinN Truyện Audio' : `Tác Giả ${i}`,
       categoryId: i % 2 === 0 ? 10 : 99,
       categoryName: i % 2 === 0 ? 'Hệ Thống' : 'Huyền Huyễn',
-      tags: i <= 15 ? ['Hệ Thống'] : ['Full'],
+      tags: i <= 15 ? ['Hệ Thống'] : ['Điểm Danh'],
       thumbnailUrl: `https://img.youtube.com/vi/rel-${i}/hqdefault.jpg`,
       totalDurationSeconds: 18000,
       formattedDuration: '5h 00m',
@@ -112,13 +112,17 @@ describe('Related Audios Utility', () => {
     expect(matches.some((m) => String(m.audio.id) === String(baseCurrentAudio.id))).toBe(false);
     expect(matches.length).toBe(25);
 
-    // Exact series match ranks at the very top with "Cùng bộ" (202 matches series + author + tag + category)
-    expect(matches[0].audio.id).toBe(202);
+    // Exact series match ranks at the very top with "Cùng bộ", and Phần 2 (201) precedes Phần 3 (202)
+    expect(matches[0].audio.id).toBe(201);
     expect(matches[0].primaryLabel).toBe('Cùng bộ');
+    expect(matches[0].isSameSeries).toBe(true);
+    expect(matches[0].partRelation).toBe('next');
+    expect(matches[1].audio.id).toBe(202);
+    expect(matches[0].reasons).toContain('series');
     expect(matches[0].reasons).toContain('title');
-    expect(matches[0].reasons).toContain('category');
     expect(matches[0].reasons).toContain('author');
 
+    expect(filterRelatedAudios(matches, 'series')).toHaveLength(2);
     expect(filterRelatedAudios(matches, 'author').every((m) => m.reasons.includes('author'))).toBe(true);
     expect(filterRelatedAudios(matches, 'category').every((m) => m.reasons.includes('category'))).toBe(true);
     expect(filterRelatedAudios(matches, 'tag').every((m) => m.reasons.includes('tag'))).toBe(true);
@@ -180,7 +184,7 @@ describe('PlayerPage Collapsible Description & Related Audios Carousel', () => {
           <Routes>
             <Route path="/player/:id" element={<PlayerPage />} />
             <Route
-              path="/player/kich-hoat-he-thong-diem-danh-10-lan-mot-ngay-phan-3-202"
+              path="/player/kich-hoat-he-thong-diem-danh-10-lan-mot-ngay-phan-2-201"
               element={<LocationDisplay />}
             />
           </Routes>
@@ -205,15 +209,20 @@ describe('PlayerPage Collapsible Description & Related Audios Carousel', () => {
     fireEvent.click(loadMoreBtn);
     expect(screen.getAllByTestId('related-audio-card')).toHaveLength(25);
 
+    // Filter by series ("Cùng bộ") -> 2 items
+    const seriesTab = screen.getByRole('tab', { name: /Cùng bộ/i });
+    fireEvent.click(seriesTab);
+    expect(screen.getAllByTestId('related-audio-card')).toHaveLength(2);
+
     // Filter by author (only 6 author matches)
     const authorTab = screen.getByRole('tab', { name: /Cùng tác giả/i });
     fireEvent.click(authorTab);
     expect(screen.getAllByTestId('related-audio-card')).toHaveLength(6);
 
-    // Clicking first related card navigates to top match (202) with SEO slug
+    // Clicking first related card navigates to top match (Phần 2 -> 201) with SEO slug
     fireEvent.click(screen.getAllByTestId('related-audio-card')[0]);
     expect(screen.getByTestId('route-location')).toHaveTextContent(
-      '/player/kich-hoat-he-thong-diem-danh-10-lan-mot-ngay-phan-3-202'
+      '/player/kich-hoat-he-thong-diem-danh-10-lan-mot-ngay-phan-2-201'
     );
   });
 });

@@ -156,14 +156,16 @@ func SetupRouterWithStream(cfg *config.Config, db *gorm.DB, deps *StreamDeps) *g
 			audioGroup.GET("/preview-youtube", audioHandler.PreviewYouTube)
 			audioGroup.POST("/preview-youtube", audioHandler.PreviewYouTube)
 			audioGroup.POST("/classify", audioHandler.ClassifyAudioMetadata)
+			audioGroup.GET("/:id/related", audioHandler.GetRelatedAudios)
 			audioGroup.GET("/:id", audioHandler.GetAudioByID)
 			audioGroup.POST("/:id/stream-token", audioHandler.CreateStreamToken)
 			audioGroup.POST("/:id/check-stream", middleware.RequireAuth(), audioHandler.CheckAudioStream)
 			audioGroup.POST("/import-youtube", importLimiter.Middleware(), middleware.RequireAuth(), audioHandler.ImportYouTube)
 			audioGroup.POST("/:id/reclassify", middleware.RequireAuth(), middleware.RequireAdmin(), audioHandler.ReclassifyAudio)
 			audioGroup.PUT("/:id", middleware.RequireAuth(), audioHandler.UpdateAudio)
-			audioGroup.DELETE("/:id", middleware.RequireAuth(), middleware.RequireAdmin(), audioHandler.DeleteAudio)
+			audioGroup.DELETE("/:id", middleware.RequireAuth(), audioHandler.DeleteAudio)
 			audioGroup.POST("/:id/refresh", middleware.RequireAuth(), audioHandler.RefreshAudio)
+			audioGroup.GET("/:id/youtube-sync-open", middleware.RequireAuth(), audioHandler.OpenYouTubeSynced)
 		}
 
 		// 5. Episode Module

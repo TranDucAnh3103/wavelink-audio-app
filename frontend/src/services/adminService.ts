@@ -11,10 +11,13 @@ import type {
   AuditLogItem,
   BatchImportResponse,
   BulkResult,
+  GrantVipPayload,
   ImportStatsResponse,
   Paged,
   SiteConfig,
   ApkLinksConfig,
+  AuditPlayabilityRequest,
+  AuditPlayabilityResponse,
   StreamStatus,
   SupportTicket,
 } from '@/types/admin';
@@ -50,7 +53,12 @@ export const adminService = {
   updateUser: (id: number, body: { username?: string; email?: string; role?: string }) =>
     send<AdminUser>('patch', `/admin/users/${id}`, body),
   deleteUser: (id: number) => send<{ deletedId: number }>('delete', `/admin/users/${id}`),
-  grantVip: (id: number, days: number) => send<AdminUser>('post', `/admin/users/${id}/vip`, { days }),
+  grantVip: (id: number, payload: number | GrantVipPayload) =>
+    send<AdminUser>(
+      'post',
+      `/admin/users/${id}/vip`,
+      typeof payload === 'number' ? { days: payload } : payload
+    ),
   revokeVip: (id: number) => send<AdminUser>('delete', `/admin/users/${id}/vip`),
   ban: (id: number, reason: string) => send<AdminUser>('post', `/admin/users/${id}/ban`, { reason }),
   unban: (id: number) => send<AdminUser>('post', `/admin/users/${id}/unban`),
@@ -99,6 +107,8 @@ export const adminService = {
   }) => send<BatchImportResponse>('post', '/admin/audios/import-batch', body, 120000),
   checkStreamsBatch: (ids?: number[]) =>
     send<{ checked: number; ok: number; failed: number }>('post', '/admin/audios/check-streams', { ids }, 120000),
+  auditPlayability: (body: AuditPlayabilityRequest) =>
+    send<AuditPlayabilityResponse>('post', '/admin/audios/audit-playability', body, 120000),
   importStats: () => get<ImportStatsResponse>('/admin/imports/stats'),
 
   audioEpisodes: (audioId: number) =>

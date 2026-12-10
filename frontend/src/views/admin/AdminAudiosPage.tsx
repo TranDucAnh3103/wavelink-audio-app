@@ -20,6 +20,7 @@ import {
   FolderInput,
   User,
   Sparkles,
+  ShieldAlert,
 } from 'lucide-react';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
@@ -35,6 +36,7 @@ import { cn } from '@/lib/utils';
 import { errMessage } from '@/lib/adminFormat';
 import type { AdminAudio, BatchImportResponse, ImportStatsResponse, Paged } from '@/types/admin';
 import type { AudioItem } from '@/types/audio';
+import { PlayabilityAuditPanel } from '@/components/admin/PlayabilityAuditPanel';
 import {
   AdminPage,
   EmptyBox,
@@ -111,6 +113,7 @@ export const AdminAudiosPage: React.FC = () => {
   const [batchOpen, setBatchOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
   const [reclassifyingAll, setReclassifyingAll] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
 
   useEffect(() => {
     const f = searchParams.get('filter');
@@ -244,6 +247,19 @@ export const AdminAudiosPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              data-testid="admin-open-audit-btn"
+              onClick={() => setAuditOpen((prev) => !prev)}
+              title="Kiểm tra theo phần xem audio nào bị lỗi (hội viên, xóa/mất kênh, riêng tư)"
+              className={cn(
+                'btn-comic text-xs py-2 px-2.5 sm:px-3 min-h-[40px] font-black',
+                auditOpen && 'btn-comic-red'
+              )}
+            >
+              <ShieldAlert className="w-4 h-4" />
+              <span>Kiểm tra lỗi phát</span>
+            </button>
+            <button
+              type="button"
               data-testid="admin-reclassify-all-btn"
               disabled={reclassifyingAll}
               onClick={handleReclassifyAll}
@@ -341,6 +357,15 @@ export const AdminAudiosPage: React.FC = () => {
         options={FILTERS.map((f) => ({ ...f, count: data?.counts[f.key] }))}
       />
 
+      <PlayabilityAuditPanel
+        isOpen={auditOpen}
+        counts={data?.counts}
+        onClose={() => setAuditOpen(false)}
+        onHideOrShow={(ids, action) => bulk(ids, action)}
+        onDeleteIds={(ids) => bulk(ids, 'delete')}
+        onAfterAudit={reload}
+      />
+
       {loading && !data ? (
         <AdminTableSkeleton rows={4} />
       ) : items.length === 0 ? (
@@ -350,14 +375,20 @@ export const AdminAudiosPage: React.FC = () => {
           <div className={cn('grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3', loading && 'opacity-60')}>
             {items.map((a) => {
               const vip = Boolean(a.isVIPOnly || a.isVipOnly);
-              const hidden = a.status === 'HIDDEN';
+              const freeCount =
+                a.freeEpisodesCount !== undefined && a.freeEpisodesCount !== null
+                  ? a.freeEpisodesCount
+                  : 1;
+              const statusUpper = String(a.status || 'ACTIVE').toUpperCase();
+              const hidden = statusUpper === 'HIDDEN';
+              const isPrivate = statusUpper === 'PRIVATE';
               return (
                 <div
                   key={a.id}
                   className={cn(
                     'card-comic p-3 flex flex-col gap-2.5',
                     selected.has(a.id) && 'ring-2 ring-[#8338EC]',
-                    hidden && 'opacity-80'
+                    (hidden || isPrivate) && 'opacity-80'
                   )}
                 >
                   <div className="flex items-start gap-3">
@@ -382,10 +413,12 @@ export const AdminAudiosPage: React.FC = () => {
                       <div className="flex items-center gap-1 flex-wrap">
                         {vip && (
                           <span className="badge-comic badge-comic-purple text-[10px] py-0 px-1.5 font-black">
-                            <Crown className="w-2.5 h-2.5" /> VIP
+                            <Crown className="w-2.5 h-2.5" />{' '}
+                            {freeCount <= 0 ? 'VIP · Khóa toàn bộ' : `VIP · Free ${freeCount} tập`}
                           </span>
                         )}
-                        {hidden && <span className="badge-comic badge-comic-white text-[10px] py-0 px-1.5">Đã ẩn</span>}
+                        {hidden && <span className="badge-comic badge-comic-red text-[10px] py-0 px-1.5">Đã ẩn</span>}
+                        {isPrivate && <span className="badge-comic badge-comic-white text-[10px] py-0 px-1.5">Riêng tư</span>}
                         {a.streamStatus === 'FAILED' && (
                           <span className="badge-comic badge-comic-red text-[10px] py-0 px-1.5">
                             <AlertTriangle className="w-2.5 h-2.5" /> Lỗi phát

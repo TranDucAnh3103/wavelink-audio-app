@@ -15,6 +15,7 @@ const (
 	MembershipVIP  = "VIP"
 
 	StatusActive  = "ACTIVE"
+	StatusPrivate = "PRIVATE"
 	StatusHidden  = "HIDDEN"
 	StatusDeleted = "DELETED"
 
@@ -104,6 +105,7 @@ type Audio struct {
 	CurrentEpisodeNumber int      `json:"currentEpisodeNumber" gorm:"-"`
 	CurrentEpisodeTitle  string   `json:"currentEpisodeTitle" gorm:"-"`
 	ViewCount            int64    `json:"viewCount" gorm:"-"`
+	CompletedAll         bool     `json:"completedAll,omitempty" gorm:"-"`
 }
 
 // Episode Entity (Logical segment)
@@ -123,6 +125,7 @@ type Episode struct {
 	Completed       bool    `json:"completed" gorm:"-"`
 	ProgressPercent float64 `json:"progressPercent" gorm:"-"`
 	PositionSeconds int     `json:"positionSeconds" gorm:"-"`
+	IsFreePreview   bool    `json:"isFreePreview" gorm:"-"`
 	IsLocked        bool    `json:"isLocked" gorm:"-"`
 }
 
@@ -302,8 +305,31 @@ type VipRankingMember struct {
 	JoinedAt     time.Time  `json:"joinedAt"`
 }
 
+// UserEntitlement stores VIP plan binding, optional custom RBAC features, and quota counters
+// separately from users so FREE users incur zero storage bloat and new quota types need no schema migration.
+type UserEntitlement struct {
+	UserID         uint       `json:"userId" gorm:"primaryKey;column:user_id;autoIncrement:false"`
+	PlanID         string     `json:"planId" gorm:"column:plan_id;size:30;index"`
+	CustomFeatures string     `json:"customFeatures,omitempty" gorm:"column:custom_features;type:text"`
+	QuotasJSON     string     `json:"quotasJson,omitempty" gorm:"column:quotas_json;type:text"`
+	ActivatedAt    *time.Time `json:"activatedAt,omitempty" gorm:"column:activated_at"`
+	ExpiresAt      *time.Time `json:"expiresAt,omitempty" gorm:"column:expires_at"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+}
+
+// UserAudioState stores compact per-(user, audio) state such as marking an entire multi-episode story completed
+// in a single row instead of duplicating N listening_progress rows.
+type UserAudioState struct {
+	UserID       uint      `json:"userId" gorm:"primaryKey;column:user_id;autoIncrement:false"`
+	AudioID      uint      `json:"audioId" gorm:"primaryKey;column:audio_id;autoIncrement:false"`
+	CompletedAll bool      `json:"completedAll" gorm:"column:completed_all;default:false;not null;index"`
+	UpdatedAt    time.Time `json:"updatedAt"`
+}
+
 // TableName overrides for GORM to match DDL specs
 func (User) TableName() string                   { return "users" }
+func (UserEntitlement) TableName() string        { return "user_entitlements" }
+func (UserAudioState) TableName() string         { return "user_audio_states" }
 func (Category) TableName() string               { return "categories" }
 func (Tag) TableName() string                    { return "tags" }
 func (Audio) TableName() string                  { return "youtube_videos" }

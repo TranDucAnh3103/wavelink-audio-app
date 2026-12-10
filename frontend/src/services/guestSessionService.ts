@@ -249,6 +249,81 @@ export const guestSessionService = {
   },
 
   /**
+   * Xóa toàn bộ tiến trình và lịch sử nghe của một bộ truyện cụ thể (khách & localDb).
+   */
+  removeGuestAudioData(audioId: number | string): void {
+    const numId = Number(audioId);
+    try {
+      const rawProg = readGuestStorage(GUEST_PROGRESS_KEY);
+      if (rawProg) {
+        const map: Record<string, StoredGuestProgress> = JSON.parse(rawProg);
+        for (const k of Object.keys(map)) {
+          if (Number(map[k]?.audioId) === numId) {
+            delete map[k];
+          }
+        }
+        writeGuestStorage(GUEST_PROGRESS_KEY, JSON.stringify(map));
+      }
+    } catch {}
+
+    try {
+      const history = this.getGuestHistory().filter((h) => Number(h.audioId) !== numId);
+      writeGuestStorage(GUEST_HISTORY_KEY, JSON.stringify(history));
+    } catch {}
+
+    try {
+      const db = localDb.get();
+      const audio = db.audios.find((a) => Number(a.id) === numId);
+      if (audio) {
+        audio.lastPositionSeconds = 0;
+        audio.progressPercent = 0;
+        audio.formattedPosition = '00:00';
+        audio.completedAll = false;
+        if (audio.episodes) {
+          audio.episodes = audio.episodes.map((ep) => ({
+            ...ep,
+            positionSeconds: 0,
+            progressPercent: 0,
+            completed: false,
+          }));
+        }
+        localDb.save();
+      }
+    } catch {}
+  },
+
+  /**
+   * Đánh dấu hoặc bỏ đánh dấu đã xem toàn bộ một bộ truyện (khách & localDb).
+   */
+  setGuestAudioCompleted(audioId: number | string, completed: boolean): void {
+    const numId = Number(audioId);
+    try {
+      const db = localDb.get();
+      const audio = db.audios.find((a) => Number(a.id) === numId);
+      if (audio) {
+        audio.completedAll = completed;
+        audio.progressPercent = completed ? 100 : 0;
+        if (audio.episodes) {
+          audio.episodes = audio.episodes.map((ep) => ({
+            ...ep,
+            completed,
+            progressPercent: completed ? 100 : 0,
+          }));
+        }
+        localDb.save();
+      }
+    } catch {}
+
+    try {
+      const history = this.getGuestHistory();
+      const updated = history.map((h) =>
+        Number(h.audioId) === numId ? { ...h, progressPercent: completed ? 100 : 0 } : h
+      );
+      writeGuestStorage(GUEST_HISTORY_KEY, JSON.stringify(updated));
+    } catch {}
+  },
+
+  /**
    * Kiểm tra khách có dữ liệu nghe dở trong session hay không.
    */
   hasGuestData(): boolean {

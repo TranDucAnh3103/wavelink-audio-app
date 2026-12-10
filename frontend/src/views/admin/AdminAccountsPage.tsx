@@ -20,7 +20,9 @@ import {
   Download,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
+import { VIP_FEATURE_CATALOG, formatYtSyncLimitLabel } from '@/lib/vipFeatures';
 import { api } from '@/services/api';
+import type { MembershipPackage } from '@/types';
 import { toast } from '@/components/ui/Toast';
 import { Pagination } from '@/components/ui/Pagination';
 import { Modal } from '@/components/ui/Modal';
@@ -507,7 +509,9 @@ const UserDetailSheet: React.FC<{
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<null | 'delete' | 'ban'>(null);
 
+  const [vipPackages, setVipPackages] = useState<MembershipPackage[]>([]);
   const [days, setDays] = useState(30);
+  const [selectedPkgId, setSelectedPkgId] = useState<string>('VIP_1M');
   const [name, setName] = useState('');
   const [mail, setMail] = useState('');
   const [role, setRole] = useState('USER');
@@ -537,7 +541,15 @@ const UserDetailSheet: React.FC<{
     setMsgTitle('');
     setMsgBody('');
     setBanReason('');
-    if (userId) load();
+    if (userId) {
+      load();
+      api.membership
+        .getPackages(true)
+        .then((pkgs) => {
+          if (Array.isArray(pkgs)) setVipPackages(pkgs);
+        })
+        .catch(() => {});
+    }
   }, [userId, load]);
 
   const run = async (fn: () => Promise<unknown>, okMsg: string, close = false) => {
@@ -683,24 +695,87 @@ const UserDetailSheet: React.FC<{
 
           {tab === 'member' && (
             <>
-              <div className="card-comic-sm p-3 flex flex-col gap-1">
+              <div className="card-comic-sm p-3 flex flex-col gap-1.5">
                 <span className="text-xs font-bold uppercase text-[var(--ink-muted)]">Trạng thái</span>
                 <span className="font-black text-base text-[var(--ink-primary)]">
-                  {isAdmin ? 'Quản trị viên' : detail.vipActive ? `VIP · còn ${detail.daysRemaining} ngày` : 'Miễn phí'}
+                  {isAdmin
+                    ? 'Quản trị viên'
+                    : detail.vipActive
+                      ? `${detail.entitlement?.planName || 'VIP'} · còn ${detail.daysRemaining} ngày`
+                      : 'Miễn phí'}
                 </span>
                 {u.vipExpiresAt && (
                   <span className="text-xs font-semibold text-[var(--ink-secondary)]">
                     {detail.vipActive ? 'Hết hạn' : 'Đã hết hạn'}: {formatDate(u.vipExpiresAt)}
                   </span>
                 )}
+                {detail.entitlement && (detail.vipActive || isAdmin) && (
+                  <div className="flex flex-col gap-1.5 pt-2 mt-1 border-t border-[var(--border-ink)]/20">
+                    <div className="flex items-center justify-between text-xs font-bold">
+                      <span className="text-[var(--ink-muted)]">Đồng bộ YouTube:</span>
+                      <span className="font-mono text-[#3A86FF]">
+                        {detail.entitlement.ytSyncUnlimited
+                          ? `Không giới hạn (đã dùng ${detail.entitlement.ytSyncUsed})`
+                          : `${detail.entitlement.ytSyncUsed} / ${detail.entitlement.ytSyncQuota} lượt`}
+                      </span>
+                    </div>
+                    {detail.entitlement.features?.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {detail.entitlement.features.map((fk) => {
+                          const meta = VIP_FEATURE_CATALOG.find((x) => x.key === fk);
+                          return (
+                            <span key={fk} className="badge-comic badge-comic-teal text-[9px] py-0 px-1.5">
+                              {meta?.label || fk}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
-              <SectionTitle>{detail.vipActive ? 'Gia hạn VIP' : 'Cấp VIP'}</SectionTitle>
-              <DaysPicker value={days} onChange={setDays} />
+              <SectionTitle>{detail.vipActive ? 'Gia hạn theo gói VIP' : 'Cấp VIP theo gói'}</SectionTitle>
+              {vipPackages.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5">
+                  {vipPackages.map((pkg) => (
+                    <button
+                      key={pkg.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPkgId(pkg.id);
+                        setDays(pkg.durationDays || 30);
+                      }}
+                      className={cn(
+                        'card-comic-sm p-2 text-left flex flex-col gap-0.5 cursor-pointer transition-colors',
+                        selectedPkgId === pkg.id
+                          ? 'bg-[#FFE600] text-[#111113] border-2 border-[#111113]'
+                          : 'bg-[var(--surface-elevated)]'
+                      )}
+                    >
+                      <span className="text-xs font-black truncate">{pkg.name}</span>
+                      <span className="text-[10px] font-mono font-bold">
+                        {pkg.durationDays}d · YT: {formatYtSyncLimitLabel(pkg.ytSyncLimit)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <DaysPicker value={days} onChange={(v) => { setDays(v); setSelectedPkgId(''); }} />
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => run(() => api.admin.grantVip(u.id, days), `Đã cấp ${days} ngày VIP`)}
+                onClick={() =>
+                  run(
+                    () =>
+                      api.admin.grantVip(
+                        u.id,
+                        selectedPkgId ? { packageId: selectedPkgId, days } : { days }
+                      ),
+                    `Đã cấp ${days} ngày VIP`
+                  )
+                }
                 className="btn-comic btn-comic-purple w-full justify-center text-sm py-2.5 min-h-[44px]"
               >
                 <Crown className="w-4 h-4" /> {detail.vipActive ? 'Gia hạn' : 'Cấp VIP'} {days} ngày

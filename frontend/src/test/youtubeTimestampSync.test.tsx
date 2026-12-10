@@ -68,6 +68,23 @@ const multiEpAudio: AudioItem = {
 
 let mockAudioData: AudioItem = multiEpAudio;
 const mockImportMutateAsync = vi.fn();
+let mockMyMembershipData: any = {
+  userId: 1,
+  role: 'VIP',
+  membership: 'VIP',
+  isVip: true,
+  planId: 'VIP_1M',
+  planName: 'Gói 1 Tháng',
+  features: ['vip_audio', 'unlimited_import', 'yt_sync', 'vip_badge'],
+  ytSyncQuota: 1000,
+  ytSyncUsed: 5,
+  ytSyncRemaining: 995,
+  ytSyncUnlimited: false,
+};
+
+vi.mock('@/hooks/useMembership', () => ({
+  useMyMembership: () => ({ data: mockMyMembershipData, isLoading: false }),
+}));
 
 vi.mock('@/hooks/useAudio', () => ({
   useAudio: () => ({ data: mockAudioData, isLoading: false }),
@@ -169,11 +186,31 @@ describe('Bidirectional YouTube <-> App Sync UI', () => {
       currentTime: 0,
     });
     useAuthStore.setState({
-      user: { id: 1, username: 'Stephen', role: 'USER', isGuest: false },
+      user: { id: 1, username: 'Stephen', role: 'VIP', membership: 'VIP', isGuest: false },
       token: 'mock-token',
       isLive: true,
       isLoading: false,
       isInitialized: true,
+    });
+    mockMyMembershipData = {
+      userId: 1,
+      role: 'VIP',
+      membership: 'VIP',
+      isVip: true,
+      planId: 'VIP_1M',
+      planName: 'Gói 1 Tháng',
+      features: ['vip_audio', 'unlimited_import', 'yt_sync', 'vip_badge'],
+      ytSyncQuota: 1000,
+      ytSyncUsed: 5,
+      ytSyncRemaining: 995,
+      ytSyncUnlimited: false,
+    };
+    vi.spyOn(api.membership, 'consumeYouTubeSync').mockResolvedValue({
+      allowed: true,
+      ytSyncQuota: 1000,
+      ytSyncUsed: 6,
+      ytSyncRemaining: 994,
+      ytSyncUnlimited: false,
     });
   });
 
@@ -434,5 +471,99 @@ describe('Bidirectional YouTube <-> App Sync UI', () => {
 
     expect(usePlayerStore.getState().sleepTimerMinutes).toBe(20);
     expect(screen.getByTestId('sleep-timer-countdown-badge')).toHaveTextContent(/19:|20:00/);
+  });
+
+  it('Free user sees locked YouTube sync, cannot apply modal sync, and ?t= deep-link is blocked', async () => {
+    const updateProgressSpy = vi.spyOn(api.progress, 'updateProgress').mockResolvedValue();
+    useAuthStore.setState({
+      user: { id: 2, username: 'FreeReader', role: 'USER', membership: 'FREE', isGuest: false },
+      token: 'free-token',
+      isLive: true,
+      isLoading: false,
+      isInitialized: true,
+    });
+    mockMyMembershipData = {
+      userId: 2,
+      role: 'USER',
+      membership: 'FREE',
+      isVip: false,
+      planId: 'FREE',
+      planName: 'Miễn phí',
+      features: [],
+      ytSyncQuota: 0,
+      ytSyncUsed: 0,
+      ytSyncRemaining: 0,
+      ytSyncUnlimited: false,
+    };
+
+    const qc = createTestClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/player/189?t=33825']}>
+          <Routes>
+            <Route path="/player/:id" element={<PlayerPage />} />
+            <Route path="/membership" element={<div data-testid="membership-page">Membership</div>} />
+          </Routes>
+          <LocationDisplay />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    // 1. Incoming ?t=33825 is blocked for Free user and stripped from URL
+    await waitFor(() => {
+      const locText = screen.getByTestId('route-location').textContent || '';
+      expect(locText).toContain('/player/');
+      expect(locText).not.toContain('t=33825');
+    });
+    expect(updateProgressSpy).not.toHaveBeenCalled();
+
+    // 2. YouTube timestamp badge is a locked button (no &t= link) and opens Paywall modal on click
+    const ytBtn = screen.getByTestId('open-youtube-synced-link');
+    expect(ytBtn.tagName).toBe('BUTTON');
+    fireEvent.click(ytBtn);
+    expect(screen.getByTestId('yt-sync-paywall-modal')).toBeInTheDocument();
+    expect(screen.getByTestId('yt-paywall-open-start-link')).toHaveAttribute(
+      'href',
+      'https://www.youtube.com/watch?v=ytSync18901'
+    );
+
+    // Close paywall and open Đồng bộ YT modal -> preview works, Apply is locked to VIP Upgrade CTA
+    fireEvent.click(screen.getByRole('button', { name: /Đóng/i }));
+    fireEvent.click(screen.getByTestId('open-yt-sync-btn'));
+    expect(screen.queryByTestId('apply-yt-sync-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('yt-sync-upgrade-btn')).toBeInTheDocument();
+  });
+
+  it('VIP user with exhausted yt_sync quota is blocked from applying sync', async () => {
+    const updateProgressSpy = vi.spyOn(api.progress, 'updateProgress').mockResolvedValue();
+    mockMyMembershipData = {
+      userId: 1,
+      role: 'VIP',
+      membership: 'VIP',
+      isVip: true,
+      planId: 'VIP_1M',
+      planName: 'Gói 1 Tháng',
+      features: ['vip_audio', 'unlimited_import', 'yt_sync', 'vip_badge'],
+      ytSyncQuota: 1000,
+      ytSyncUsed: 1000,
+      ytSyncRemaining: 0,
+      ytSyncUnlimited: false,
+    };
+
+    const qc = createTestClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={['/player/189']}>
+          <Routes>
+            <Route path="/player/:id" element={<PlayerPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('open-yt-sync-btn'));
+    expect(screen.queryByTestId('apply-yt-sync-btn')).not.toBeInTheDocument();
+    expect(screen.getByTestId('yt-sync-upgrade-btn')).toHaveTextContent(/Hết lượt đồng bộ/i);
+    expect(updateProgressSpy).not.toHaveBeenCalled();
   });
 });

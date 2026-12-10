@@ -8,11 +8,29 @@ import {
   ARC_RADIUS,
   ARC_SVG_HEIGHT,
   ARC_SVG_WIDTH,
+  LONG_PRESS_MS,
   computeArcVolumeFromClientPoint,
   getArcPointForVolume,
   getVolumeTheme,
 } from '@/components/player/AppVolumeControl';
 import { usePlayerStore, htmlAudioEngine, youtubeAudioEngine } from '@/stores/playerStore';
+
+function installPointerEventPolyfill(): typeof PointerEvent {
+  const origPointerEvent = globalThis.PointerEvent;
+  if (typeof globalThis.PointerEvent === 'undefined') {
+    class PolyfillPointerEvent extends MouseEvent {
+      pointerId: number;
+      pointerType: string;
+      constructor(type: string, init?: PointerEventInit) {
+        super(type, init);
+        this.pointerId = init?.pointerId ?? 1;
+        this.pointerType = init?.pointerType ?? 'mouse';
+      }
+    }
+    globalThis.PointerEvent = PolyfillPointerEvent as unknown as typeof PointerEvent;
+  }
+  return origPointerEvent;
+}
 
 describe('AppVolumeControl Semicircle Arc Dial & App Volume Persistence', () => {
   beforeEach(() => {
@@ -65,100 +83,147 @@ describe('AppVolumeControl Semicircle Arc Dial & App Volume Persistence', () => 
     expect(computeArcVolumeFromClientPoint(ARC_CX, ARC_CY + ARC_RADIUS, rect)).toBeCloseTo(0, 2);
   });
 
-  it('shows icon-only trigger (no % outside), opens rounded semicircle on click/hover, moves knob on arc, and syncs engines', () => {
+  it('does NOT open on hover, opens on PC click without blurred backdrop, expands mobile SVG size, and syncs engines', () => {
     const htmlVolSpy = vi.spyOn(htmlAudioEngine, 'setVolume');
     const ytVolSpy = vi.spyOn(youtubeAudioEngine, 'setVolume');
+    const origPointerEvent = installPointerEventPolyfill();
 
-    render(<AppVolumeControl />);
+    try {
+      render(<AppVolumeControl />);
 
-    const wrapper = screen.getByTestId('app-volume-control');
-    const trigger = screen.getByTestId('volume-trigger-btn');
+      const wrapper = screen.getByTestId('app-volume-control');
+      const trigger = screen.getByTestId('volume-trigger-btn');
 
-    // Outer icon button must NOT render percentage text
-    expect(trigger.textContent?.trim()).toBe('');
-    expect(trigger).not.toHaveTextContent('%');
-    expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
+      // Outer icon button must NOT render percentage text
+      expect(trigger.textContent?.trim()).toBe('');
+      expect(trigger).not.toHaveTextContent('%');
+      expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
 
-    // Clicking speaker button opens the 180-degree rounded semicircle popover
-    fireEvent.click(trigger);
-    const popover = screen.getByTestId('volume-popover');
-    expect(popover).toBeInTheDocument();
-    expect(popover.className).toContain('rounded-l-full');
+      // Hovering on PC must NOT open the volume bar
+      fireEvent.mouseEnter(wrapper);
+      fireEvent.mouseEnter(trigger);
+      expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
 
-    const knob = screen.getByTestId('volume-arc-knob');
-    const initialCy = Number(knob.getAttribute('cy'));
-    expect(initialCy).toBeCloseTo(ARC_CY - ARC_RADIUS, 1);
+      // Clicking with mouse on PC opens the clean floating arc bar (no blur backdrop)
+      fireEvent.pointerDown(trigger, { pointerType: 'mouse', button: 0 });
+      fireEvent.click(trigger);
 
-    // Changing range to 50% moves knob to mid-left (ARC_CX - ARC_RADIUS, ARC_CY)
-    const slider = screen.getByTestId('volume-vertical-slider') as HTMLInputElement;
-    fireEvent.change(slider, { target: { value: '50' } });
+      const popover = screen.getByTestId('volume-popover');
+      expect(popover).toBeInTheDocument();
+      expect(popover.className).not.toContain('backdrop-blur');
+      expect(popover.className).toContain('bg-transparent');
 
-    expect(usePlayerStore.getState().volume).toBeCloseTo(0.5, 2);
-    expect(wrapper).toHaveAttribute('data-volume-tier', 'medium');
-    expect(screen.getByTestId('volume-percent-badge')).toHaveTextContent('50%');
-    expect(trigger.textContent?.trim()).toBe('');
-    expect(Number(knob.getAttribute('cx'))).toBeCloseTo(ARC_CX - ARC_RADIUS, 1);
-    expect(Number(knob.getAttribute('cy'))).toBeCloseTo(ARC_CY, 1);
-    expect(htmlVolSpy).toHaveBeenCalledWith(0.5);
-    expect(ytVolSpy).toHaveBeenCalledWith(0.5);
-    expect(localStorage.getItem('wavelink_app_volume')).toBe('0.5');
+      const arcSvg = screen.getByTestId('volume-arc-svg');
+      expect(arcSvg.getAttribute('class')).toContain('w-[124px]');
+      expect(arcSvg.getAttribute('class')).toContain('h-[200px]');
+      expect(arcSvg.getAttribute('class')).toContain('sm:w-[92px]');
+      expect(arcSvg.getAttribute('class')).toContain('sm:h-[148px]');
 
-    // Mute button inside semicircle mutes to 0% and moves knob to bottom
-    fireEvent.click(screen.getByTestId('volume-mute-btn'));
-    expect(usePlayerStore.getState().isMuted).toBe(true);
-    expect(Number(knob.getAttribute('cy'))).toBeCloseTo(ARC_CY + ARC_RADIUS, 1);
-    expect(screen.getByTestId('volume-percent-badge')).toHaveTextContent('0%');
+      const knob = screen.getByTestId('volume-arc-knob');
+      const initialCy = Number(knob.getAttribute('cy'));
+      expect(initialCy).toBeCloseTo(ARC_CY - ARC_RADIUS, 1);
 
-    // Escape closes semicircle
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
+      // Changing range to 50% moves knob to mid-left (ARC_CX - ARC_RADIUS, ARC_CY)
+      const slider = screen.getByTestId('volume-vertical-slider') as HTMLInputElement;
+      fireEvent.change(slider, { target: { value: '50' } });
+
+      expect(usePlayerStore.getState().volume).toBeCloseTo(0.5, 2);
+      expect(wrapper).toHaveAttribute('data-volume-tier', 'medium');
+      expect(screen.getByTestId('volume-percent-badge')).toHaveTextContent('50%');
+      expect(trigger.textContent?.trim()).toBe('');
+      expect(Number(knob.getAttribute('cx'))).toBeCloseTo(ARC_CX - ARC_RADIUS, 1);
+      expect(Number(knob.getAttribute('cy'))).toBeCloseTo(ARC_CY, 1);
+      expect(htmlVolSpy).toHaveBeenCalledWith(0.5);
+      expect(ytVolSpy).toHaveBeenCalledWith(0.5);
+      expect(localStorage.getItem('wavelink_app_volume')).toBe('0.5');
+
+      // Mute button inside semicircle mutes to 0% and moves knob to bottom
+      fireEvent.click(screen.getByTestId('volume-mute-btn'));
+      expect(usePlayerStore.getState().isMuted).toBe(true);
+      expect(Number(knob.getAttribute('cy'))).toBeCloseTo(ARC_CY + ARC_RADIUS, 1);
+      expect(screen.getByTestId('volume-percent-badge')).toHaveTextContent('0%');
+
+      // Escape closes bar
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
+    } finally {
+      globalThis.PointerEvent = origPointerEvent;
+    }
   });
 
-  it('supports touch press-and-hold (ấn đè) and dragging to move the circular knob along the arc', () => {
+  it('requires press-and-hold (ấn đè) on mobile touch: ignores quick taps and scroll movement, opens on hold and adjusts on drag', () => {
     vi.useFakeTimers();
-    const origPointerEvent = globalThis.PointerEvent;
-    if (typeof globalThis.PointerEvent === 'undefined') {
-      class PolyfillPointerEvent extends MouseEvent {
-        pointerId: number;
-        pointerType: string;
-        constructor(type: string, init?: PointerEventInit) {
-          super(type, init);
-          this.pointerId = init?.pointerId ?? 1;
-          this.pointerType = init?.pointerType ?? 'touch';
-        }
-      }
-      globalThis.PointerEvent = PolyfillPointerEvent as unknown as typeof PointerEvent;
-    }
+    const origPointerEvent = installPointerEventPolyfill();
 
     try {
       usePlayerStore.setState({ volume: 0.5, isMuted: false });
       render(<AppVolumeControl />);
       const trigger = screen.getByTestId('volume-trigger-btn');
 
+      // 1. Quick touch tap when closed must NOT open volume bar
       fireEvent.pointerDown(trigger, {
         pointerType: 'touch',
         button: 0,
+        clientX: 100,
         clientY: 200,
       });
+      fireEvent.pointerUp(window, { pointerType: 'touch', clientX: 100, clientY: 200 });
+      fireEvent.click(trigger);
+      expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
 
+      // 2. Touch move beyond scroll threshold before LONG_PRESS_MS cancels press-and-hold
+      fireEvent.pointerDown(trigger, {
+        pointerType: 'touch',
+        button: 0,
+        clientX: 100,
+        clientY: 200,
+      });
+      fireEvent.pointerMove(window, { pointerType: 'touch', clientX: 100, clientY: 220 });
       act(() => {
-        vi.advanceTimersByTime(170);
+        vi.advanceTimersByTime(LONG_PRESS_MS + 30);
+      });
+      expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
+      fireEvent.pointerUp(window, { pointerType: 'touch', clientX: 100, clientY: 220 });
+
+      // 3. Touch press-and-hold (>= LONG_PRESS_MS) opens volume bar and allows dragging volume
+      fireEvent.pointerDown(trigger, {
+        pointerType: 'touch',
+        button: 0,
+        clientX: 100,
+        clientY: 200,
+      });
+      act(() => {
+        vi.advanceTimersByTime(LONG_PRESS_MS + 20);
       });
       expect(screen.getByTestId('volume-popover')).toBeInTheDocument();
 
-      // Drag UP by 25px -> +25% -> 75%, knob moves toward top of semicircle
-      fireEvent.pointerMove(window, { pointerType: 'touch', clientY: 175 });
+      // Drag UP by 25px -> +25% -> 75%
+      fireEvent.pointerMove(window, { pointerType: 'touch', clientX: 100, clientY: 175 });
       expect(usePlayerStore.getState().volume).toBeCloseTo(0.75, 2);
 
-      // Drag DOWN by 50px from startY -> 0%, knob moves to bottom of semicircle
-      fireEvent.pointerMove(window, { pointerType: 'touch', clientY: 250 });
+      // Drag DOWN by 50px from anchor -> 0%
+      fireEvent.pointerMove(window, { pointerType: 'touch', clientX: 100, clientY: 250 });
       expect(usePlayerStore.getState().volume).toBe(0);
       expect(Number(screen.getByTestId('volume-arc-knob').getAttribute('cy'))).toBeCloseTo(
         ARC_CY + ARC_RADIUS,
         1
       );
 
-      fireEvent.pointerUp(window, { pointerType: 'touch', clientY: 250 });
+      fireEvent.pointerUp(window, { pointerType: 'touch', clientX: 100, clientY: 250 });
+      // Click after releasing long-press does NOT immediately close
+      fireEvent.click(trigger);
+      expect(screen.getByTestId('volume-popover')).toBeInTheDocument();
+
+      // 4. Subsequent quick tap on speaker icon while open closes it
+      fireEvent.pointerDown(trigger, {
+        pointerType: 'touch',
+        button: 0,
+        clientX: 100,
+        clientY: 200,
+      });
+      fireEvent.pointerUp(window, { pointerType: 'touch', clientX: 100, clientY: 200 });
+      fireEvent.click(trigger);
+      expect(screen.queryByTestId('volume-popover')).not.toBeInTheDocument();
     } finally {
       globalThis.PointerEvent = origPointerEvent;
     }

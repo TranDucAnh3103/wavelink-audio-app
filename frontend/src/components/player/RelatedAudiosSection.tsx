@@ -4,9 +4,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, Eye, Plus, Sparkles } from 'lucide-react';
 import { useAudios } from '@/hooks/useAudio';
+import { useRelatedAudios } from '@/hooks/useRelatedAudios';
+import { useAuthStore } from '@/stores/authStore';
 import {
   filterRelatedAudios,
   getRelatedAudios,
+  RelatedAudioMatch,
   RelatedFilterMode,
 } from '@/lib/relatedAudios';
 import { getOptimizedThumbnailUrl, handleImageFallback } from '@/lib/utils';
@@ -21,10 +24,11 @@ interface RelatedAudiosSectionProps {
 
 const FILTER_OPTIONS: Array<{ mode: RelatedFilterMode; label: string }> = [
   { mode: 'all', label: 'Tất cả' },
-  { mode: 'category', label: 'Cùng thể loại' },
-  { mode: 'tag', label: 'Cùng thẻ' },
-  { mode: 'author', label: 'Cùng tác giả' },
+  { mode: 'series', label: 'Cùng bộ' },
   { mode: 'title', label: 'Cùng tên' },
+  { mode: 'author', label: 'Cùng tác giả' },
+  { mode: 'tag', label: 'Cùng thẻ' },
+  { mode: 'category', label: 'Cùng thể loại' },
 ];
 
 export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ currentAudio }) => {
@@ -58,29 +62,43 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
     return () => observer.disconnect();
   }, [isNearViewport]);
 
-  const { data: audios = [] } = useAudios(
-    { page: 1, limit: 60 },
-    { enabled: isNearViewport }
+  const isLive = useAuthStore((s) => s.isLive);
+  const serverRelatedQuery = useRelatedAudios(currentAudio.id, {
+    enabled: isNearViewport,
+    limit: 60,
+  });
+
+  const shouldUseFallbackCatalog =
+    isNearViewport &&
+    (!isLive || serverRelatedQuery.isError || serverRelatedQuery.data === null);
+
+  const { data: fallbackAudios = [] } = useAudios(
+    { all: true, fields: 'catalog' },
+    { enabled: shouldUseFallbackCatalog }
   );
 
-  const allMatches = useMemo(
-    () => getRelatedAudios(currentAudio, audios),
-    [currentAudio, audios]
-  );
+  const allMatches = useMemo(() => {
+    if (Array.isArray(serverRelatedQuery.data)) {
+      return serverRelatedQuery.data;
+    }
+    return getRelatedAudios(currentAudio, fallbackAudios);
+  }, [serverRelatedQuery.data, currentAudio, fallbackAudios]);
 
   const countsByMode = useMemo(() => {
     const counts: Record<RelatedFilterMode, number> = {
       all: allMatches.length,
-      category: 0,
-      tag: 0,
-      author: 0,
+      series: 0,
       title: 0,
+      author: 0,
+      tag: 0,
+      category: 0,
     };
     for (const match of allMatches) {
-      if (match.reasons.includes('category')) counts.category += 1;
-      if (match.reasons.includes('tag')) counts.tag += 1;
-      if (match.reasons.includes('author')) counts.author += 1;
+      if (match.isSameSeries || match.reasons.includes('series')) counts.series += 1;
       if (match.reasons.includes('title')) counts.title += 1;
+      if (match.reasons.includes('author')) counts.author += 1;
+      if (match.reasons.includes('tag')) counts.tag += 1;
+      if (match.reasons.includes('category')) counts.category += 1;
     }
     return counts;
   }, [allMatches]);
@@ -249,12 +267,25 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
         onTouchEnd={(e) => e.stopPropagation()}
         className="flex overflow-x-auto gap-3.5 py-1 px-0.5 pb-2 no-scrollbar flex-nowrap"
       >
-        {visibleMatches.map((match) => {
+        {visibleMatches.map((match: RelatedAudioMatch) => {
           const item = match.audio;
           const badgeClass =
             match.primaryLabel === 'Cùng bộ' || match.primaryLabel === 'Cùng tác giả'
               ? 'badge-comic-purple'
-              : 'badge-comic-yellow';
+              : match.primaryLabel === 'Cùng tên'
+                ? 'badge-comic-blue'
+                : 'badge-comic-yellow';
+
+          let partBadgeText: string | null = null;
+          if (match.isSameSeries) {
+            if (match.partRelation === 'next') {
+              partBadgeText = match.partNumber ? `Tiếp • P${match.partNumber}` : 'Tiếp theo';
+            } else if (match.partRelation === 'prev') {
+              partBadgeText = match.partNumber ? `Trước • P${match.partNumber}` : 'Phần trước';
+            } else if (match.partNumber) {
+              partBadgeText = `Phần ${match.partNumber}`;
+            }
+          }
 
           return (
             <Link
@@ -301,10 +332,19 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between pt-1 border-t border-[var(--border-ink)]/15">
+                <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--border-ink)]/15">
                   <span className={`badge-comic ${badgeClass} text-[9px] py-0 px-1.5 font-black`}>
                     {match.primaryLabel}
                   </span>
+                  {partBadgeText && (
+                    <span
+                      className={`badge-comic ${
+                        match.partRelation === 'next' ? 'badge-comic-yellow text-[#111113]' : 'badge-comic-blue'
+                      } text-[9px] py-0 px-1.5 font-black shrink-0`}
+                    >
+                      {partBadgeText}
+                    </span>
+                  )}
                 </div>
               </div>
             </Link>

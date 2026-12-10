@@ -11,6 +11,7 @@ import {
 } from '@/lib/slug';
 import { PlayerPage } from '@/views/PlayerPage';
 import { audioService } from '@/services/audioService';
+import { api } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
 import { usePlayerStore } from '@/stores/playerStore';
 import { AudioItem } from '@/types';
@@ -110,6 +111,11 @@ describe('Option A SEO Slug Routing (/player/ten-truyen-id)', () => {
   });
 
   it('PlayerPage resolves audio from slug URL and canonicalizes legacy /player/189 URL in client SPA', async () => {
+    useAuthStore.setState({
+      user: { id: 1, username: 'tester', role: 'VIP', membership: 'VIP' } as never,
+      isLive: true,
+    });
+    vi.spyOn(api.membership, 'consumeYouTubeSync').mockResolvedValue({ allowed: true });
     const getByIdSpy = vi.spyOn(audioService, 'getAudioById').mockResolvedValue(sampleAudio);
     vi.spyOn(audioService, 'getAudios').mockResolvedValue([sampleAudio]);
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

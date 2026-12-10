@@ -31,9 +31,9 @@ const resolveApiBase = (): string => {
       return 'https://wavelink-audio-app-backend-latest.onrender.com/api/v1';
     }
 
-    // B. Môi trường Production trên Web Hosting zHost: Kết nối Cloudflare Quick Tunnel của Home Server
+    // B. Môi trường Production trên Web Hosting zHost: Kết nối Cloudflare Named Tunnel cố định của Home Server
     if (hostname.includes('zhost.education')) {
-      return 'https://perth-obj-blackberry-favor.trycloudflare.com/api/v1';
+      return 'https://api-wavelink.stephen.id.vn/api/v1';
     }
 
     // C. Môi trường Cục bộ (Local Development)

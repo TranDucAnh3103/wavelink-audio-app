@@ -31,16 +31,28 @@ import {
   UploadCloud,
   Flame,
   ImagePlus,
+  EyeOff,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { buildPlayerPath } from '@/lib/slug';
 import { useRecentHistory } from '@/hooks/useHistory';
-import { useAudios, useImportQuota } from '@/hooks/useAudio';
-import { useMembershipOrders, useCancelMembershipOrder } from '@/hooks/useMembership';
+import {
+  useAudios,
+  useDeleteAudio,
+  useImportQuota,
+  useMarkAudioCompleted,
+  useRemoveFromListeningHistory,
+  useToggleAudioVisibility,
+} from '@/hooks/useAudio';
+import { useMembershipOrders, useCancelMembershipOrder, useMyMembership } from '@/hooks/useMembership';
 import { getOrderRemainingSeconds } from '@/services/membershipService';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { usePlayerStore } from '@/stores/playerStore';
 import { OrderDetailModal } from '@/components/membership/OrderDetailModal';
+import { PlanDetailModal } from '@/components/membership/PlanDetailModal';
+import { SwipeableAudioCard } from '@/components/library/SwipeableAudioCard';
+import { QuickEditAudioModal } from '@/components/library/QuickEditAudioModal';
+import { resolveCardSwipeActions, type CardQuickAction } from '@/lib/audioCardActions';
 import { CoverImageModal } from '@/components/profile/CoverImageModal';
 import { validateCoverImageInput } from '@/lib/coverImage';
 import { Modal } from '@/components/ui/Modal';
@@ -51,7 +63,7 @@ import { ProfileSkeleton } from '@/components/common/Skeletons';
 import { DEFAULT_PAGE_SIZE } from '@/config/pagination';
 import { formatVND } from '@/lib/utils';
 import { api } from '@/services/api';
-import { MembershipOrder, UserProfileData } from '@/types';
+import { AudioItem, MembershipOrder, UserProfileData } from '@/types';
 
 type ProfileContentTab = 'history' | 'uploads' | 'orders';
 type HistoryStatusFilter = 'all' | 'listening' | 'completed';
@@ -103,11 +115,36 @@ export const ProfilePage: React.FC = () => {
   };
 
   const { data: ordersData } = useMembershipOrders();
+  const { data: myMembership } = useMyMembership();
   const cancelOrderMutation = useCancelMembershipOrder();
+  const deleteAudioMutation = useDeleteAudio();
+  const toggleVisibilityMutation = useToggleAudioVisibility();
+  const markCompletedMutation = useMarkAudioCompleted();
+  const removeHistoryMutation = useRemoveFromListeningHistory();
   const [selectedOrderDetail, setSelectedOrderDetail] = useState<MembershipOrder | null>(null);
+  const [isPlanDetailOpen, setIsPlanDetailOpen] = useState(false);
+  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
+  const [editingAudio, setEditingAudio] = useState<AudioItem | null>(null);
+  const [deletingAudio, setDeletingAudio] = useState<AudioItem | null>(null);
   const [isCheckingOrder, setIsCheckingOrder] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const autoExpiredHandledRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!openSwipeId || typeof window === 'undefined') return;
+    const handleScroll = () => setOpenSwipeId(null);
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(`[data-swipe-card-id="${openSwipeId}"]`)) return;
+      setOpenSwipeId(null);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true, capture: true });
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      window.removeEventListener('scroll', handleScroll, true);
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [openSwipeId]);
 
   const [publicUser, setPublicUser] = useState<UserProfileData | null>(null);
   const [loadingPublicUser, setLoadingPublicUser] = useState<boolean>(false);
@@ -158,6 +195,10 @@ export const ProfilePage: React.FC = () => {
 
   const [uploadSearch, setUploadSearch] = useState('');
   const [myAudiosPage, setMyAudiosPage] = useState(1);
+
+  useEffect(() => {
+    setOpenSwipeId(null);
+  }, [activeContentTab, historyPage, myAudiosPage]);
   const filteredMyAudios = useMemo(() => {
     const q = uploadSearch.trim().toLowerCase();
     if (!q) return myAudios;
@@ -958,11 +999,19 @@ export const ProfilePage: React.FC = () => {
                     <span>
                       Hội viên:{' '}
                       <strong>
-                        {user?.role === 'VIP' ? 'VIP' : user?.role === 'ADMIN' ? 'ADMIN' : 'FREE'}
+                        {user?.role === 'VIP' ? (myMembership?.planName || 'VIP') : user?.role === 'ADMIN' ? 'ADMIN' : 'FREE'}
                       </strong>{' '}
                       {vipCountdown}
                     </span>
                   </span>
+                  <button
+                    type="button"
+                    data-testid="profile-plan-detail-btn"
+                    onClick={() => setIsPlanDetailOpen(true)}
+                    className="badge-comic badge-comic-yellow text-[9px] py-0.5 px-2 font-black hover:opacity-90 cursor-pointer"
+                  >
+                    Chi tiết gói hiện tại
+                  </button>
                 </div>
                 <span className="text-xs font-semibold text-[var(--ink-muted)] truncate mt-0.5">
                   {user?.email || (user?.isGuest ? 'Khách vãng lai' : 'Chưa có email')}
@@ -1256,10 +1305,57 @@ export const ProfilePage: React.FC = () => {
                   const title = item.title || 'Truyện Audio';
                   const epTitle = item.currentEpisodeTitle || 'Tập 1';
                   const pos = item.formattedPosition || '00:00:00';
+                  const matchedOwned = myAudios.find((m) => Number(m.id) === Number(item.audioId));
+                  const historyPseudoAudio: AudioItem = matchedOwned || {
+                    id: item.audioId,
+                    youtubeVideoId: '',
+                    youtubeUrl: '',
+                    title,
+                    author: '',
+                    categoryId: 0,
+                    thumbnailUrl: item.thumbnailUrl || '',
+                    totalDurationSeconds: item.totalDurationListened || item.durationListened || 0,
+                    totalEpisodes: 1,
+                    progressPercent: progress,
+                  };
+                  const swipeActions = resolveCardSwipeActions({
+                    context: 'history',
+                    audio: historyPseudoAudio,
+                    user,
+                  });
+                  const swipeKey = `hist-${item.audioId}`;
 
                   return (
-                    <article
+                    <SwipeableAudioCard
                       key={`${item.audioId}-${item.episodeId}`}
+                      audioId={swipeKey}
+                      actions={swipeActions}
+                      isOpen={openSwipeId === swipeKey}
+                      onOpenChange={(open) => setOpenSwipeId(open ? swipeKey : null)}
+                      onAction={async (action: CardQuickAction) => {
+                        if (action.key === 'edit' && matchedOwned) {
+                          setEditingAudio(matchedOwned);
+                        } else if (action.key === 'mark_completed' || action.key === 'unmark_completed') {
+                          try {
+                            await markCompletedMutation.mutateAsync({
+                              audioId: item.audioId,
+                              completed: action.key === 'mark_completed',
+                            });
+                            toast.success('Đã đánh dấu hoàn thành toàn bộ truyện');
+                          } catch {
+                            toast.error('Không thể cập nhật trạng thái hoàn thành');
+                          }
+                        } else if (action.key === 'remove_history') {
+                          try {
+                            await removeHistoryMutation.mutateAsync(item.audioId);
+                            toast.success('Đã xóa khỏi nhật ký nghe của bạn');
+                          } catch {
+                            toast.error('Không thể xóa khỏi lịch sử');
+                          }
+                        }
+                      }}
+                    >
+                    <article
                       className="card-comic-sm card-stretched p-3 bg-[var(--surface-elevated)] flex flex-col gap-2 hover:bg-[var(--surface-muted)] transition-colors group"
                     >
                       <div className="flex items-center justify-between gap-3">
@@ -1324,6 +1420,7 @@ export const ProfilePage: React.FC = () => {
                         <div className="h-full bg-[#3A86FF]" style={{ width: `${progress}%` }} />
                       </div>
                     </article>
+                    </SwipeableAudioCard>
                   );
                 })}
               </div>
@@ -1424,10 +1521,46 @@ export const ProfilePage: React.FC = () => {
           ) : (
             <>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {paginatedMyAudios.map((audio) => (
+                {paginatedMyAudios.map((audio, idx) => {
+                  const swipeKey = `up-${audio.id}`;
+                  const uploadActions = resolveCardSwipeActions({
+                    context: 'my',
+                    audio,
+                    user,
+                  });
+                  const statusUpper = String(audio.status || 'ACTIVE').toUpperCase();
+                  return (
+                    <SwipeableAudioCard
+                      key={audio.id}
+                      audioId={swipeKey}
+                      actions={uploadActions}
+                      isOpen={openSwipeId === swipeKey}
+                      onOpenChange={(open) => setOpenSwipeId(open ? swipeKey : null)}
+                      showPeekHint={idx === 0}
+                      onAction={async (action) => {
+                        if (action.key === 'edit') {
+                          setEditingAudio(audio);
+                        } else if (action.key === 'toggle_visibility') {
+                          const nextStatus: 'ACTIVE' | 'PRIVATE' = statusUpper === 'PRIVATE' ? 'ACTIVE' : 'PRIVATE';
+                          try {
+                            await toggleVisibilityMutation.mutateAsync({ id: audio.id, nextStatus });
+                            toast.success(
+                              nextStatus === 'PRIVATE'
+                                ? 'Đã ẩn khỏi thư viện chung (chỉ mình bạn thấy)'
+                                : 'Đã công khai lại lên thư viện chung'
+                            );
+                          } catch (err: any) {
+                            toast.error(err?.response?.data?.error || 'Không thể đổi trạng thái hiển thị');
+                          }
+                        } else if (action.key === 'delete_audio') {
+                          setDeletingAudio(audio);
+                        }
+                      }}
+                    >
                   <article
-                    key={audio.id}
-                    className="card-comic-sm card-stretched p-2.5 bg-[var(--surface-elevated)] flex items-center justify-between gap-2.5 hover:bg-[var(--surface-muted)] transition-colors group"
+                    className={`card-comic-sm card-stretched p-2.5 bg-[var(--surface-elevated)] flex items-center justify-between gap-2.5 hover:bg-[var(--surface-muted)] transition-colors group ${
+                      statusUpper === 'PRIVATE' ? 'opacity-90 border-dashed' : ''
+                    }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <img
@@ -1438,12 +1571,19 @@ export const ProfilePage: React.FC = () => {
                         className="w-11 h-14 rounded-lg border-2 border-[var(--border-ink)] object-cover shrink-0 bg-[#111113]"
                       />
                       <div className="flex flex-col min-w-0">
-                        <Link
-                          to={buildPlayerPath(audio)}
-                          className="card-link font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight group-hover:text-[#3A86FF] transition-colors"
-                        >
-                          {audio.title}
-                        </Link>
+                        <div className="flex items-center gap-1 min-w-0">
+                          <Link
+                            to={buildPlayerPath(audio)}
+                            className="card-link font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight group-hover:text-[#3A86FF] transition-colors"
+                          >
+                            {audio.title}
+                          </Link>
+                          {statusUpper === 'PRIVATE' && (
+                            <span className="badge-comic badge-comic-white text-[8px] py-0 px-1 font-black shrink-0 inline-flex items-center gap-0.5">
+                              <EyeOff className="w-2.5 h-2.5" /> RIÊNG TƯ
+                            </span>
+                          )}
+                        </div>
                         <span className="text-[10px] font-semibold text-[var(--ink-muted)] mt-0.5 font-mono">
                           {audio.totalEpisodes || audio.episodes?.length || 1} Tập ·{' '}
                           {audio.formattedDuration || '24h 00m'}
@@ -1458,7 +1598,9 @@ export const ProfilePage: React.FC = () => {
                       <span>Xem</span>
                     </span>
                   </article>
-                ))}
+                    </SwipeableAudioCard>
+                  );
+                })}
               </div>
 
               <Pagination
@@ -1777,6 +1919,42 @@ export const ProfilePage: React.FC = () => {
         }
         onNavigateSupport={() => navigate('/settings')}
       />
+
+      {/* Current Plan RBAC Detail Modal */}
+      <PlanDetailModal
+        isOpen={isPlanDetailOpen}
+        onClose={() => setIsPlanDetailOpen(false)}
+        user={user}
+        membership={myMembership}
+      />
+
+      <QuickEditAudioModal audio={editingAudio} onClose={() => setEditingAudio(null)} />
+
+      <Modal
+        isOpen={Boolean(deletingAudio)}
+        onClose={() => setDeletingAudio(null)}
+        title="Xác nhận xóa audio"
+        confirmText={deleteAudioMutation.isPending ? 'Đang xóa...' : 'Xóa vĩnh viễn'}
+        cancelText="Hủy"
+        isDanger
+        onConfirm={async () => {
+          if (!deletingAudio) return false;
+          try {
+            await deleteAudioMutation.mutateAsync(deletingAudio.id);
+            toast.success('Đã xóa audio khỏi hệ thống');
+            return true;
+          } catch (err: any) {
+            toast.error(err?.response?.data?.error || 'Không thể xóa audio');
+            return false;
+          }
+        }}
+        size="sm"
+      >
+        <p className="text-xs sm:text-sm font-semibold text-[var(--ink-secondary)] leading-relaxed">
+          Bạn có chắc chắn muốn xóa vĩnh viễn{' '}
+          <strong className="text-[var(--ink-primary)]">{deletingAudio?.title}</strong> khỏi hệ thống?
+        </p>
+      </Modal>
     </div>
   );
 };

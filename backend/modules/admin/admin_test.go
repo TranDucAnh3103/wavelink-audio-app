@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"audio-app-backend/core/domain"
+	"audio-app-backend/infra/external"
 	"audio-app-backend/modules/admin"
 	"audio-app-backend/modules/episode"
 	"audio-app-backend/modules/taxonomy"
@@ -27,6 +29,7 @@ const testSecret = "test-admin-secret"
 type testEnv struct {
 	db         *gorm.DB
 	router     *gin.Engine
+	adminH     *admin.Handler
 	adminUser  domain.User
 	normalUser domain.User
 	adminToken string
@@ -44,6 +47,8 @@ func setupTestEnv(t *testing.T) *testEnv {
 	}
 	models := []interface{}{
 		&domain.User{},
+		&domain.UserEntitlement{},
+		&domain.UserAudioState{},
 		&domain.Category{},
 		&domain.Tag{},
 		&domain.Audio{},
@@ -89,6 +94,7 @@ func setupTestEnv(t *testing.T) *testEnv {
 	return &testEnv{
 		db:         db,
 		router:     r,
+		adminH:     adminH,
 		adminUser:  adm,
 		normalUser: usr,
 		adminToken: admTok,
@@ -689,5 +695,113 @@ func TestAdminApkLinksConfig(t *testing.T) {
 	settingsData := res["data"].(map[string]interface{})
 	if settingsData["apkArm64Url"] != customArm || settingsData["apkAllCpuUrl"] != customAll {
 		t.Fatalf("expected UpdateSettings to preserve custom APK URLs, got %v", settingsData)
+	}
+}
+
+func TestAdminAuditPlayabilityChunk_SlicesPartsAndReportsReasons(t *testing.T) {
+	env := setupTestEnv(t)
+
+	for i := 1; i <= 60; i++ {
+		a := domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("ytAudit%04d", i),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=ytAudit%04d", i),
+			Title:                fmt.Sprintf("Audio Kiểm Tra %02d", i),
+			Author:               "Kênh Audio",
+			TotalDurationSeconds: 3600,
+			Status:               domain.StatusActive,
+			StreamStatus:         domain.StreamStatusUnknown,
+		}
+		if err := env.db.Create(&a).Error; err != nil {
+			t.Fatalf("create audio %d: %v", i, err)
+		}
+	}
+
+	env.adminH.SetPlayabilityChecker(func(_ context.Context, videoID string) external.PlayabilityCheckResult {
+		switch videoID {
+		case "ytAudit0002":
+			return external.PlayabilityCheckResult{
+				Playable:  false,
+				Code:      external.PlayabilityMembersOnly,
+				Message:   external.FormatPlayabilityMessage(external.PlayabilityMembersOnly),
+				RawReason: "Join this channel to get access to members-only content",
+			}
+		case "ytAudit0055":
+			return external.PlayabilityCheckResult{
+				Playable:  false,
+				Code:      external.PlayabilityDeletedOrLost,
+				Message:   external.FormatPlayabilityMessage(external.PlayabilityDeletedOrLost),
+				RawReason: "Account associated with this video has been terminated",
+			}
+		case "ytAudit0058":
+			return external.PlayabilityCheckResult{
+				Playable:  false,
+				Code:      external.PlayabilityPrivate,
+				Message:   external.FormatPlayabilityMessage(external.PlayabilityPrivate),
+				RawReason: "This video is private",
+			}
+		default:
+			return external.PlayabilityCheckResult{
+				Playable: true,
+				Code:     external.PlayabilityOK,
+			}
+		}
+	})
+
+	// Part 1 (1..25)
+	code1, res1 := env.do(t, "POST", "/api/v1/admin/audios/audit-playability", env.adminToken, map[string]interface{}{
+		"part":     1,
+		"partSize": 25,
+		"scope":    "all",
+		"mode":     "fast",
+	})
+	if code1 != http.StatusOK {
+		t.Fatalf("part 1 expected 200, got %d: %v", code1, res1)
+	}
+	d1 := res1["data"].(map[string]interface{})
+	if int(d1["totalAudios"].(float64)) != 60 || int(d1["totalParts"].(float64)) != 3 {
+		t.Fatalf("expected totalAudios=60, totalParts=3, got %+v", d1)
+	}
+	if int(d1["rangeStart"].(float64)) != 1 || int(d1["rangeEnd"].(float64)) != 25 || int(d1["checked"].(float64)) != 25 {
+		t.Fatalf("unexpected part 1 range/checked: %+v", d1)
+	}
+	if int(d1["ok"].(float64)) != 24 || int(d1["failed"].(float64)) != 1 {
+		t.Fatalf("expected part 1 ok=24 failed=1, got %+v", d1)
+	}
+	failed1 := d1["failedItems"].([]interface{})
+	if len(failed1) != 1 {
+		t.Fatalf("expected 1 failedItem in part 1, got %d", len(failed1))
+	}
+	fItem := failed1[0].(map[string]interface{})
+	if fItem["youtubeVideoId"] != "ytAudit0002" || fItem["reasonCode"] != external.PlayabilityMembersOnly {
+		t.Fatalf("unexpected failed item in part 1: %+v", fItem)
+	}
+
+	// Verify DB stream_status updated
+	var aud2 domain.Audio
+	env.db.Where("youtube_video_id = ?", "ytAudit0002").First(&aud2)
+	if aud2.StreamStatus != domain.StreamStatusFailed {
+		t.Fatalf("expected ytAudit0002 StreamStatus=FAILED in DB, got %s", aud2.StreamStatus)
+	}
+
+	// Part 3 (51..60)
+	code3, res3 := env.do(t, "POST", "/api/v1/admin/audios/audit-playability", env.adminToken, map[string]interface{}{
+		"part":     3,
+		"partSize": 25,
+		"scope":    "all",
+		"mode":     "fast",
+	})
+	if code3 != http.StatusOK {
+		t.Fatalf("part 3 expected 200, got %d: %v", code3, res3)
+	}
+	d3 := res3["data"].(map[string]interface{})
+	if int(d3["rangeStart"].(float64)) != 51 || int(d3["rangeEnd"].(float64)) != 60 || int(d3["checked"].(float64)) != 10 {
+		t.Fatalf("unexpected part 3 range/checked: %+v", d3)
+	}
+	if int(d3["ok"].(float64)) != 8 || int(d3["failed"].(float64)) != 2 {
+		t.Fatalf("expected part 3 ok=8 failed=2, got %+v", d3)
+	}
+	failed3 := d3["failedItems"].([]interface{})
+	if len(failed3) != 2 {
+		t.Fatalf("expected 2 failedItems in part 3, got %d", len(failed3))
 	}
 }

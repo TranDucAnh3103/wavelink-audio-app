@@ -1,13 +1,14 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Landmark, Tag, RotateCcw, Save, Plus, X, Lock, Trash2, ShieldCheck } from 'lucide-react';
+import { Landmark, Tag, RotateCcw, Save, Plus, X, Lock, Trash2, ShieldCheck, Check, Youtube, Infinity as InfinityIcon } from 'lucide-react';
 import {
   useMembershipPackages,
   usePaymentInfo,
   useUpdatePackages,
   useResetPackages,
 } from '@/hooks/useMembership';
+import { VIP_FEATURE_CATALOG, DEFAULT_PLAN_FEATURES, type VIPFeatureKey } from '@/lib/vipFeatures';
 import { useDelayedFallback } from '@/hooks/useDelayedFallback';
 import { MembershipPackage } from '@/types';
 import { toast } from '@/components/ui/Toast';
@@ -29,13 +30,21 @@ type EditablePackage = Omit<MembershipPackage, 'priceVND' | 'durationDays' | 'or
 };
 
 function toEditablePackages(list: MembershipPackage[]): EditablePackage[] {
-  return list.map((p) => ({
-    ...p,
-    priceVND: p.priceVND || p.amount || 0,
-    durationDays: p.durationDays || 30,
-    originalCost: p.originalCost || 0,
-    perks: Array.isArray(p.perks) ? [...p.perks] : [],
-  }));
+  return list.map((p) => {
+    const def = DEFAULT_PLAN_FEATURES[p.id?.toUpperCase()] || {
+      features: ['vip_audio', 'unlimited_import', 'yt_sync', 'vip_badge'] as VIPFeatureKey[],
+      ytSyncLimit: (p.durationDays || 30) >= 360 ? -1 : (p.durationDays || 30) >= 85 ? 5000 : 1000,
+    };
+    return {
+      ...p,
+      priceVND: p.priceVND || p.amount || 0,
+      durationDays: p.durationDays || 30,
+      originalCost: p.originalCost || 0,
+      perks: Array.isArray(p.perks) ? [...p.perks] : [],
+      features: Array.isArray(p.features) ? [...p.features] : [...def.features],
+      ytSyncLimit: typeof p.ytSyncLimit === 'number' ? p.ytSyncLimit : def.ytSyncLimit,
+    };
+  });
 }
 
 export const AdminVipPage: React.FC = () => {
@@ -110,10 +119,28 @@ export const AdminVipPage: React.FC = () => {
         originalCost: 0,
         discount: '',
         description: 'Gói hội viên VIP tùy chỉnh',
+        features: ['vip_audio', 'unlimited_import', 'yt_sync', 'vip_badge'],
+        ytSyncLimit: 1000,
         perks: ['Mở khóa 100% truyện độc quyền VIP'],
         isNew: true,
       },
     ]);
+  };
+
+  const togglePackageFeature = (pkgIndex: number, key: VIPFeatureKey) => {
+    setPackages((prev) =>
+      prev.map((pkg, idx) => {
+        if (idx !== pkgIndex) return pkg;
+        const curr = Array.isArray(pkg.features) ? pkg.features : [];
+        const has = curr.includes(key);
+        const nextFeatures = has ? curr.filter((k) => k !== key) : [...curr, key];
+        let nextLimit = typeof pkg.ytSyncLimit === 'number' ? pkg.ytSyncLimit : 1000;
+        if (key === 'yt_sync') {
+          nextLimit = has ? 0 : (nextLimit <= 0 && nextLimit !== -1 ? 1000 : nextLimit);
+        }
+        return { ...pkg, features: nextFeatures, ytSyncLimit: nextLimit };
+      })
+    );
   };
 
   const removePackage = (index: number) => {
@@ -229,6 +256,14 @@ export const AdminVipPage: React.FC = () => {
         return;
       }
 
+      const cleanFeatures = Array.isArray(p.features) ? p.features : [];
+      const hasYtSync = cleanFeatures.includes('yt_sync');
+      const ytSyncLimit = hasYtSync
+        ? typeof p.ytSyncLimit === 'number'
+          ? p.ytSyncLimit
+          : 1000
+        : 0;
+
       sanitized.push({
         id: cleanId,
         name: cleanName,
@@ -239,6 +274,8 @@ export const AdminVipPage: React.FC = () => {
         discount: cleanDiscount,
         description: cleanDesc,
         perks: cleanPerks,
+        features: cleanFeatures,
+        ytSyncLimit,
       });
     }
 
@@ -444,6 +481,89 @@ export const AdminVipPage: React.FC = () => {
                       />
                     </Field>
                   </div>
+                </div>
+
+                {/* Executable RBAC Feature Tags & YouTube Sync Quota */}
+                <div className="flex flex-col gap-2.5 pt-2 border-t border-[var(--border-ink)]/20">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[11px] font-extrabold uppercase text-[var(--ink-secondary)]">
+                      Thẻ quyền lợi thực thi (RBAC)
+                    </span>
+                    <span className="text-[10px] font-semibold text-[var(--ink-muted)]">
+                      Gắn thẻ nào → gói có quyền thực tế đó ngay lập tức
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {VIP_FEATURE_CATALOG.map((feat) => {
+                      const active = (pkg.features || []).includes(feat.key);
+                      return (
+                        <button
+                          key={feat.key}
+                          type="button"
+                          data-testid={`pkg-${pIdx}-feature-${feat.key}`}
+                          aria-pressed={active}
+                          onClick={() => togglePackageFeature(pIdx, feat.key)}
+                          title={feat.description}
+                          className={cn(
+                            'badge-comic text-[11px] py-1 px-2.5 font-extrabold cursor-pointer inline-flex items-center gap-1 transition-all',
+                            active
+                              ? 'badge-comic-teal'
+                              : 'badge-comic-white opacity-65 hover:opacity-100'
+                          )}
+                        >
+                          {active && <Check className="w-3 h-3" strokeWidth={3} />}
+                          <span>{feat.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {(pkg.features || []).includes('yt_sync') && (
+                    <div className="card-comic-sm p-2.5 bg-[var(--surface-elevated)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2">
+                        <Youtube className="w-4 h-4 text-[#E63946] shrink-0" />
+                        <div className="flex flex-col">
+                          <span className="text-xs font-extrabold text-[var(--ink-primary)]">
+                            Giới hạn lượt đồng bộ YouTube
+                          </span>
+                          <span className="text-[10px] font-semibold text-[var(--ink-muted)]">
+                            Ví dụ: 1 tháng = 1.000 · 3 tháng = 5.000 · 1 năm = Không giới hạn
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <label className="inline-flex items-center gap-1.5 text-xs font-extrabold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={pkg.ytSyncLimit === -1}
+                            onChange={(e) =>
+                              updateField(pIdx, 'ytSyncLimit', e.target.checked ? -1 : 1000)
+                            }
+                            className="w-4 h-4 accent-[#2A9D8F]"
+                          />
+                          <InfinityIcon className="w-3.5 h-3.5 text-[#2A9D8F]" />
+                          <span>Không giới hạn</span>
+                        </label>
+                        {pkg.ytSyncLimit !== -1 && (
+                          <input
+                            type="number"
+                            min={0}
+                            max={1000000}
+                            value={pkg.ytSyncLimit ?? 1000}
+                            onChange={(e) =>
+                              updateField(
+                                pIdx,
+                                'ytSyncLimit',
+                                Math.max(0, Math.min(1000000, parseInt(e.target.value, 10) || 0))
+                              )
+                            }
+                            aria-label="Số lượt đồng bộ YouTube"
+                            className="input-comic text-xs font-mono font-black w-28 py-1.5 px-2.5 text-right"
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-col gap-2 pt-2 border-t border-[var(--border-ink)]/20">
