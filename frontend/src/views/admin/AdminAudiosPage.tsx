@@ -189,20 +189,33 @@ export const AdminAudiosPage: React.FC = () => {
       toast.info('Đang quét và tự động gắn Thể loại & Tag...');
       const activeFilters = filterParams(filter);
       const effectiveSource = filter === 'user' ? 'user' : source;
+      const hasFilter = Boolean(
+        filter !== 'all' ||
+          categoryId ||
+          tagFilter ||
+          effectiveSource ||
+          q.trim()
+      );
       const res = await api.admin.reclassifyAllAudios({
         ...activeFilters,
         categoryId: categoryId ? Number(categoryId) : undefined,
         tag: tagFilter || undefined,
         source: effectiveSource || undefined,
         q: q || undefined,
+        replaceTags: true,
+        cleanupUnusedTags: !hasFilter,
       });
       queryClient.invalidateQueries({ queryKey: ['tags'] });
       queryClient.invalidateQueries({ queryKey: ['categories'] });
       queryClient.invalidateQueries({ queryKey: ['audios'] });
       queryClient.invalidateQueries({ queryKey: ['home-summary'] });
       reload();
+      const cleanupNote =
+        res.orphanTagsCleaned && res.orphanTagsCleaned > 0
+          ? `, dọn ${res.orphanTagsCleaned} thẻ rác`
+          : '';
       toast.success(
-        `Đã quét ${res.scanned} audio · lưu ${res.updated} truyện (${res.categoriesChanged} đổi thể loại, +${res.tagsAdded} thẻ)`
+        `Đã quét ${res.scanned} audio · lưu ${res.updated} truyện (${res.categoriesChanged} đổi thể loại, +${res.tagsAdded} thẻ${cleanupNote})`
       );
     } catch (err) {
       toast.error(errMessage(err, 'Không thể tự động phân loại kho audio'));
@@ -738,14 +751,12 @@ const EditAudioSheet: React.FC<{
             onClick={async () => {
               setClassifying(true);
               try {
-                const currentTags = tags.split(',').map((t) => t.trim()).filter(Boolean);
                 const cls = await api.audio.classifyMetadata(
                   {
                     title: title.trim(),
                     description: desc.trim(),
                     author: author.trim(),
                     durationSeconds: durationSec,
-                    existingTags: currentTags,
                   },
                   isLive
                 );

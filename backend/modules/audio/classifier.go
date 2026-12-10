@@ -112,7 +112,7 @@ func (h *Handler) ReclassifyAudio(c *gin.Context) {
 
 	applyCategory := req.ApplyCategory == nil || *req.ApplyCategory
 	applyTags := req.ApplyTags == nil || *req.ApplyTags
-	mergeExisting := req.MergeExisting == nil || *req.MergeExisting
+	mergeExisting := req.MergeExisting != nil && *req.MergeExisting
 
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
