@@ -90,12 +90,16 @@ export const adminService = {
     categoryId?: number;
     source?: string;
     q?: string;
+    replaceTags?: boolean;
+    cleanupUnusedTags?: boolean;
   }) =>
     send<{
       scanned: number;
       updated: number;
       categoriesChanged: number;
       tagsAdded: number;
+      tagsRemoved?: number;
+      orphanTagsCleaned?: number;
     }>('post', '/admin/audios/reclassify-all', body || {}, 120000),
   importBatch: (body: {
     urls: string[];

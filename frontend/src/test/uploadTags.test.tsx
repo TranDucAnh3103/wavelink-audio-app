@@ -143,12 +143,12 @@ describe('UploadPage - Tag Management & Dynamic Classification', () => {
       const categorySelect = screen.getByLabelText(/Thể Loại Truyện/i) as HTMLSelectElement;
       expect(categorySelect.value).toBe('2');
 
-      // b) Tags được trích xuất từ hashtag và từ khóa
+      // b) Tags được trích xuất chọn lọc từ tiêu đề, mô tả & hashtag sạch (loại bỏ #audiobook/#Full rác)
       expect(screen.getByText(/#Kiếm Hiệp/i)).toBeInTheDocument();
       expect(screen.getByText(/#Tu Tiên/i)).toBeInTheDocument();
-      expect(screen.getByText(/#Audiobook/i)).toBeInTheDocument();
-      expect(screen.getByText(/#Full Trọn Bộ/i)).toBeInTheDocument();
       expect(screen.getByText(/#Truyện Ngắn/i)).toBeInTheDocument();
+      expect(screen.queryByText(/#Audiobook/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/#Full Trọn Bộ/i)).not.toBeInTheDocument();
     });
   });
 });

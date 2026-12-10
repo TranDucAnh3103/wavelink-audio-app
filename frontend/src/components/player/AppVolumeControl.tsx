@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Volume1, Volume2, VolumeX } from 'lucide-react';
+import { Volume1, Volume2, VolumeX, X } from 'lucide-react';
 import { usePlayerStore } from '@/stores/playerStore';
 import { useShallow } from 'zustand/react/shallow';
 
@@ -160,6 +160,7 @@ export const AppVolumeControl: React.FC = () => {
 
   const normalizedVol = isMuted ? 0 : Math.max(0, Math.min(1, volume));
   const effectivePercent = Math.round(normalizedVol * 100);
+  const isEffectivelyMuted = isMuted || effectivePercent === 0;
   const theme = getVolumeTheme(effectivePercent, isMuted);
 
   const knob = getArcPointForVolume(normalizedVol);
@@ -353,7 +354,7 @@ export const AppVolumeControl: React.FC = () => {
         aria-controls={sliderId}
         aria-label={`Âm lượng ứng dụng (${effectivePercent}%)`}
         title={`Âm lượng ứng dụng (${effectivePercent}%)`}
-        className={`w-8 h-8 sm:w-7 sm:h-7 rounded-lg border flex items-center justify-center transition-colors duration-150 motion-reduce:transition-none cursor-pointer shrink-0 select-none touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3A86FF] focus-visible:ring-offset-1 ${theme.triggerClass}`}
+        className={`relative z-40 w-8 h-8 sm:w-7 sm:h-7 rounded-lg border flex items-center justify-center transition-colors duration-150 motion-reduce:transition-none cursor-pointer shrink-0 select-none touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3A86FF] focus-visible:ring-offset-1 ${theme.triggerClass}`}
       >
         <SpeakerIcon className="w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0" strokeWidth={2.25} />
       </button>
@@ -427,28 +428,36 @@ export const AppVolumeControl: React.FC = () => {
               />
             </svg>
 
-            {/* Center inside the semicircle: solid % readout + quick mute button */}
-            <div className="absolute right-1.5 sm:right-1 top-1/2 -translate-y-1/2 pointer-events-auto flex flex-col items-center gap-1.5 sm:gap-1">
+            {/* Clean % readout positioned above the trigger inside the upper arc cavity */}
+            <div className="absolute right-0.5 bottom-[calc(50%+22px)] sm:bottom-[calc(50%+18px)] z-40 pointer-events-none flex justify-center">
               <span
                 data-testid="volume-percent-badge"
                 className={`px-2 py-0.5 sm:px-1.5 rounded-full border text-[11px] sm:text-[10px] font-mono font-bold leading-none tabular-nums transition-colors duration-150 motion-reduce:transition-none ${theme.badgeClass}`}
               >
                 {effectivePercent}%
               </span>
-              <button
-                type="button"
-                data-testid="volume-mute-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleMute?.();
-                }}
-                aria-label={effectivePercent === 0 ? 'Bật lại âm thanh' : 'Tắt tiếng'}
-                title={effectivePercent === 0 ? 'Bật lại âm thanh' : 'Tắt tiếng'}
-                className={`w-8 h-8 sm:w-6 sm:h-6 rounded-full border bg-[var(--surface-card)] flex items-center justify-center shadow-sm transition-colors duration-150 motion-reduce:transition-none cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3A86FF] focus-visible:ring-offset-1 ${theme.triggerClass}`}
-              >
-                <SpeakerIcon className="w-4 h-4 sm:w-3 sm:h-3" strokeWidth={2.25} />
-              </button>
             </div>
+
+            {/* Solid-background [x] mute toggle placed directly below the curved volume arc */}
+            <button
+              type="button"
+              data-testid="volume-mute-btn"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleMute?.();
+              }}
+              aria-pressed={isEffectivelyMuted}
+              aria-label={isEffectivelyMuted ? 'Bật lại âm thanh' : 'Tắt tiếng hẳn (0%)'}
+              title={isEffectivelyMuted ? 'Bật lại âm thanh' : 'Tắt tiếng hẳn (0%)'}
+              className={`absolute top-full mt-1 right-0.5 z-40 pointer-events-auto w-11 h-11 sm:w-8 sm:h-8 rounded-full border-2 flex items-center justify-center shadow-md transition-colors duration-150 motion-reduce:transition-none cursor-pointer touch-none select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3A86FF] focus-visible:ring-offset-1 ${
+                isEffectivelyMuted
+                  ? 'bg-[#1F2937] dark:bg-[#F3F4F6] hover:bg-[#111827] dark:hover:bg-white text-white dark:text-[#111827] border-[#DC2626]'
+                  : 'bg-[#DC2626] hover:bg-[#B91C1C] active:bg-[#991B1B] text-white border-[var(--surface-card)]'
+              }`}
+            >
+              <X className="w-5 h-5 sm:w-4 sm:h-4" strokeWidth={2.75} aria-hidden="true" />
+            </button>
 
             {/* Accessible native range control synced with the 180-degree arc */}
             <label htmlFor={sliderId} className="sr-only">

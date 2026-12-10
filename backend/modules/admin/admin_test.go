@@ -638,6 +638,60 @@ func TestReclassifyAllAudiosAutoSavesCategoriesAndTags(t *testing.T) {
 	}
 }
 
+func TestReclassifyAllAudiosCleansSpamAndOrphanTags(t *testing.T) {
+	env := setupTestEnv(t)
+
+	catXianxia := domain.Category{Name: "Tiên Hiệp", Slug: "tien-hiep"}
+	env.db.Create(&catXianxia)
+
+	spam1 := domain.Tag{Name: "Reviewtruyen", Slug: "reviewtruyen"}
+	spam2 := domain.Tag{Name: "Tomtattruyen", Slug: "tomtattruyen"}
+	spam3 := domain.Tag{Name: "TuTiên", Slug: "tutien"}
+	spam4 := domain.Tag{Name: "Full", Slug: "full"}
+	spam5 := domain.Tag{Name: "Audio", Slug: "audio"}
+	orphanUnused := domain.Tag{Name: "UnusedSpamTag", Slug: "unusedspamtag"}
+	for _, tg := range []*domain.Tag{&spam1, &spam2, &spam3, &spam4, &spam5, &orphanUnused} {
+		env.db.Create(tg)
+	}
+
+	story := domain.Audio{
+		YoutubeVideoID: "reclean1234",
+		YoutubeURL:     "https://youtube.com/watch?v=reclean1234",
+		Title:          "Full - Xuyên Không Thức Tỉnh Hệ Thống Tu Tiên - Tiểu Hồ Review",
+		Description:    "Trần Gia tới dị giới tu luyện.\n#truyentutien #tomtattruyen #reviewtruyenhay",
+		Author:         "Tiểu Hồ Review",
+		CategoryID:     catXianxia.ID,
+		Status:         domain.StatusActive,
+		Tags:           []domain.Tag{spam1, spam2, spam3, spam4, spam5},
+	}
+	env.db.Create(&story)
+
+	code, res := env.do(t, "POST", "/api/v1/admin/audios/reclassify-all", env.adminToken, map[string]interface{}{})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 for reclassify-all, got %d: %v", code, res)
+	}
+	data := res["data"].(map[string]interface{})
+	if int(data["tagsRemoved"].(float64)) < 5 {
+		t.Fatalf("expected >=5 spam tags removed from audio, got %v", data)
+	}
+	if int(data["orphanTagsCleaned"].(float64)) < 5 {
+		t.Fatalf("expected >=5 orphan tags cleaned from DB, got %v", data)
+	}
+
+	var refreshed domain.Audio
+	env.db.Preload("Tags").First(&refreshed, story.ID)
+	for _, tg := range refreshed.Tags {
+		if tg.Slug == "reviewtruyen" || tg.Slug == "tomtattruyen" || tg.Slug == "tutien" || tg.Slug == "full" || tg.Slug == "audio" {
+			t.Fatalf("spam tag %q still attached after reclassify-all", tg.Slug)
+		}
+	}
+	var leftoverSpam int64
+	env.db.Model(&domain.Tag{}).Where("slug IN ?", []string{"reviewtruyen", "tomtattruyen", "tutien", "full", "audio", "unusedspamtag"}).Count(&leftoverSpam)
+	if leftoverSpam != 0 {
+		t.Fatalf("expected all orphan spam tags deleted from tags table, remaining=%d", leftoverSpam)
+	}
+}
+
 func TestAdminApkLinksConfig(t *testing.T) {
 	env := setupTestEnv(t)
 	middleware.InvalidateSiteConfigCache()

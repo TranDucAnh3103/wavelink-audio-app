@@ -129,7 +129,9 @@ describe('AppVolumeControl Semicircle Arc Dial & App Volume Persistence', () => 
 
       expect(usePlayerStore.getState().volume).toBeCloseTo(0.5, 2);
       expect(wrapper).toHaveAttribute('data-volume-tier', 'medium');
-      expect(screen.getByTestId('volume-percent-badge')).toHaveTextContent('50%');
+      const badge = screen.getByTestId('volume-percent-badge');
+      expect(badge).toHaveTextContent('50%');
+      expect(badge.parentElement?.className).toContain('bottom-[calc(50%+22px)]');
       expect(trigger.textContent?.trim()).toBe('');
       expect(Number(knob.getAttribute('cx'))).toBeCloseTo(ARC_CX - ARC_RADIUS, 1);
       expect(Number(knob.getAttribute('cy'))).toBeCloseTo(ARC_CY, 1);
@@ -137,11 +139,29 @@ describe('AppVolumeControl Semicircle Arc Dial & App Volume Persistence', () => 
       expect(ytVolSpy).toHaveBeenCalledWith(0.5);
       expect(localStorage.getItem('wavelink_app_volume')).toBe('0.5');
 
-      // Mute button inside semicircle mutes to 0% and moves knob to bottom
-      fireEvent.click(screen.getByTestId('volume-mute-btn'));
+      // Only ONE speaker trigger button exists (no duplicate overlapping speaker icon inside popover)
+      expect(wrapper.querySelectorAll('button')).toHaveLength(2);
+      const muteBtn = screen.getByTestId('volume-mute-btn');
+      expect(muteBtn.className).toContain('top-full');
+      expect(muteBtn.className).toContain('bg-[#DC2626]');
+      expect(muteBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(muteBtn.querySelectorAll('svg')).toHaveLength(1);
+      expect(trigger.className).toContain('z-40');
+
+      // [x] button below the arc mutes to 0% cleanly while keeping arc open; second click restores volume
+      fireEvent.click(muteBtn);
       expect(usePlayerStore.getState().isMuted).toBe(true);
       expect(Number(knob.getAttribute('cy'))).toBeCloseTo(ARC_CY + ARC_RADIUS, 1);
-      expect(screen.getByTestId('volume-percent-badge')).toHaveTextContent('0%');
+      expect(badge).toHaveTextContent('0%');
+      expect(muteBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(muteBtn.className).toContain('border-[#DC2626]');
+      expect(screen.getByTestId('volume-popover')).toBeInTheDocument();
+
+      fireEvent.click(muteBtn);
+      expect(usePlayerStore.getState().isMuted).toBe(false);
+      expect(usePlayerStore.getState().volume).toBeCloseTo(0.5, 2);
+      expect(badge).toHaveTextContent('50%');
+      expect(muteBtn).toHaveAttribute('aria-pressed', 'false');
 
       // Escape closes bar
       fireEvent.keyDown(window, { key: 'Escape' });

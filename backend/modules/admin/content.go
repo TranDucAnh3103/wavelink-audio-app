@@ -325,7 +325,7 @@ func (h *Handler) BulkAudios(c *gin.Context) {
 		var dbTags []domain.Tag
 		h.db.Order("id ASC").Find(&dbTags)
 
-		updatedCount, _, _ := h.reclassifyAudioBatch(targets, dbCategories, &dbTags)
+		updatedCount, _, _, _ := h.reclassifyAudioBatch(targets, dbCategories, &dbTags, true)
 		h.notifyTaxonomyChanged()
 		h.audit(c, "bulk_audios_reclassify", "audio", fmt.Sprintf("%d", updatedCount), "", "")
 		response.OK(c, gin.H{"updated": updatedCount}, nil)
@@ -362,7 +362,8 @@ func (h *Handler) reclassifyAudioBatch(
 	targets []domain.Audio,
 	dbCategories []domain.Category,
 	dbTags *[]domain.Tag,
-) (updatedCount int, categoriesChanged int, tagsAdded int) {
+	replaceTags bool,
+) (updatedCount int, categoriesChanged int, tagsAdded int, tagsRemoved int) {
 	knownTagIDs := make(map[uint]bool, len(*dbTags))
 	for _, t := range *dbTags {
 		knownTagIDs[t.ID] = true
@@ -372,7 +373,9 @@ func (h *Handler) reclassifyAudioBatch(
 		existingNames := make([]string, 0, len(a.Tags))
 		existingTagIDs := make(map[uint]bool, len(a.Tags))
 		for _, t := range a.Tags {
-			existingNames = append(existingNames, t.Name)
+			if !replaceTags {
+				existingNames = append(existingNames, t.Name)
+			}
 			existingTagIDs[t.ID] = true
 		}
 
@@ -409,7 +412,9 @@ func (h *Handler) reclassifyAudioBatch(
 			continue
 		}
 
+		newTagIDs := make(map[uint]bool, len(resolved))
 		for _, t := range resolved {
+			newTagIDs[t.ID] = true
 			if !knownTagIDs[t.ID] {
 				knownTagIDs[t.ID] = true
 				*dbTags = append(*dbTags, t)
@@ -418,27 +423,48 @@ func (h *Handler) reclassifyAudioBatch(
 				tagsAdded++
 			}
 		}
+		for oldID := range existingTagIDs {
+			if !newTagIDs[oldID] {
+				tagsRemoved++
+			}
+		}
 		updatedCount++
 		if catChanged {
 			categoriesChanged++
 		}
 	}
-	return updatedCount, categoriesChanged, tagsAdded
+	return updatedCount, categoriesChanged, tagsAdded, tagsRemoved
 }
 
 // ReclassifyAllAudios quét toàn bộ (hoặc theo bộ lọc đang chọn) kho audio, tự động chọn Thể loại & Tag và lưu vào DB.
 func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 	var req struct {
-		IDs        []uint `json:"ids"`
-		Status     string `json:"status"`
-		Stream     string `json:"stream"`
-		Access     string `json:"access"`
-		Tag        string `json:"tag"`
-		CategoryID uint   `json:"categoryId"`
-		Source     string `json:"source"`
-		Q          string `json:"q"`
+		IDs               []uint `json:"ids"`
+		Status            string `json:"status"`
+		Stream            string `json:"stream"`
+		Access            string `json:"access"`
+		Tag               string `json:"tag"`
+		CategoryID        uint   `json:"categoryId"`
+		Source            string `json:"source"`
+		Q                 string `json:"q"`
+		ReplaceTags       *bool  `json:"replaceTags"`
+		CleanupUnusedTags *bool  `json:"cleanupUnusedTags"`
 	}
 	_ = c.ShouldBindJSON(&req)
+
+	replaceTags := req.ReplaceTags == nil || *req.ReplaceTags
+	hasFilter := len(req.IDs) > 0 ||
+		strings.TrimSpace(req.Status) != "" ||
+		strings.TrimSpace(req.Stream) != "" ||
+		strings.TrimSpace(req.Access) != "" ||
+		strings.TrimSpace(req.Tag) != "" ||
+		req.CategoryID > 0 ||
+		strings.TrimSpace(req.Source) != "" ||
+		strings.TrimSpace(req.Q) != ""
+	cleanupUnused := !hasFilter
+	if req.CleanupUnusedTags != nil {
+		cleanupUnused = *req.CleanupUnusedTags
+	}
 
 	tx := h.db.Model(&domain.Audio{})
 	if len(req.IDs) > 0 {
@@ -471,6 +497,7 @@ func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 	updated := 0
 	categoriesChanged := 0
 	tagsAdded := 0
+	tagsRemoved := 0
 
 	const chunkSize = 100
 	for start := 0; start < len(allIDs); start += chunkSize {
@@ -484,10 +511,27 @@ func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 		if err := h.db.Preload("Tags").Where("id IN ?", chunk).Order("id ASC").Find(&targets).Error; err != nil {
 			continue
 		}
-		u, cChanged, tAdded := h.reclassifyAudioBatch(targets, dbCategories, &dbTags)
+		u, cChanged, tAdded, tRemoved := h.reclassifyAudioBatch(targets, dbCategories, &dbTags, replaceTags)
 		updated += u
 		categoriesChanged += cChanged
 		tagsAdded += tAdded
+		tagsRemoved += tRemoved
+	}
+
+	var orphanTagsCleaned int64
+	if cleanupUnused {
+		var usedTagIDs []uint
+		if err := h.db.Table("audio_tags").Distinct("tag_id").Pluck("tag_id", &usedTagIDs).Error; err == nil {
+			if len(usedTagIDs) > 0 {
+				if del := h.db.Where("id NOT IN ?", usedTagIDs).Delete(&domain.Tag{}); del.Error == nil {
+					orphanTagsCleaned = del.RowsAffected
+				}
+			} else {
+				if del := h.db.Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&domain.Tag{}); del.Error == nil {
+					orphanTagsCleaned = del.RowsAffected
+				}
+			}
+		}
 	}
 
 	h.notifyTaxonomyChanged()
@@ -497,7 +541,7 @@ func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 		"audio",
 		fmt.Sprintf("%d", updated),
 		"",
-		fmt.Sprintf("scanned=%d tagsAdded=%d categoriesChanged=%d", scanned, tagsAdded, categoriesChanged),
+		fmt.Sprintf("scanned=%d tagsAdded=%d tagsRemoved=%d categoriesChanged=%d orphanTagsCleaned=%d", scanned, tagsAdded, tagsRemoved, categoriesChanged, orphanTagsCleaned),
 	)
 
 	response.OK(c, gin.H{
@@ -505,6 +549,8 @@ func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 		"updated":           updated,
 		"categoriesChanged": categoriesChanged,
 		"tagsAdded":         tagsAdded,
+		"tagsRemoved":       tagsRemoved,
+		"orphanTagsCleaned": orphanTagsCleaned,
 	}, nil)
 }
 
