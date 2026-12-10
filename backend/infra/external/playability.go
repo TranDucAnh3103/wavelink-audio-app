@@ -101,29 +101,42 @@ func ExtractInnertubeErrorSubreason(rawErrorScreen json.RawMessage) (subreason s
 			} `json:"subreason"`
 		} `json:"playerErrorMessageRenderer"`
 	}
+	var parts []string
+	var unmarshalErr error
 	if err := json.Unmarshal(rawErrorScreen, &parsed); err != nil {
+		unmarshalErr = err
+	} else {
+		if s := strings.TrimSpace(parsed.PlayerErrorMessageRenderer.Reason.SimpleText); s != "" {
+			parts = append(parts, s)
+		}
+		for _, r := range parsed.PlayerErrorMessageRenderer.Reason.Runs {
+			if t := strings.TrimSpace(r.Text); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		if s := strings.TrimSpace(parsed.PlayerErrorMessageRenderer.Subreason.SimpleText); s != "" {
+			parts = append(parts, s)
+		}
+		for _, r := range parsed.PlayerErrorMessageRenderer.Subreason.Runs {
+			if t := strings.TrimSpace(r.Text); t != "" {
+				parts = append(parts, t)
+			}
+		}
+	}
+
+	joined := strings.TrimSpace(strings.Join(parts, " "))
+	if strings.Contains(rawLower, "reload_page") && !strings.Contains(strings.ToLower(joined), "reload_page") {
+		if joined == "" {
+			joined = "RELOAD_PAGE"
+		} else {
+			joined = joined + " RELOAD_PAGE"
+		}
+	}
+	if unmarshalErr != nil && joined == "" {
 		return "", hasMembershipOffer
 	}
 
-	var parts []string
-	if s := strings.TrimSpace(parsed.PlayerErrorMessageRenderer.Reason.SimpleText); s != "" {
-		parts = append(parts, s)
-	}
-	for _, r := range parsed.PlayerErrorMessageRenderer.Reason.Runs {
-		if t := strings.TrimSpace(r.Text); t != "" {
-			parts = append(parts, t)
-		}
-	}
-	if s := strings.TrimSpace(parsed.PlayerErrorMessageRenderer.Subreason.SimpleText); s != "" {
-		parts = append(parts, s)
-	}
-	for _, r := range parsed.PlayerErrorMessageRenderer.Subreason.Runs {
-		if t := strings.TrimSpace(r.Text); t != "" {
-			parts = append(parts, t)
-		}
-	}
-
-	return strings.TrimSpace(strings.Join(parts, " ")), hasMembershipOffer
+	return joined, hasMembershipOffer
 }
 
 func containsAny(haystack string, needles ...string) bool {
@@ -196,6 +209,27 @@ func ClassifyInnertubePlayability(
 		}
 	}
 
+	// 2b. Transient Innertube client-challenge / deprecated-client responses (must check BEFORE ERROR/RESTRICTED)
+	if containsAny(combined,
+		"reload_page",
+		"cần tải lại trang",
+		"page needs to be reloaded",
+		"reload the page",
+		"không còn được hỗ trợ trong ứng dụng",
+		"not available on this app",
+		"không có sẵn trên ứng dụng này",
+		"phiên bản youtube mới nhất",
+		"latest version of youtube",
+	) {
+		return PlayabilityCheckResult{
+			Playable:     false,
+			Code:         PlayabilityBotCheck,
+			Message:      FormatPlayabilityMessage(PlayabilityBotCheck),
+			RawReason:    rawReason,
+			Inconclusive: true,
+		}
+	}
+
 	// 3. Deleted video, copyright takedown, or terminated/deleted channel
 	if st == "ERROR" || containsAny(combined,
 		"video unavailable",
@@ -229,6 +263,8 @@ func ClassifyInnertubePlayability(
 		"not a bot",
 		"confirm you're not a bot",
 		"confirm you’re not a bot",
+		"rô-bốt",
+		"robot",
 	) || (containsAny(combined, "sign in to confirm", "đăng nhập để xác nhận") &&
 		!containsAny(combined, "age", "độ tuổi", "tuổi", "private", "riêng tư", "member", "hội viên"))) {
 		return PlayabilityCheckResult{

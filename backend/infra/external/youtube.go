@@ -35,23 +35,28 @@ type innertubeProfile struct {
 
 var innertubeProfiles = []innertubeProfile{
 	{
-		clientName:    "MWEB",
-		clientVersion: "2.20240101.01.00",
-		userAgent:     "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
+		clientName:    "ANDROID_VR",
+		clientVersion: "1.60.19",
+		userAgent:     "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+	},
+	{
+		clientName:    "ANDROID_VR",
+		clientVersion: "1.62.27",
+		userAgent:     "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
 	},
 	{
 		clientName:    "TVHTML5",
-		clientVersion: "7.20240101.01.00",
+		clientVersion: "7.20250101.01.00",
 		userAgent:     "Mozilla/5.0 (SMART-TV; Linux; Tizen 5.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/5.0 TV Safari/538.1",
 	},
 	{
-		clientName:    "ANDROID_TESTSUITE",
-		clientVersion: "1.9",
-		userAgent:     "Google-HTTP-Java-Client/1.43.3 (gzip)",
+		clientName:    "MWEB",
+		clientVersion: "2.20260101.01.00",
+		userAgent:     "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
 	},
 	{
 		clientName:    "WEB",
-		clientVersion: "2.20240101.01.00",
+		clientVersion: "2.20260101.01.00",
 		userAgent:     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
 	},
 }

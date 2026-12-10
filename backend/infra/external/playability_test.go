@@ -3,6 +3,7 @@ package external_test
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"audio-app-backend/infra/external"
@@ -107,6 +108,23 @@ func TestClassifyInnertubePlayability_CoversPublicAndBlockedCases(t *testing.T) 
 			wantCode:     external.PlayabilityBotCheck,
 			wantInconc:   true,
 		},
+		{
+			name:         "reload page client challenge inconclusive",
+			status:       "UNPLAYABLE",
+			reason:       "Cần tải lại trang này.",
+			subreason:    "RELOAD_PAGE",
+			wantPlayable: false,
+			wantCode:     external.PlayabilityBotCheck,
+			wantInconc:   true,
+		},
+		{
+			name:         "unsupported client app error inconclusive",
+			status:       "ERROR",
+			reason:       "YouTube không còn được hỗ trợ trong ứng dụng hoặc thiết bị này.",
+			wantPlayable: false,
+			wantCode:     external.PlayabilityBotCheck,
+			wantInconc:   true,
+		},
 	}
 
 	for _, tc := range cases {
@@ -138,6 +156,28 @@ func TestExtractInnertubeErrorSubreason_DetectsMembershipOffer(t *testing.T) {
 	}
 	if sub == "" {
 		t.Fatalf("expected extracted subreason text")
+	}
+}
+
+func TestExtractInnertubeErrorSubreason_DetectsReloadSignal(t *testing.T) {
+	raw := json.RawMessage(`{
+		"playerErrorMessageRenderer": {
+			"reason": {"simpleText": "Cần tải lại trang này."},
+			"proceedButton": {
+				"buttonRenderer": {
+					"command": {
+						"signalAction": {"signal": "RELOAD_PAGE"}
+					}
+				}
+			}
+		}
+	}`)
+	sub, hasOffer := external.ExtractInnertubeErrorSubreason(raw)
+	if hasOffer {
+		t.Fatalf("expected hasMembershipOffer=false")
+	}
+	if sub == "" || !strings.Contains(sub, "RELOAD_PAGE") {
+		t.Fatalf("expected subreason to include RELOAD_PAGE, got %q", sub)
 	}
 }
 
