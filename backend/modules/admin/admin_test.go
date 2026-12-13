@@ -692,6 +692,59 @@ func TestReclassifyAllAudiosCleansSpamAndOrphanTags(t *testing.T) {
 	}
 }
 
+func TestReclassifyAllAudiosBackfillsEmptyDescriptionsAndImprovesTags(t *testing.T) {
+	env := setupTestEnv(t)
+
+	catOther := domain.Category{Name: "Chung", Slug: "chung"}
+	catXianxia := domain.Category{Name: "Tiên Hiệp", Slug: "tien-hiep"}
+	env.db.Create(&catOther)
+	env.db.Create(&catXianxia)
+
+	story := domain.Audio{
+		YoutubeVideoID: "bfVideo1234",
+		YoutubeURL:     "https://www.youtube.com/watch?v=bfVideo1234",
+		Title:          "Hành Trình Của Trần Gia",
+		Description:    "",
+		CategoryID:     catOther.ID,
+		Status:         domain.StatusActive,
+	}
+	env.db.Create(&story)
+
+	restore := admin.SetFetchMetadataForBackfill(func(videoID string) (*external.YouTubeMetadata, error) {
+		return &external.YouTubeMetadata{
+			VideoID:     videoID,
+			Title:       story.Title,
+			Description: "Trần Gia xuyên không tới dị giới tu tiên, thức tỉnh hệ thống và tìm đạo lữ.",
+			Keywords:    []string{"tu tiên", "xuyên không"},
+		}, nil
+	})
+	defer restore()
+
+	code, res := env.do(t, "POST", "/api/v1/admin/audios/reclassify-all", env.adminToken, map[string]interface{}{})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200 for reclassify-all backfill, got %d: %v", code, res)
+	}
+	data := res["data"].(map[string]interface{})
+	if int(data["descriptionsBackfilled"].(float64)) != 1 {
+		t.Fatalf("expected descriptionsBackfilled=1, got %v", data)
+	}
+
+	var refreshed domain.Audio
+	env.db.Preload("Tags").First(&refreshed, story.ID)
+	if !strings.Contains(refreshed.Description, "xuyên không tới dị giới tu tiên") {
+		t.Fatalf("expected backfilled description saved to DB, got %q", refreshed.Description)
+	}
+	slugs := map[string]bool{}
+	for _, tg := range refreshed.Tags {
+		slugs[tg.Slug] = true
+	}
+	for _, reqSlug := range []string{"tu-tien", "di-gioi", "he-thong", "xuyen-khong"} {
+		if !slugs[reqSlug] {
+			t.Fatalf("expected accurate tag %q derived from backfilled description, got: %+v", reqSlug, refreshed.Tags)
+		}
+	}
+}
+
 func TestAdminApkLinksConfig(t *testing.T) {
 	env := setupTestEnv(t)
 	middleware.InvalidateSiteConfigCache()

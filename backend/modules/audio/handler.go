@@ -80,6 +80,8 @@ func (h *Handler) SetDefaultStreamQuality(quality string) {
 
 type ImportYouTubeRequest struct {
 	URL               string   `json:"url" binding:"required"`
+	Description       string   `json:"description"`
+	Keywords          []string `json:"keywords"`
 	CategoryID        uint     `json:"categoryId"`
 	Tags              []string `json:"tags"`
 	AutoClassify      *bool    `json:"autoClassify"`
@@ -1297,7 +1299,20 @@ func (h *Handler) ImportYouTube(c *gin.Context) {
 		verifiedStreamAt = &nowUTC
 		if info != nil {
 			verifiedMime = info.MIME
+			if strings.TrimSpace(meta.Description) == "" && strings.TrimSpace(info.Description) != "" {
+				meta.Description = strings.TrimSpace(info.Description)
+			}
+			if len(meta.Keywords) == 0 && len(info.Keywords) > 0 {
+				meta.Keywords = append(meta.Keywords, info.Keywords...)
+			}
 		}
+	}
+
+	if strings.TrimSpace(meta.Description) == "" && strings.TrimSpace(req.Description) != "" {
+		meta.Description = strings.TrimSpace(req.Description)
+	}
+	if len(meta.Keywords) == 0 && len(req.Keywords) > 0 {
+		meta.Keywords = append(meta.Keywords, req.Keywords...)
 	}
 
 	// 5. Suy luận thời lượng (Duration Inference)

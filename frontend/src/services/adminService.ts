@@ -92,6 +92,7 @@ export const adminService = {
     q?: string;
     replaceTags?: boolean;
     cleanupUnusedTags?: boolean;
+    backfillDescriptions?: boolean;
   }) =>
     send<{
       scanned: number;
@@ -99,6 +100,7 @@ export const adminService = {
       categoriesChanged: number;
       tagsAdded: number;
       tagsRemoved?: number;
+      descriptionsBackfilled?: number;
       orphanTagsCleaned?: number;
     }>('post', '/admin/audios/reclassify-all', body || {}, 120000),
   importBatch: (body: {

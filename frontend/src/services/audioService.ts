@@ -640,6 +640,8 @@ export const audioService = {
           error?: { message?: string };
         }>('/audios/import-youtube', {
           url: payload.url,
+          description: payload.description,
+          keywords: payload.keywords,
           categoryId: payload.categoryId,
           tags: payload.tags || [],
           autoClassify: payload.autoClassify,
