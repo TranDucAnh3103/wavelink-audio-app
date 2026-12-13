@@ -204,18 +204,23 @@ export const AdminAudiosPage: React.FC = () => {
         q: q || undefined,
         replaceTags: true,
         cleanupUnusedTags: !hasFilter,
+        backfillDescriptions: true,
       });
       queryClient.invalidateQueries({ queryKey: ['tags'] });
       queryClient.invalidateQueries({ queryKey: ['categories'] });
       queryClient.invalidateQueries({ queryKey: ['audios'] });
       queryClient.invalidateQueries({ queryKey: ['home-summary'] });
       reload();
+      const descNote =
+        res.descriptionsBackfilled && res.descriptionsBackfilled > 0
+          ? `, bổ sung ${res.descriptionsBackfilled} mô tả`
+          : '';
       const cleanupNote =
         res.orphanTagsCleaned && res.orphanTagsCleaned > 0
           ? `, dọn ${res.orphanTagsCleaned} thẻ rác`
           : '';
       toast.success(
-        `Đã quét ${res.scanned} audio · lưu ${res.updated} truyện (${res.categoriesChanged} đổi thể loại, +${res.tagsAdded} thẻ${cleanupNote})`
+        `Đã quét ${res.scanned} audio · lưu ${res.updated} truyện (${res.categoriesChanged} đổi thể loại, +${res.tagsAdded} thẻ${descNote}${cleanupNote})`
       );
     } catch (err) {
       toast.error(errMessage(err, 'Không thể tự động phân loại kho audio'));

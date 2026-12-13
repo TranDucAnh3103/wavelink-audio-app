@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	stdhtml "html"
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -107,9 +109,44 @@ type innertubePlayerResponse struct {
 			Title         struct {
 				SimpleText string `json:"simpleText"`
 			} `json:"title"`
+			Description struct {
+				SimpleText string `json:"simpleText"`
+				Runs       []struct {
+					Text string `json:"text"`
+				} `json:"runs"`
+			} `json:"description"`
 			OwnerChannelName string `json:"ownerChannelName"`
 		} `json:"playerMicroformatRenderer"`
 	} `json:"microformat"`
+}
+
+func extractInnertubeDescription(ir innertubePlayerResponse) string {
+	if d := strings.TrimSpace(ir.VideoDetails.ShortDescription); d != "" {
+		return d
+	}
+	mf := ir.Microformat.PlayerMicroformatRenderer.Description
+	if d := strings.TrimSpace(mf.SimpleText); d != "" {
+		return d
+	}
+	if len(mf.Runs) > 0 {
+		var sb strings.Builder
+		for _, r := range mf.Runs {
+			sb.WriteString(r.Text)
+		}
+		if d := strings.TrimSpace(sb.String()); d != "" {
+			return d
+		}
+	}
+	return ""
+}
+
+// ExtractInnertubeDescriptionFromJSON extracts description from raw Innertube player JSON.
+func ExtractInnertubeDescriptionFromJSON(raw []byte) string {
+	var ir innertubePlayerResponse
+	if err := json.Unmarshal(raw, &ir); err != nil {
+		return ""
+	}
+	return extractInnertubeDescription(ir)
 }
 
 func parseInnertubeLengthSeconds(ir innertubePlayerResponse) int {
@@ -197,9 +234,25 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 		}
 	}
 
-	// Chiến lược 4: Nếu duration vẫn chưa có, thử cào Watch HTML page
-	if duration <= 0 {
-		duration = fetchWatchPageDuration(trimmedID)
+	// Chiến lược 4: Nếu còn thiếu duration, description, keywords hoặc title, cào Watch HTML page
+	if duration <= 0 || description == "" || len(keywords) == 0 || title == "" {
+		if watchMeta := fetchWatchPageMetadata(trimmedID); watchMeta != nil {
+			if title == "" && watchMeta.Title != "" {
+				title = watchMeta.Title
+			}
+			if author == "" && watchMeta.Author != "" {
+				author = watchMeta.Author
+			}
+			if description == "" && watchMeta.Description != "" {
+				description = watchMeta.Description
+			}
+			if len(keywords) == 0 && len(watchMeta.Keywords) > 0 {
+				keywords = append(keywords, watchMeta.Keywords...)
+			}
+			if duration <= 0 && watchMeta.DurationSeconds > 0 {
+				duration = watchMeta.DurationSeconds
+			}
+		}
 	}
 
 	// Chiến lược 5: Thử bóc tách thời lượng ghi trong tiêu đề (ví dụ: "10 Tiếng", "2 Giờ")
@@ -244,6 +297,35 @@ func FetchYouTubeMetadata(videoID string) (*YouTubeMetadata, error) {
 // fetchInnertubeWithPlayability kiểm tra Innertube PlayabilityStatus & errorScreen và trả metadata nếu hợp lệ.
 func fetchInnertubeWithPlayability(videoID string) (*YouTubeMetadata, *PlayabilityError) {
 	client := &http.Client{Timeout: 5 * time.Second}
+	var partialMeta *YouTubeMetadata
+
+	mergePartial := func(title, author, thumb, desc string, keywords []string, lengthSec int) {
+		if title == "" && author == "" && thumb == "" && desc == "" && len(keywords) == 0 && lengthSec <= 0 {
+			return
+		}
+		if partialMeta == nil {
+			partialMeta = &YouTubeMetadata{VideoID: videoID}
+		}
+		if partialMeta.Title == "" && title != "" {
+			partialMeta.Title = title
+		}
+		if partialMeta.Author == "" && author != "" {
+			partialMeta.Author = author
+		}
+		if partialMeta.ThumbnailURL == "" && thumb != "" {
+			partialMeta.ThumbnailURL = thumb
+		}
+		if partialMeta.Description == "" && desc != "" {
+			partialMeta.Description = desc
+		}
+		if len(partialMeta.Keywords) == 0 && len(keywords) > 0 {
+			partialMeta.Keywords = append([]string(nil), keywords...)
+		}
+		if partialMeta.DurationSeconds <= 0 && lengthSec > 0 {
+			partialMeta.DurationSeconds = lengthSec
+			partialMeta.FormattedDuration = logic.FormatDuration(lengthSec)
+		}
+	}
 
 	for _, p := range innertubeProfiles {
 		payload := innertubeClientPayload{
@@ -297,6 +379,21 @@ func fetchInnertubeWithPlayability(videoID string) (*YouTubeMetadata, *Playabili
 			lengthSec,
 		)
 
+		title := strings.TrimSpace(innertubeResp.VideoDetails.Title)
+		if title == "" {
+			title = strings.TrimSpace(innertubeResp.Microformat.PlayerMicroformatRenderer.Title.SimpleText)
+		}
+		author := strings.TrimSpace(innertubeResp.VideoDetails.Author)
+		if author == "" {
+			author = strings.TrimSpace(innertubeResp.Microformat.PlayerMicroformatRenderer.OwnerChannelName)
+		}
+		thumb := ""
+		if len(innertubeResp.VideoDetails.Thumbnail.Thumbnails) > 0 {
+			thumb = innertubeResp.VideoDetails.Thumbnail.Thumbnails[len(innertubeResp.VideoDetails.Thumbnail.Thumbnails)-1].URL
+		}
+		desc := extractInnertubeDescription(innertubeResp)
+		keywords := innertubeResp.VideoDetails.Keywords
+
 		// Nếu xác định chắc chắn là video khóa hội viên / bị xóa / mất kênh / riêng tư / giới hạn -> chặn ngay
 		if !check.Playable && !check.Inconclusive {
 			return nil, &PlayabilityError{
@@ -307,44 +404,22 @@ func fetchInnertubeWithPlayability(videoID string) (*YouTubeMetadata, *Playabili
 		}
 
 		if !check.Playable {
-			// Inconclusive (bot-check tạm thời), thử profile tiếp theo
+			// Inconclusive (bot-check tạm thời), vẫn giữ lại description/title/keywords nếu YouTube trả về rồi thử profile tiếp theo
+			mergePartial(title, author, thumb, desc, keywords, lengthSec)
 			continue
 		}
 
-		title := strings.TrimSpace(innertubeResp.VideoDetails.Title)
-		if title == "" {
-			title = strings.TrimSpace(innertubeResp.Microformat.PlayerMicroformatRenderer.Title.SimpleText)
-		}
-
-		author := strings.TrimSpace(innertubeResp.VideoDetails.Author)
-		if author == "" {
-			author = strings.TrimSpace(innertubeResp.Microformat.PlayerMicroformatRenderer.OwnerChannelName)
-		}
-
-		thumb := ""
-		if len(innertubeResp.VideoDetails.Thumbnail.Thumbnails) > 0 {
-			thumb = innertubeResp.VideoDetails.Thumbnail.Thumbnails[len(innertubeResp.VideoDetails.Thumbnail.Thumbnails)-1].URL
-		}
-		if thumb == "" {
-			thumb = fmt.Sprintf("https://img.youtube.com/vi/%s/hqdefault.jpg", videoID)
-		}
-
-		if lengthSec > 0 || title != "" {
-			return &YouTubeMetadata{
-				VideoID:             videoID,
-				Title:               title,
-				Author:              author,
-				ThumbnailURL:        thumb,
-				DurationSeconds:     lengthSec,
-				FormattedDuration:   logic.FormatDuration(lengthSec),
-				Description:         strings.TrimSpace(innertubeResp.VideoDetails.ShortDescription),
-				Keywords:            innertubeResp.VideoDetails.Keywords,
-				PlayabilityVerified: true,
-			}, nil
+		mergePartial(title, author, thumb, desc, keywords, lengthSec)
+		if partialMeta != nil && (partialMeta.DurationSeconds > 0 || partialMeta.Title != "") {
+			if partialMeta.ThumbnailURL == "" {
+				partialMeta.ThumbnailURL = fmt.Sprintf("https://img.youtube.com/vi/%s/hqdefault.jpg", videoID)
+			}
+			partialMeta.PlayabilityVerified = true
+			return partialMeta, nil
 		}
 	}
 
-	return nil, nil
+	return partialMeta, nil
 }
 
 // fetchYouTubeDataAPI gọi Google YouTube Data API v3 nếu có API key (kèm status để chặn video riêng tư/bị xóa)
@@ -489,27 +564,185 @@ func fetchOEmbedMetadata(videoID string) (*YouTubeMetadata, *PlayabilityError) {
 	return nil, nil
 }
 
-func fetchWatchPageDuration(videoID string) int {
-	client := &http.Client{Timeout: 5 * time.Second}
+var metaDescTagRegex = regexp.MustCompile(`(?is)<meta\s+[^>]*(?:name="description"|property="og:description")[^>]*content="([^"]*)"|<meta\s+[^>]*content="([^"]*)"[^>]*(?:name="description"|property="og:description")`)
+
+func extractBalancedJSONObject(src string, startIdx int) string {
+	n := len(src)
+	i := startIdx
+	for i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n') {
+		i++
+	}
+	if i >= n || src[i] != '{' {
+		return ""
+	}
+	depth := 0
+	inStr := false
+	escaped := false
+	for j := i; j < n; j++ {
+		c := src[j]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inStr {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[i : j+1]
+			}
+		}
+	}
+	return ""
+}
+
+func extractJSONStringLiteral(src string, keyPattern string) string {
+	pos := strings.Index(src, keyPattern)
+	if pos == -1 {
+		return ""
+	}
+	i := pos + len(keyPattern)
+	n := len(src)
+	for i < n && (src[i] == ' ' || src[i] == '\t' || src[i] == ':' || src[i] == '\r' || src[i] == '\n') {
+		i++
+	}
+	if i >= n || src[i] != '"' {
+		return ""
+	}
+	escaped := false
+	for j := i + 1; j < n; j++ {
+		c := src[j]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == '"' {
+			var decoded string
+			if err := json.Unmarshal([]byte(src[i:j+1]), &decoded); err == nil {
+				return strings.TrimSpace(decoded)
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// ParseWatchPageMetadataHTML extracts full multi-line description, keywords, title, author, and duration from a YouTube watch HTML page.
+func ParseWatchPageMetadataHTML(videoID, htmlBody string) *YouTubeMetadata {
+	if strings.TrimSpace(htmlBody) == "" {
+		return nil
+	}
+
+	var title, author, desc string
+	var keywords []string
+	var duration int
+
+	// 1. Try parsing ytInitialPlayerResponse embedded JSON object
+	for _, marker := range []string{"ytInitialPlayerResponse =", "ytInitialPlayerResponse="} {
+		idx := strings.Index(htmlBody, marker)
+		if idx == -1 {
+			continue
+		}
+		jsonStr := extractBalancedJSONObject(htmlBody, idx+len(marker))
+		if jsonStr == "" {
+			continue
+		}
+		var ir innertubePlayerResponse
+		if err := json.Unmarshal([]byte(jsonStr), &ir); err == nil {
+			if t := strings.TrimSpace(ir.VideoDetails.Title); t != "" {
+				title = t
+			} else if t := strings.TrimSpace(ir.Microformat.PlayerMicroformatRenderer.Title.SimpleText); t != "" {
+				title = t
+			}
+			if a := strings.TrimSpace(ir.VideoDetails.Author); a != "" {
+				author = a
+			} else if a := strings.TrimSpace(ir.Microformat.PlayerMicroformatRenderer.OwnerChannelName); a != "" {
+				author = a
+			}
+			desc = extractInnertubeDescription(ir)
+			if len(ir.VideoDetails.Keywords) > 0 {
+				keywords = ir.VideoDetails.Keywords
+			}
+			duration = parseInnertubeLengthSeconds(ir)
+			break
+		}
+	}
+
+	// 2. Fallback to raw JSON shortDescription string literal if full object parse failed or missed it
+	if desc == "" {
+		desc = extractJSONStringLiteral(htmlBody, `"shortDescription"`)
+	}
+
+	// 3. Fallback to <meta name="description"> / og:description
+	if desc == "" {
+		if m := metaDescTagRegex.FindStringSubmatch(htmlBody); len(m) >= 3 {
+			rawMeta := m[1]
+			if rawMeta == "" {
+				rawMeta = m[2]
+			}
+			desc = strings.TrimSpace(stdhtml.UnescapeString(rawMeta))
+		}
+	}
+
+	if duration <= 0 {
+		duration = logic.ExtractDurationFromHTML(htmlBody)
+	}
+
+	if title == "" && author == "" && desc == "" && len(keywords) == 0 && duration <= 0 {
+		return nil
+	}
+
+	return &YouTubeMetadata{
+		VideoID:           videoID,
+		Title:             title,
+		Author:            author,
+		Description:       desc,
+		Keywords:          keywords,
+		DurationSeconds:   duration,
+		FormattedDuration: logic.FormatDuration(duration),
+	}
+}
+
+func fetchWatchPageMetadata(videoID string) *YouTubeMetadata {
+	client := &http.Client{Timeout: 6 * time.Second}
 	url := fmt.Sprintf("https://www.youtube.com/watch?v=%s", videoID)
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
-		return 0
+		return nil
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
 	req.Header.Set("Accept-Language", "vi,en;q=0.9")
+	req.Header.Set("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+667")
 
 	resp, err := client.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		return 0
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		return nil
 	}
 	defer resp.Body.Close()
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if err != nil {
-		return 0
+		return nil
 	}
-	return logic.ExtractDurationFromHTML(string(bodyBytes))
+	return ParseWatchPageMetadataHTML(videoID, string(bodyBytes))
 }
 
 func defaultMetadata(videoID string) *YouTubeMetadata {

@@ -31,6 +31,8 @@ type AudioStreamInfo struct {
 	Bitrate          int
 	ExpiresAt        time.Time
 	Source           string
+	Description      string
+	Keywords         []string
 }
 
 const (
@@ -248,14 +250,16 @@ func (e *YtDlpExtractor) formatForOptions(opts ExtractOptions) string {
 }
 
 type ytDlpJSON struct {
-	URL            string  `json:"url"`
-	Ext            string  `json:"ext"`
-	Protocol       string  `json:"protocol"`
-	Filesize       int64   `json:"filesize"`
-	FilesizeApprox int64   `json:"filesize_approx"`
-	Duration       float64 `json:"duration"`
-	FormatID       string  `json:"format_id"`
-	ABR            float64 `json:"abr"`
+	URL            string   `json:"url"`
+	Ext            string   `json:"ext"`
+	Protocol       string   `json:"protocol"`
+	Filesize       int64    `json:"filesize"`
+	FilesizeApprox int64    `json:"filesize_approx"`
+	Duration       float64  `json:"duration"`
+	FormatID       string   `json:"format_id"`
+	ABR            float64  `json:"abr"`
+	Description    string   `json:"description"`
+	Tags           []string `json:"tags"`
 }
 
 func (e *YtDlpExtractor) Extract(ctx context.Context, videoID string) (*AudioStreamInfo, error) {
@@ -342,6 +346,8 @@ func (e *YtDlpExtractor) ExtractWithOptions(ctx context.Context, videoID string,
 		Bitrate:          int(parsed.ABR * 1000),
 		ExpiresAt:        computeEffectiveExpiry(parsed.URL, e.URLTTL),
 		Source:           "yt-dlp",
+		Description:      strings.TrimSpace(parsed.Description),
+		Keywords:         parsed.Tags,
 	}, nil
 }
 

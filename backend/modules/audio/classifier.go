@@ -6,6 +6,7 @@ import (
 
 	"audio-app-backend/core/domain"
 	"audio-app-backend/core/logic"
+	"audio-app-backend/infra/external"
 	"audio-app-backend/server/middleware"
 	"audio-app-backend/server/response"
 
@@ -122,6 +123,19 @@ func (h *Handler) ReclassifyAudio(c *gin.Context) {
 	if desc == "" {
 		desc = audio.Description
 	}
+	keywords := req.Keywords
+	shouldSaveDesc := false
+	if strings.TrimSpace(desc) == "" && external.ValidateVideoID(audio.YoutubeVideoID) {
+		if meta, err := external.FetchYouTubeMetadata(strings.TrimSpace(audio.YoutubeVideoID)); err == nil && meta != nil {
+			if strings.TrimSpace(meta.Description) != "" {
+				desc = strings.TrimSpace(meta.Description)
+				shouldSaveDesc = true
+			}
+			if len(keywords) == 0 && len(meta.Keywords) > 0 {
+				keywords = meta.Keywords
+			}
+		}
+	}
 	author := strings.TrimSpace(req.Author)
 	if author == "" {
 		author = audio.Author
@@ -140,14 +154,21 @@ func (h *Handler) ReclassifyAudio(c *gin.Context) {
 		Title:           title,
 		Description:     desc,
 		Author:          author,
-		Keywords:        req.Keywords,
+		Keywords:        keywords,
 		DurationSeconds: dur,
 		ExistingTags:    existingTagNames,
 	})
 
 	err := h.db.Transaction(func(tx *gorm.DB) error {
+		updates := map[string]interface{}{}
 		if applyCategory && result.CategoryID > 0 && result.CategoryID != audio.CategoryID {
-			if err := tx.Model(&audio).Update("category_id", result.CategoryID).Error; err != nil {
+			updates["category_id"] = result.CategoryID
+		}
+		if shouldSaveDesc && desc != "" {
+			updates["description"] = desc
+		}
+		if len(updates) > 0 {
+			if err := tx.Model(&audio).Updates(updates).Error; err != nil {
 				return err
 			}
 		}

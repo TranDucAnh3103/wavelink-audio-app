@@ -21,6 +21,15 @@ import (
 	"gorm.io/gorm"
 )
 
+var fetchMetadataForBackfill = external.FetchYouTubeMetadata
+
+// SetFetchMetadataForBackfill overrides metadata fetching for tests and returns a restore callback.
+func SetFetchMetadataForBackfill(fn func(string) (*external.YouTubeMetadata, error)) func() {
+	prev := fetchMetadataForBackfill
+	fetchMetadataForBackfill = fn
+	return func() { fetchMetadataForBackfill = prev }
+}
+
 var vnLoc = time.FixedZone("Asia/Ho_Chi_Minh", 7*3600)
 
 func startOfVNDayUTC(t time.Time) time.Time {
@@ -325,7 +334,7 @@ func (h *Handler) BulkAudios(c *gin.Context) {
 		var dbTags []domain.Tag
 		h.db.Order("id ASC").Find(&dbTags)
 
-		updatedCount, _, _, _ := h.reclassifyAudioBatch(targets, dbCategories, &dbTags, true)
+		updatedCount, _, _, _, _ := h.reclassifyAudioBatch(targets, dbCategories, &dbTags, true, true)
 		h.notifyTaxonomyChanged()
 		h.audit(c, "bulk_audios_reclassify", "audio", fmt.Sprintf("%d", updatedCount), "", "")
 		response.OK(c, gin.H{"updated": updatedCount}, nil)
@@ -363,10 +372,47 @@ func (h *Handler) reclassifyAudioBatch(
 	dbCategories []domain.Category,
 	dbTags *[]domain.Tag,
 	replaceTags bool,
-) (updatedCount int, categoriesChanged int, tagsAdded int, tagsRemoved int) {
+	backfillDescriptions bool,
+) (updatedCount int, categoriesChanged int, tagsAdded int, tagsRemoved int, descriptionsBackfilled int) {
 	knownTagIDs := make(map[uint]bool, len(*dbTags))
 	for _, t := range *dbTags {
 		knownTagIDs[t.ID] = true
+	}
+
+	type fetchedBackfill struct {
+		desc     string
+		keywords []string
+	}
+	backfillMap := make(map[uint]fetchedBackfill)
+	if backfillDescriptions {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 5)
+		for _, a := range targets {
+			if strings.TrimSpace(a.Description) != "" || !external.ValidateVideoID(a.YoutubeVideoID) {
+				continue
+			}
+			wg.Add(1)
+			go func(audioID uint, videoID string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				meta, err := fetchMetadataForBackfill(videoID)
+				if err != nil || meta == nil {
+					return
+				}
+				if strings.TrimSpace(meta.Description) == "" && len(meta.Keywords) == 0 {
+					return
+				}
+				mu.Lock()
+				backfillMap[audioID] = fetchedBackfill{
+					desc:     strings.TrimSpace(meta.Description),
+					keywords: meta.Keywords,
+				}
+				mu.Unlock()
+			}(a.ID, strings.TrimSpace(a.YoutubeVideoID))
+		}
+		wg.Wait()
 	}
 
 	for _, a := range targets {
@@ -379,10 +425,24 @@ func (h *Handler) reclassifyAudioBatch(
 			existingTagIDs[t.ID] = true
 		}
 
+		effectiveDesc := a.Description
+		var effectiveKeywords []string
+		shouldSaveDesc := false
+		if bf, ok := backfillMap[a.ID]; ok {
+			if strings.TrimSpace(effectiveDesc) == "" && bf.desc != "" {
+				effectiveDesc = bf.desc
+				shouldSaveDesc = true
+			}
+			if len(bf.keywords) > 0 {
+				effectiveKeywords = bf.keywords
+			}
+		}
+
 		cls := logic.ClassifyStoryMetadata(logic.ClassifyInput{
 			Title:           a.Title,
-			Description:     a.Description,
+			Description:     effectiveDesc,
 			Author:          a.Author,
+			Keywords:        effectiveKeywords,
 			DurationSeconds: a.TotalDurationSeconds,
 			ExistingTags:    existingNames,
 		}, dbCategories, *dbTags)
@@ -393,13 +453,22 @@ func (h *Handler) reclassifyAudioBatch(
 		}
 
 		catChanged := false
+		descSaved := false
 		var resolved []domain.Tag
 		txErr := h.db.Transaction(func(tx *gorm.DB) error {
+			updates := map[string]interface{}{}
 			if cls.CategoryID > 0 && cls.CategoryID != a.CategoryID {
-				if err := tx.Model(&domain.Audio{}).Where("id = ?", a.ID).Update("category_id", cls.CategoryID).Error; err != nil {
+				updates["category_id"] = cls.CategoryID
+				catChanged = true
+			}
+			if shouldSaveDesc && effectiveDesc != "" {
+				updates["description"] = effectiveDesc
+				descSaved = true
+			}
+			if len(updates) > 0 {
+				if err := tx.Model(&domain.Audio{}).Where("id = ?", a.ID).Updates(updates).Error; err != nil {
 					return err
 				}
-				catChanged = true
 			}
 			var err error
 			resolved, err = audiomod.ResolveOrCreateTags(tx, rawTagNames)
@@ -432,27 +501,32 @@ func (h *Handler) reclassifyAudioBatch(
 		if catChanged {
 			categoriesChanged++
 		}
+		if descSaved {
+			descriptionsBackfilled++
+		}
 	}
-	return updatedCount, categoriesChanged, tagsAdded, tagsRemoved
+	return updatedCount, categoriesChanged, tagsAdded, tagsRemoved, descriptionsBackfilled
 }
 
 // ReclassifyAllAudios quét toàn bộ (hoặc theo bộ lọc đang chọn) kho audio, tự động chọn Thể loại & Tag và lưu vào DB.
 func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 	var req struct {
-		IDs               []uint `json:"ids"`
-		Status            string `json:"status"`
-		Stream            string `json:"stream"`
-		Access            string `json:"access"`
-		Tag               string `json:"tag"`
-		CategoryID        uint   `json:"categoryId"`
-		Source            string `json:"source"`
-		Q                 string `json:"q"`
-		ReplaceTags       *bool  `json:"replaceTags"`
-		CleanupUnusedTags *bool  `json:"cleanupUnusedTags"`
+		IDs                  []uint `json:"ids"`
+		Status               string `json:"status"`
+		Stream               string `json:"stream"`
+		Access               string `json:"access"`
+		Tag                  string `json:"tag"`
+		CategoryID           uint   `json:"categoryId"`
+		Source               string `json:"source"`
+		Q                    string `json:"q"`
+		ReplaceTags          *bool  `json:"replaceTags"`
+		CleanupUnusedTags    *bool  `json:"cleanupUnusedTags"`
+		BackfillDescriptions *bool  `json:"backfillDescriptions"`
 	}
 	_ = c.ShouldBindJSON(&req)
 
 	replaceTags := req.ReplaceTags == nil || *req.ReplaceTags
+	backfillDescriptions := req.BackfillDescriptions == nil || *req.BackfillDescriptions
 	hasFilter := len(req.IDs) > 0 ||
 		strings.TrimSpace(req.Status) != "" ||
 		strings.TrimSpace(req.Stream) != "" ||
@@ -498,6 +572,7 @@ func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 	categoriesChanged := 0
 	tagsAdded := 0
 	tagsRemoved := 0
+	descriptionsBackfilled := 0
 
 	const chunkSize = 100
 	for start := 0; start < len(allIDs); start += chunkSize {
@@ -511,11 +586,12 @@ func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 		if err := h.db.Preload("Tags").Where("id IN ?", chunk).Order("id ASC").Find(&targets).Error; err != nil {
 			continue
 		}
-		u, cChanged, tAdded, tRemoved := h.reclassifyAudioBatch(targets, dbCategories, &dbTags, replaceTags)
+		u, cChanged, tAdded, tRemoved, dBackfilled := h.reclassifyAudioBatch(targets, dbCategories, &dbTags, replaceTags, backfillDescriptions)
 		updated += u
 		categoriesChanged += cChanged
 		tagsAdded += tAdded
 		tagsRemoved += tRemoved
+		descriptionsBackfilled += dBackfilled
 	}
 
 	var orphanTagsCleaned int64
@@ -541,16 +617,17 @@ func (h *Handler) ReclassifyAllAudios(c *gin.Context) {
 		"audio",
 		fmt.Sprintf("%d", updated),
 		"",
-		fmt.Sprintf("scanned=%d tagsAdded=%d tagsRemoved=%d categoriesChanged=%d orphanTagsCleaned=%d", scanned, tagsAdded, tagsRemoved, categoriesChanged, orphanTagsCleaned),
+		fmt.Sprintf("scanned=%d tagsAdded=%d tagsRemoved=%d categoriesChanged=%d descriptionsBackfilled=%d orphanTagsCleaned=%d", scanned, tagsAdded, tagsRemoved, categoriesChanged, descriptionsBackfilled, orphanTagsCleaned),
 	)
 
 	response.OK(c, gin.H{
-		"scanned":           scanned,
-		"updated":           updated,
-		"categoriesChanged": categoriesChanged,
-		"tagsAdded":         tagsAdded,
-		"tagsRemoved":       tagsRemoved,
-		"orphanTagsCleaned": orphanTagsCleaned,
+		"scanned":                scanned,
+		"updated":                updated,
+		"categoriesChanged":      categoriesChanged,
+		"tagsAdded":              tagsAdded,
+		"tagsRemoved":            tagsRemoved,
+		"descriptionsBackfilled": descriptionsBackfilled,
+		"orphanTagsCleaned":      orphanTagsCleaned,
 	}, nil)
 }
 

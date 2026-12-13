@@ -97,6 +97,8 @@ export interface YouTubePreviewData {
 
 export interface ImportYouTubePayload {
   url: string;
+  description?: string;
+  keywords?: string[];
   categoryId: number;
   tags: string[];
   autoClassify?: boolean;

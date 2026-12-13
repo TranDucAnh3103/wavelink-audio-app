@@ -428,6 +428,8 @@ export const UploadPage: React.FC = () => {
       toast.info('Đang nhập và phân chia tập logic...');
       const result = await importMutation.mutateAsync({
         url: url.trim(),
+        description: previewData.description,
+        keywords: previewData.keywords,
         categoryId,
         tags,
         blockSizeSeconds: blockSize,
