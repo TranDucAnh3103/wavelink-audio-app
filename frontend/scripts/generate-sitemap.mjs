@@ -11,6 +11,7 @@ const STATIC_ROUTES = [
   { path: '/library', changefreq: 'daily', priority: '0.9' },
   { path: '/community', changefreq: 'daily', priority: '0.7' },
   { path: '/membership', changefreq: 'weekly', priority: '0.6' },
+  { path: '/policy', changefreq: 'monthly', priority: '0.5' },
 ];
 
 function slugifyVietnamese(input) {

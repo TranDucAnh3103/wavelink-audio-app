@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Settings,
   Palette,
@@ -31,6 +31,7 @@ import {
   Trash2,
   LogOut,
   Chrome,
+  FileText,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { useThemeStore } from '@/stores/themeStore';
@@ -1061,6 +1062,13 @@ export const SettingsPage: React.FC = () => {
               <MessageSquarePlus className="w-4 h-4" strokeWidth={2.25} />
               <span>Gửi Khiếu Nại / Yêu Cầu Hỗ Trợ</span>
             </button>
+            <Link
+              to="/policy"
+              className="btn-comic text-xs py-2 px-3"
+            >
+              <FileText className="w-4 h-4" strokeWidth={2.25} />
+              <span>Chính Sách Bảo Mật &amp; Điều Khoản</span>
+            </Link>
           </div>
 
           {/* 8. Cache & Logout */}

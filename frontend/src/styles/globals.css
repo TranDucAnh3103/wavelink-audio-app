@@ -908,3 +908,16 @@ progress.loading-spinner:indeterminate {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Native Scrollspy for Policy TOC with progressive enhancement */
+.policy-scrollspy-nav {
+  scroll-target-group: auto;
+}
+
+.policy-toc-link:is(:target-current, .target-current) {
+  background-color: var(--comic-yellow);
+  color: #111113;
+  border-color: #111113;
+  box-shadow: 2px 2px 0 var(--shadow-ink);
+  font-weight: 900;
+}
