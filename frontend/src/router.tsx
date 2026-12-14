@@ -26,6 +26,9 @@ const NotificationsPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 );
+const PolicyPage = lazy(() =>
+  import('@/pages/PolicyPage').then((m) => ({ default: m.PolicyPage }))
+);
 const AuthPage = lazy(() => import('@/pages/AuthPage').then((m) => ({ default: m.AuthPage })));
 const AdminOverviewPage = lazy(() =>
   import('@/pages/admin/AdminOverviewPage').then((m) => ({ default: m.AdminOverviewPage }))
@@ -79,6 +82,7 @@ export const AppRoutes: React.FC = () => {
         <Route path="/membership" element={<MembershipPage />} />
         <Route path="/notifications" element={<NotificationsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/policy" element={<PolicyPage />} />
         <Route path="/login" element={<AuthPage />} />
         <Route path="/register" element={<AuthPage />} />
 

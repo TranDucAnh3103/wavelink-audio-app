@@ -5,6 +5,7 @@ Allow: /library
 Allow: /player/
 Allow: /community
 Allow: /membership
+Allow: /policy
 Allow: /profile/
 Disallow: /api/
 Disallow: /admin/

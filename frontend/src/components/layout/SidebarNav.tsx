@@ -12,6 +12,7 @@ import {
   User,
   Settings,
   ShieldCheck,
+  FileText,
   Sun,
   Moon,
   Monitor,
@@ -85,6 +86,12 @@ export const SidebarNav: React.FC = React.memo(() => {
       label: 'Cài đặt',
       icon: Settings,
       isActive: pathname.startsWith('/settings'),
+    },
+    {
+      to: '/policy',
+      label: 'Chính sách',
+      icon: FileText,
+      isActive: pathname.startsWith('/policy'),
     },
   ];
 

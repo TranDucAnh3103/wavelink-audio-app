@@ -8,6 +8,7 @@
 - [Thư viện Audio](https://wavelink-audio-app.zhost.education/library): Tìm kiếm và lọc toàn bộ sách nói, truyện audio và podcast theo thể loại, tác giả hoặc độ dài.
 - [Cộng đồng chia sẻ](https://wavelink-audio-app.zhost.education/community): Thảo luận, bình luận và chia sẻ đề xuất audio cùng cộng đồng người nghe WaveLink.
 - [Gói thành viên VIP](https://wavelink-audio-app.zhost.education/membership): Thông tin quyền lợi thành viên và gói nâng cấp trải nghiệm nghe audio.
+- [Chính sách Bảo mật & Điều khoản](https://wavelink-audio-app.zhost.education/policy): Chính sách bảo mật dữ liệu, Google OAuth 2.0, điều khoản sử dụng, bản quyền DMCA và chính sách hoàn tiền VIP.
 
 ## Discovery & Machine-Readable Resources
 

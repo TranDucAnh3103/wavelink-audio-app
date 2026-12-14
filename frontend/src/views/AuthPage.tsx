@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   Headphones,
   User,
@@ -428,6 +428,17 @@ export const AuthPage: React.FC = () => {
               <Zap className="w-4 h-4" strokeWidth={2.5} />
               <span>Nghe Thử</span>
             </button>
+
+            <p className="text-[11px] font-semibold text-center text-[var(--ink-muted)] leading-relaxed pt-1">
+              Khi tiếp tục, bạn đồng ý với{' '}
+              <Link
+                to="/policy"
+                className="text-[#1D4ED8] dark:text-[#60A5FA] font-extrabold underline underline-offset-4 hover:opacity-80"
+              >
+                Chính sách Bảo mật &amp; Điều khoản Sử dụng
+              </Link>{' '}
+              của WaveLink Audio.
+            </p>
           </div>
         </div>
       </div>

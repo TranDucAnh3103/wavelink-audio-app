@@ -50,6 +50,18 @@
         "nâng cấp tài khoản WaveLink"
       ],
       "trustManifest": "https://wavelink-audio-app.zhost.education/.well-known/ai-catalog.json"
+    },
+    {
+      "identifier": "urn:air:wavelink-audio-app.zhost.education:policy",
+      "displayName": "WaveLink Chính Sách & Điều Khoản",
+      "type": "webpage",
+      "url": "https://wavelink-audio-app.zhost.education/policy",
+      "description": "Chính sách bảo mật dữ liệu người dùng, Google OAuth 2.0, điều khoản sử dụng, bản quyền DMCA và chính sách hoàn tiền VIP của WaveLink Audio.",
+      "representativeQueries": [
+        "chính sách bảo mật WaveLink Audio",
+        "điều khoản sử dụng và hoàn tiền VIP WaveLink"
+      ],
+      "trustManifest": "https://wavelink-audio-app.zhost.education/.well-known/ai-catalog.json"
     }
   ]
 }
