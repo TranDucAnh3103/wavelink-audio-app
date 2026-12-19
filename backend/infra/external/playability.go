@@ -167,6 +167,17 @@ func ClassifyInnertubePlayability(
 		}
 	}
 	combined := strings.ToLower(rawReason)
+	if st == "OK" {
+		if isLiveContent && durationSec <= 0 {
+			return PlayabilityCheckResult{
+				Code:         PlayabilityRestricted,
+				Message:      FormatPlayabilityMessage(PlayabilityRestricted),
+				RawReason:    "live stream has no VOD duration",
+				Inconclusive: true,
+			}
+		}
+		return PlayabilityCheckResult{Playable: true, Code: PlayabilityOK}
+	}
 
 	// 1. Channel Members-Only / Paywalled content
 	if st == "MEMBERS_ONLY" || hasMembershipOffer || containsAny(combined,
@@ -231,22 +242,16 @@ func ClassifyInnertubePlayability(
 	}
 
 	// 3. Deleted video, copyright takedown, or terminated/deleted channel
-	if st == "ERROR" || containsAny(combined,
-		"video unavailable",
-		"this video is unavailable",
-		"no longer available",
+	if containsAny(combined,
 		"has been removed",
 		"removed by the uploader",
 		"uploader has closed",
-		"terminated",
-		"account associated",
-		"chấm dứt",
+		"has been terminated",
 		"đã bị xóa",
-		"không có sẵn",
 		"không tồn tại",
-		"copyright",
-		"bản quyền",
-		"deleted",
+		"due to a copyright claim",
+		"đã bị gỡ do vi phạm bản quyền",
+		"has been deleted",
 		"doesn't exist",
 		"does not exist",
 	) {
@@ -276,46 +281,26 @@ func ClassifyInnertubePlayability(
 		}
 	}
 
-	// 5. Age, geo, premiere, or offline restrictions
-	if st == "LIVE_STREAM_OFFLINE" || st == "AGE_CHECK_REQUIRED" || st == "CONTENT_CHECK_REQUIRED" ||
+	// A scheduled or offline live stream may become playable later.
+	if st == "LIVE_STREAM_OFFLINE" || containsAny(combined, "premieres in", "live event will begin") {
+		return PlayabilityCheckResult{
+			Code: PlayabilityRestricted, Message: FormatPlayabilityMessage(PlayabilityRestricted),
+			RawReason: rawReason, Inconclusive: true,
+		}
+	}
+
+	// 5. Age or regional restrictions
+	if st == "AGE_CHECK_REQUIRED" || st == "CONTENT_CHECK_REQUIRED" ||
 		containsAny(combined,
 			"confirm your age",
 			"age-restricted",
 			"age restricted",
 			"giới hạn độ tuổi",
 			"not available in your country",
+			"not made this video available in your country",
 			"blocked it in your country",
 			"blocked in your country",
-			"premiere",
-			"premieres in",
-			"upcoming",
 		) {
-		return PlayabilityCheckResult{
-			Playable:  false,
-			Code:      PlayabilityRestricted,
-			Message:   FormatPlayabilityMessage(PlayabilityRestricted),
-			RawReason: rawReason,
-		}
-	}
-
-	// 6. Publicly playable
-	if st == "OK" {
-		if isLiveContent && durationSec <= 0 {
-			return PlayabilityCheckResult{
-				Playable:  false,
-				Code:      PlayabilityRestricted,
-				Message:   FormatPlayabilityMessage(PlayabilityRestricted),
-				RawReason: "live stream has no VOD duration",
-			}
-		}
-		return PlayabilityCheckResult{
-			Playable: true,
-			Code:     PlayabilityOK,
-		}
-	}
-
-	// Any other UNPLAYABLE / LOGIN_REQUIRED / unknown non-OK status
-	if st != "" {
 		return PlayabilityCheckResult{
 			Playable:  false,
 			Code:      PlayabilityRestricted,
@@ -329,6 +314,7 @@ func ClassifyInnertubePlayability(
 		Code:         PlayabilityStreamFailed,
 		Message:      FormatPlayabilityMessage(PlayabilityStreamFailed),
 		Inconclusive: true,
+		RawReason:    rawReason,
 	}
 }
 
@@ -374,17 +360,12 @@ func ClassifyExtractorError(err error) PlayabilityCheckResult {
 	}
 
 	if containsAny(lower,
-		"video unavailable",
-		"no longer available",
 		"has been removed",
 		"removed by the uploader",
-		"account associated",
-		"terminated",
-		"copyright",
-		"does not exist",
-		"doesn't exist",
-		"not found",
-		"404",
+		"has been terminated",
+		"due to a copyright claim",
+		"this video does not exist",
+		"this video doesn't exist",
 	) {
 		return PlayabilityCheckResult{
 			Playable:  false,
@@ -399,9 +380,8 @@ func ClassifyExtractorError(err error) PlayabilityCheckResult {
 		"age-restricted",
 		"age restricted",
 		"not available in your country",
+		"not made this video available in your country",
 		"blocked it in your country",
-		"premiere",
-		"live event will begin",
 	) {
 		return PlayabilityCheckResult{
 			Playable:  false,
@@ -412,10 +392,10 @@ func ClassifyExtractorError(err error) PlayabilityCheckResult {
 	}
 
 	return PlayabilityCheckResult{
-		Playable:  false,
-		Code:      PlayabilityStreamFailed,
-		Message:   FormatPlayabilityMessage(PlayabilityStreamFailed),
-		RawReason: raw,
+		Code:         PlayabilityStreamFailed,
+		Message:      FormatPlayabilityMessage(PlayabilityStreamFailed),
+		RawReason:    raw,
+		Inconclusive: true,
 	}
 }
 
@@ -425,14 +405,16 @@ func CheckYouTubePlayability(ctx context.Context, videoID string) PlayabilityChe
 	trimmedID := strings.TrimSpace(videoID)
 	if !ValidateVideoID(trimmedID) {
 		return PlayabilityCheckResult{
-			Playable: false,
-			Code:     PlayabilityDeletedOrLost,
-			Message:  FormatPlayabilityMessage(PlayabilityDeletedOrLost),
+			Code:         PlayabilityStreamFailed,
+			Message:      FormatPlayabilityMessage(PlayabilityStreamFailed),
+			RawReason:    "invalid YouTube video ID",
+			Inconclusive: true,
 		}
 	}
 
 	client := &http.Client{Timeout: 6 * time.Second}
 	var lastResult PlayabilityCheckResult
+	var confirmedBlock *PlayabilityCheckResult
 	hasInconclusive := false
 
 	for _, p := range innertubeProfiles {
@@ -500,13 +482,19 @@ func CheckYouTubePlayability(ctx context.Context, videoID string) PlayabilityChe
 			return res
 		}
 		if !res.Inconclusive {
-			return res
+			if confirmedBlock == nil {
+				confirmedBlock = &res
+			}
+			continue
 		}
 		hasInconclusive = true
 		lastResult = res
 	}
+	if confirmedBlock != nil {
+		return *confirmedBlock
+	}
 
-	// Fallback check via direct YouTube oEmbed (accurately catches 404 deleted / 401-403 private without noembed stale cache)
+	// oEmbed can confirm metadata is accessible. Its HTTP status alone does not identify a playback restriction.
 	directURL := fmt.Sprintf("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=%s&format=json", trimmedID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, directURL, nil)
 	if err == nil {
@@ -519,22 +507,6 @@ func CheckYouTubePlayability(ctx context.Context, videoID string) PlayabilityChe
 			}
 			_ = resp.Body.Close()
 
-			if statusCode == http.StatusNotFound {
-				return PlayabilityCheckResult{
-					Playable:  false,
-					Code:      PlayabilityDeletedOrLost,
-					Message:   FormatPlayabilityMessage(PlayabilityDeletedOrLost),
-					RawReason: "oembed 404",
-				}
-			}
-			if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
-				return PlayabilityCheckResult{
-					Playable:  false,
-					Code:      PlayabilityPrivate,
-					Message:   FormatPlayabilityMessage(PlayabilityPrivate),
-					RawReason: fmt.Sprintf("oembed %d", statusCode),
-				}
-			}
 			if statusCode == http.StatusOK && strings.TrimSpace(oe.Title) != "" {
 				return PlayabilityCheckResult{
 					Playable:     false,

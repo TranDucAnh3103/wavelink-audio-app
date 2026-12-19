@@ -52,11 +52,19 @@ func TestClassifyInnertubePlayability_CoversPublicAndBlockedCases(t *testing.T) 
 			wantCode:     external.PlayabilityMembersOnly,
 		},
 		{
-			name:         "deleted or unavailable video",
+			name:         "generic unavailable video needs confirmation",
 			status:       "ERROR",
 			reason:       "Video unavailable",
 			wantPlayable: false,
-			wantCode:     external.PlayabilityDeletedOrLost,
+			wantCode:     external.PlayabilityStreamFailed,
+			wantInconc:   true,
+		},
+		{
+			name:         "public video with a paid quality offer",
+			status:       "OK",
+			hasOffer:     true,
+			wantPlayable: true,
+			wantCode:     external.PlayabilityOK,
 		},
 		{
 			name:         "terminated channel",
@@ -99,6 +107,7 @@ func TestClassifyInnertubePlayability_CoversPublicAndBlockedCases(t *testing.T) 
 			reason:       "Premieres in 2 hours",
 			wantPlayable: false,
 			wantCode:     external.PlayabilityRestricted,
+			wantInconc:   true,
 		},
 		{
 			name:         "datacenter bot check inconclusive",
@@ -194,7 +203,9 @@ func TestClassifyExtractorError_MapsStderrReasons(t *testing.T) {
 	if r := external.ClassifyExtractorError(errors.New("ERROR: [youtube] xyz: This video is not available in your country")); r.Code != external.PlayabilityRestricted {
 		t.Fatalf("expected RESTRICTED, got %s", r.Code)
 	}
-	if r := external.ClassifyExtractorError(errors.New("yt-dlp timeout")); r.Code != external.PlayabilityStreamFailed {
-		t.Fatalf("expected STREAM_FAILED, got %s", r.Code)
+	for _, reason := range []string{"yt-dlp timeout", "yt-dlp binary not found", "unable to download player API: HTTP Error 404"} {
+		if r := external.ClassifyExtractorError(errors.New(reason)); r.Code != external.PlayabilityStreamFailed || !r.Inconclusive {
+			t.Fatalf("expected inconclusive STREAM_FAILED for %q, got %+v", reason, r)
+		}
 	}
 }

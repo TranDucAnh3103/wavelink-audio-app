@@ -818,6 +818,9 @@ func TestAdminAuditPlayabilityChunk_SlicesPartsAndReportsReasons(t *testing.T) {
 			Status:               domain.StatusActive,
 			StreamStatus:         domain.StreamStatusUnknown,
 		}
+		if i == 3 {
+			a.StreamStatus = domain.StreamStatusFailed
+		}
 		if err := env.db.Create(&a).Error; err != nil {
 			t.Fatalf("create audio %d: %v", i, err)
 		}
@@ -832,6 +835,8 @@ func TestAdminAuditPlayabilityChunk_SlicesPartsAndReportsReasons(t *testing.T) {
 				Message:   external.FormatPlayabilityMessage(external.PlayabilityMembersOnly),
 				RawReason: "Join this channel to get access to members-only content",
 			}
+		case "ytAudit0003":
+			return external.PlayabilityCheckResult{Code: external.PlayabilityBotCheck, Inconclusive: true}
 		case "ytAudit0055":
 			return external.PlayabilityCheckResult{
 				Playable:  false,
@@ -871,8 +876,8 @@ func TestAdminAuditPlayabilityChunk_SlicesPartsAndReportsReasons(t *testing.T) {
 	if int(d1["rangeStart"].(float64)) != 1 || int(d1["rangeEnd"].(float64)) != 25 || int(d1["checked"].(float64)) != 25 {
 		t.Fatalf("unexpected part 1 range/checked: %+v", d1)
 	}
-	if int(d1["ok"].(float64)) != 24 || int(d1["failed"].(float64)) != 1 {
-		t.Fatalf("expected part 1 ok=24 failed=1, got %+v", d1)
+	if d1["ok"] != float64(23) || d1["failed"] != float64(1) || d1["inconclusive"] != float64(1) {
+		t.Fatalf("expected part 1 ok=23 failed=1 inconclusive=1, got %+v", d1)
 	}
 	failed1 := d1["failedItems"].([]interface{})
 	if len(failed1) != 1 {
@@ -888,6 +893,13 @@ func TestAdminAuditPlayabilityChunk_SlicesPartsAndReportsReasons(t *testing.T) {
 	env.db.Where("youtube_video_id = ?", "ytAudit0002").First(&aud2)
 	if aud2.StreamStatus != domain.StreamStatusFailed {
 		t.Fatalf("expected ytAudit0002 StreamStatus=FAILED in DB, got %s", aud2.StreamStatus)
+	}
+	var aud3 domain.Audio
+	if err := env.db.Where("youtube_video_id = ?", "ytAudit0003").First(&aud3).Error; err != nil {
+		t.Fatal(err)
+	}
+	if aud3.StreamStatus != domain.StreamStatusUnknown || aud3.Status != domain.StatusActive {
+		t.Fatalf("inconclusive audit should clear the legacy failure flag and keep audio active: %+v", aud3)
 	}
 
 	// Part 3 (51..60)
@@ -910,5 +922,29 @@ func TestAdminAuditPlayabilityChunk_SlicesPartsAndReportsReasons(t *testing.T) {
 	failed3 := d3["failedItems"].([]interface{})
 	if len(failed3) != 2 {
 		t.Fatalf("expected 2 failedItems in part 3, got %d", len(failed3))
+	}
+
+	code, result := env.do(t, "POST", "/api/v1/admin/audios/audit-playability", env.adminToken, map[string]interface{}{
+		"part": 1, "partSize": 5, "scope": "unchecked", "afterId": 0,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("cursor scan first part: %d: %v", code, result)
+	}
+	next, ok := result["data"].(map[string]interface{})["nextAfterId"].(float64)
+	if !ok || next == 0 {
+		t.Fatalf("expected next cursor for unchecked audio: %v", result)
+	}
+	code, result = env.do(t, "POST", "/api/v1/admin/audios/audit-playability", env.adminToken, map[string]interface{}{
+		"part": 2, "partSize": 5, "scope": "unchecked", "afterId": next,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("cursor scan second part: %d: %v", code, result)
+	}
+	var aud30 domain.Audio
+	if err := env.db.Where("youtube_video_id = ?", "ytAudit0030").First(&aud30).Error; err != nil {
+		t.Fatal(err)
+	}
+	if aud30.StreamStatus != domain.StreamStatusOK {
+		t.Fatalf("cursor scan skipped an unchecked audio after the first part changed the filter: %+v", aud30)
 	}
 }

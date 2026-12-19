@@ -38,6 +38,7 @@ interface PartStatus {
   checked: number;
   ok: number;
   failed: number;
+  inconclusive: number;
 }
 
 const REASON_META: Record<string, { label: string; badgeClass: string }> = {
@@ -117,6 +118,7 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
     () => Object.values(failedMap).sort((a, b) => a.part - b.part || a.id - b.id),
     [failedMap]
   );
+  const actionableSelectedIds = failedList.filter((item) => selectedFailedIds.has(item.id)).map((item) => item.id);
 
   const reasonCounts = useMemo(() => {
     const map: Record<string, number> = { ALL: failedList.length };
@@ -146,14 +148,15 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
     if (nextSize !== undefined) setPartSize(nextSize);
   };
 
-  const applyChunkResponse = (res: AuditPlayabilityResponse) => {
-    setKnownTotalAudios(res.totalAudios);
+  const applyChunkResponse = (res: AuditPlayabilityResponse, updateTotal: boolean) => {
+    if (updateTotal) setKnownTotalAudios(res.totalAudios);
     setPartResults((prev) => ({
       ...prev,
       [res.part]: {
         checked: res.checked,
         ok: res.ok,
         failed: res.failed,
+        inconclusive: res.inconclusive ?? 0,
       },
     }));
 
@@ -172,7 +175,7 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
     });
   };
 
-  const runSinglePart = async (part: number): Promise<AuditPlayabilityResponse | null> => {
+  const runSinglePart = async (part: number, afterId?: number): Promise<AuditPlayabilityResponse | null> => {
     setRunningPart(part);
     try {
       const res = await api.admin.auditPlayability({
@@ -180,8 +183,9 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
         partSize,
         scope,
         mode,
+        ...(afterId !== undefined && { afterId }),
       });
-      applyChunkResponse(res);
+      applyChunkResponse(res, afterId === undefined || part === 1);
       onAfterAudit();
       return res;
     } catch (err) {
@@ -197,7 +201,7 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
     const res = await runSinglePart(part);
     if (res) {
       toast.success(
-        `Phần ${res.part}: kiểm tra ${res.checked} audio (${res.ok} phát tốt, ${res.failed} lỗi)`
+        `Phần ${res.part}: ${res.ok} phát tốt, ${res.failed} lỗi, ${res.inconclusive ?? 0} chưa xác minh`
       );
     }
   };
@@ -208,7 +212,7 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
     const res = await runSinglePart(nextUnchecked);
     if (res) {
       toast.success(
-        `Phần ${res.part}/${Math.max(1, res.totalParts)}: ${res.ok} tốt, ${res.failed} lỗi`
+        `Phần ${res.part}/${Math.max(1, res.totalParts)}: ${res.ok} tốt, ${res.failed} lỗi, ${res.inconclusive ?? 0} chưa xác minh`
       );
     }
   };
@@ -217,21 +221,29 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
     if (runningPart !== null || isScanningAll) return;
     stopScanRef.current = false;
     setIsScanningAll(true);
+    setPartResults({});
+    setFailedMap({});
+    setSelectedFailedIds(new Set());
     let currentPart = 1;
     let totalFoundFailed = 0;
+    let totalInconclusive = 0;
+    let afterId: number | undefined = 0;
 
     try {
       while (!stopScanRef.current) {
-        const res = await runSinglePart(currentPart);
-        if (!res) break;
+        const res = await runSinglePart(currentPart, afterId);
+        if (!res) return;
         totalFoundFailed += res.failed;
-        if (res.totalParts <= 0 || currentPart >= res.totalParts || res.checked === 0) {
+        totalInconclusive += res.inconclusive ?? 0;
+        if (res.nextAfterId === null || res.checked === 0) {
           break;
         }
+        if (res.nextAfterId === undefined && currentPart >= res.totalParts) break;
+        afterId = res.nextAfterId;
         currentPart += 1;
       }
       if (!stopScanRef.current) {
-        toast.success(`Hoàn tất quét toàn bộ: phát hiện ${totalFoundFailed} audio lỗi xem`);
+        toast.success(`Hoàn tất quét: ${totalFoundFailed} audio lỗi, ${totalInconclusive} chưa xác minh`);
       } else {
         toast.info('Đã dừng quét theo yêu cầu');
       }
@@ -451,7 +463,9 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
               : st
                 ? st.failed > 0
                   ? 'btn-comic-red'
-                  : 'btn-comic-teal'
+                  : st.inconclusive > 0
+                    ? 'btn-comic-yellow'
+                    : 'btn-comic-teal'
                 : '';
 
             return (
@@ -471,7 +485,7 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
                   P{p} ({startIdx}–{endIdx})
                 </span>
                 {isBusy && <span>…</span>}
-                {!isBusy && st && st.failed === 0 && (
+                {!isBusy && st && st.failed === 0 && st.inconclusive === 0 && (
                   <span className="inline-flex items-center gap-0.5">
                     <CheckCircle2 className="w-3 h-3" /> OK
                   </span>
@@ -480,6 +494,9 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
                   <span className="inline-flex items-center gap-0.5">
                     <AlertTriangle className="w-3 h-3" /> {st.failed} lỗi
                   </span>
+                )}
+                {!isBusy && st && st.inconclusive > 0 && (
+                  <span>{st.inconclusive} chưa xác minh</span>
                 )}
               </button>
             );
@@ -511,24 +528,24 @@ export const PlayabilityAuditPanel: React.FC<PlayabilityAuditPanelProps> = ({
                   <span>Ẩn tất cả đang hiện ({activeFailedIds.length})</span>
                 </button>
               )}
-              {selectedFailedIds.size > 0 && (
+              {actionableSelectedIds.length > 0 && (
                 <>
                   <button
                     type="button"
-                    onClick={() => handleHideOrShow([...selectedFailedIds], 'hide')}
+                    onClick={() => handleHideOrShow(actionableSelectedIds, 'hide')}
                     className="btn-comic text-xs py-1.5 px-2.5 min-h-[36px]"
                   >
                     <EyeOff className="w-3.5 h-3.5" />
-                    <span>Ẩn đã chọn ({selectedFailedIds.size})</span>
+                    <span>Ẩn đã chọn ({actionableSelectedIds.length})</span>
                   </button>
                   <button
                     type="button"
                     data-testid="audit-delete-selected-btn"
-                    onClick={() => setConfirmDeleteIds([...selectedFailedIds])}
+                    onClick={() => setConfirmDeleteIds(actionableSelectedIds)}
                     className="btn-comic btn-comic-red text-xs py-1.5 px-2.5 min-h-[36px]"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Xóa đã chọn ({selectedFailedIds.size})</span>
+                    <span>Xóa đã chọn ({actionableSelectedIds.length})</span>
                   </button>
                 </>
               )}
