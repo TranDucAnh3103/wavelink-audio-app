@@ -209,6 +209,7 @@ export interface AuditPlayabilityRequest {
   part?: number;
   partSize?: number;
   scope?: 'all' | 'active' | 'unchecked' | 'failed';
+  afterId?: number;
   mode?: 'fast' | 'deep';
   ids?: number[];
 }
@@ -225,5 +226,7 @@ export interface AuditPlayabilityResponse {
   checked: number;
   ok: number;
   failed: number;
+  inconclusive?: number;
+  nextAfterId?: number | null;
   failedItems: AuditPlayabilityFailedItem[];
 }

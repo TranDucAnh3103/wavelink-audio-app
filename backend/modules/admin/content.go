@@ -933,6 +933,7 @@ type auditPlayabilityReq struct {
 	Scope    string `json:"scope"` // "all" | "active" | "unchecked" | "failed"
 	Mode     string `json:"mode"`  // "fast" | "deep"
 	IDs      []uint `json:"ids"`
+	AfterID  *uint  `json:"afterId"`
 }
 
 type auditPlayabilityFailedItem struct {
@@ -1010,6 +1011,7 @@ func (h *Handler) AuditPlayabilityChunk(c *gin.Context) {
 	}
 
 	var audios []domain.Audio
+	var nextAfterID *uint
 	rangeStart, rangeEnd := 0, 0
 	if len(req.IDs) > 0 {
 		if err := tx.Order("id ASC").Find(&audios).Error; err != nil {
@@ -1020,6 +1022,20 @@ func (h *Handler) AuditPlayabilityChunk(c *gin.Context) {
 			rangeStart = 1
 			rangeEnd = len(audios)
 			totalParts = 1
+		}
+	} else if req.AfterID != nil {
+		if err := tx.Where("id > ?", *req.AfterID).Order("id ASC").Limit(partSize + 1).Find(&audios).Error; err != nil {
+			response.Internal(c, "Không thể tải danh sách audio")
+			return
+		}
+		if len(audios) > partSize {
+			audios = audios[:partSize]
+			lastID := audios[partSize-1].ID
+			nextAfterID = &lastID
+		}
+		if len(audios) > 0 {
+			rangeStart = (part-1)*partSize + 1
+			rangeEnd = rangeStart + len(audios) - 1
 		}
 	} else if totalAudios > 0 && part <= totalParts {
 		offset := (part - 1) * partSize
@@ -1039,12 +1055,9 @@ func (h *Handler) AuditPlayabilityChunk(c *gin.Context) {
 	}
 
 	type auditOutcome struct {
-		audio domain.Audio
-		ok    bool
-		code  string
-		msg   string
-		raw   string
-		mime  string
+		audio  domain.Audio
+		result external.PlayabilityCheckResult
+		mime   string
 	}
 	outcomes := make([]auditOutcome, len(audios))
 
@@ -1064,15 +1077,12 @@ func (h *Handler) AuditPlayabilityChunk(c *gin.Context) {
 			defer func() { <-sem }()
 
 			probeCtx, cancelProbe := context.WithTimeout(c.Request.Context(), 10*time.Second)
+			out := &outcomes[idx]
 			res := checker(probeCtx, aud.YoutubeVideoID)
 			cancelProbe()
+			out.result = res
 
-			// Definitive non-public block (members-only, deleted/lost, private, restricted)
 			if !res.Playable && !res.Inconclusive {
-				outcomes[idx].ok = false
-				outcomes[idx].code = res.Code
-				outcomes[idx].msg = res.Message
-				outcomes[idx].raw = res.RawReason
 				return
 			}
 
@@ -1082,48 +1092,39 @@ func (h *Handler) AuditPlayabilityChunk(c *gin.Context) {
 				info, extErr := h.streamExtractor.Extract(extCtx, aud.YoutubeVideoID)
 				cancelExt()
 				if extErr != nil {
-					classified := external.ClassifyExtractorError(extErr)
-					outcomes[idx].ok = false
-					outcomes[idx].code = classified.Code
-					outcomes[idx].msg = classified.Message
-					outcomes[idx].raw = classified.RawReason
+					out.result = external.ClassifyExtractorError(extErr)
+					if res.Playable {
+						out.result.Inconclusive = true
+					}
 					return
 				}
-				outcomes[idx].ok = true
-				outcomes[idx].code = external.PlayabilityOK
-				if info != nil {
-					outcomes[idx].mime = info.MIME
+				if info == nil || strings.TrimSpace(info.URL) == "" {
+					out.result = external.PlayabilityCheckResult{Code: external.PlayabilityStreamFailed, Inconclusive: true}
+					return
 				}
-				return
+				out.result = external.PlayabilityCheckResult{Playable: true, Code: external.PlayabilityOK}
+				out.mime = info.MIME
 			}
-
-			if res.Playable {
-				outcomes[idx].ok = true
-				outcomes[idx].code = external.PlayabilityOK
-				return
-			}
-
-			outcomes[idx].ok = false
-			outcomes[idx].code = res.Code
-			if outcomes[idx].code == "" {
-				outcomes[idx].code = external.PlayabilityStreamFailed
-			}
-			outcomes[idx].msg = res.Message
-			if outcomes[idx].msg == "" {
-				outcomes[idx].msg = external.FormatPlayabilityMessage(outcomes[idx].code)
-			}
-			outcomes[idx].raw = res.RawReason
 		}(i, a)
 	}
 	wg.Wait()
 
-	okCount, failCount := 0, 0
+	okCount, failCount, inconclusiveCount := 0, 0, 0
 	failedItems := make([]auditPlayabilityFailedItem, 0)
 	now := time.Now().UTC()
 
 	for _, out := range outcomes {
 		a := out.audio
-		if !out.ok {
+		res := out.result
+		if res.Inconclusive || (!res.Playable && (res.Code == "" || res.Code == external.PlayabilityStreamFailed || res.Code == external.PlayabilityBotCheck)) {
+			inconclusiveCount++
+			_ = h.db.Model(&domain.Audio{}).Where("id = ?", a.ID).Updates(map[string]interface{}{
+				"stream_status":     domain.StreamStatusUnknown,
+				"stream_checked_at": &now,
+			}).Error
+			continue
+		}
+		if !res.Playable {
 			failCount++
 			_ = h.db.Model(&domain.Audio{}).Where("id = ?", a.ID).Updates(map[string]interface{}{
 				"stream_status":     domain.StreamStatusFailed,
@@ -1134,9 +1135,9 @@ func (h *Handler) AuditPlayabilityChunk(c *gin.Context) {
 			if status == "" {
 				status = domain.StatusActive
 			}
-			reasonMsg := out.msg
+			reasonMsg := res.Message
 			if reasonMsg == "" {
-				reasonMsg = external.FormatPlayabilityMessage(out.code)
+				reasonMsg = external.FormatPlayabilityMessage(res.Code)
 			}
 			failedItems = append(failedItems, auditPlayabilityFailedItem{
 				ID:             a.ID,
@@ -1147,9 +1148,9 @@ func (h *Handler) AuditPlayabilityChunk(c *gin.Context) {
 				ThumbnailURL:   a.ThumbnailURL,
 				Status:         status,
 				StreamStatus:   domain.StreamStatusFailed,
-				ReasonCode:     out.code,
+				ReasonCode:     res.Code,
 				Reason:         reasonMsg,
-				RawReason:      out.raw,
+				RawReason:      res.RawReason,
 				Part:           part,
 			})
 			continue
@@ -1172,22 +1173,24 @@ func (h *Handler) AuditPlayabilityChunk(c *gin.Context) {
 		"audio",
 		fmt.Sprintf("part=%d/%d", part, totalParts),
 		scope,
-		fmt.Sprintf("checked=%d ok=%d failed=%d mode=%s", len(audios), okCount, failCount, mode),
+		fmt.Sprintf("checked=%d ok=%d failed=%d inconclusive=%d mode=%s", len(audios), okCount, failCount, inconclusiveCount, mode),
 	)
 
 	response.OK(c, gin.H{
-		"part":        part,
-		"partSize":    partSize,
-		"scope":       scope,
-		"mode":        mode,
-		"totalAudios": totalAudios,
-		"totalParts":  totalParts,
-		"rangeStart":  rangeStart,
-		"rangeEnd":    rangeEnd,
-		"checked":     len(audios),
-		"ok":          okCount,
-		"failed":      failCount,
-		"failedItems": failedItems,
+		"part":         part,
+		"partSize":     partSize,
+		"scope":        scope,
+		"mode":         mode,
+		"totalAudios":  totalAudios,
+		"totalParts":   totalParts,
+		"rangeStart":   rangeStart,
+		"rangeEnd":     rangeEnd,
+		"checked":      len(audios),
+		"ok":           okCount,
+		"failed":       failCount,
+		"inconclusive": inconclusiveCount,
+		"failedItems":  failedItems,
+		"nextAfterId":  nextAfterID,
 	}, nil)
 }
 
