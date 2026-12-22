@@ -35,7 +35,7 @@ import { Pagination } from '@/components/ui/Pagination';
 import { PlaybackSpinner } from '@/components/ui/PlaybackSpinner';
 import { DEFAULT_PAGE_SIZE } from '@/config/pagination';
 import { AudioListPaginationMeta, getAudioListMeta } from '@/services/audioService';
-import { getOptimizedThumbnailUrl, handleImageFallback } from '@/lib/utils';
+import { formatTime, getOptimizedThumbnailUrl, handleImageFallback } from '@/lib/utils';
 import { buildPlayerPath } from '@/lib/slug';
 import { Modal } from '@/components/ui/Modal';
 import { SwipeableAudioCard } from '@/components/library/SwipeableAudioCard';
@@ -82,6 +82,7 @@ export const LibraryPage: React.FC = () => {
     : null;
   const urlStatus = searchParams.get('status') || 'all';
   const urlSearch = searchParams.get('search') || '';
+  const requestedAudioId = searchParams.get('focus');
   const urlUserId =
     searchParams.get('userId') || searchParams.get('createdBy') || '';
 
@@ -138,6 +139,7 @@ export const LibraryPage: React.FC = () => {
     return 1;
   });
   const [highlightedAudioId, setHighlightedAudioId] = useState<string | null>(null);
+  const handledFocusRef = useRef<string | null>(null);
   const pageSize = DEFAULT_PAGE_SIZE;
 
   // Performance-safe global closer: 0 listeners when no swipe tray is open; 1 listener pair while open
@@ -191,17 +193,20 @@ export const LibraryPage: React.FC = () => {
     ]
   );
 
-  const { data: audios = [], isLoading } = useAudios(libraryFilter);
+  const { data: audios = [], isLoading, isFetching } = useAudios(libraryFilter);
 
   const filterScopeKey = `${searchQuery}|${activeCategory ?? ''}|${activeStatus}|${urlUserId}`;
   const lastKnownMetaRef = useRef<{ scopeKey: string; meta: AudioListPaginationMeta } | null>(null);
-  const directServerMeta = getAudioListMeta(audios, libraryFilter, user?.id);
+  const directServerMeta = isGuestClientStatusFilter
+    ? undefined
+    : getAudioListMeta(audios, libraryFilter, user?.id);
   if (directServerMeta) {
     lastKnownMetaRef.current = { scopeKey: filterScopeKey, meta: directServerMeta };
   }
-  const serverMeta =
+  const serverMeta = !isGuestClientStatusFilter && (
     directServerMeta ||
-    (lastKnownMetaRef.current?.scopeKey === filterScopeKey ? lastKnownMetaRef.current.meta : undefined);
+    (lastKnownMetaRef.current?.scopeKey === filterScopeKey ? lastKnownMetaRef.current.meta : undefined)
+  );
 
   const uniqueAudios = React.useMemo(() => {
     const seen = new Set<number | string>();
@@ -221,8 +226,9 @@ export const LibraryPage: React.FC = () => {
     userId: urlUserId,
   });
 
-  const syncPageToUrl = (targetPage: number) => {
+  const syncPageToUrl = (targetPage: number, preserveFocus = true) => {
     const nextParams = new URLSearchParams(searchParams);
+    if (!preserveFocus) clearFocus(nextParams);
     if (targetPage > 1) {
       nextParams.set('page', String(targetPage));
     } else {
@@ -274,12 +280,12 @@ export const LibraryPage: React.FC = () => {
   const safeCurrentPage = Math.min(Math.max(1, currentPage), totalPages);
 
   useEffect(() => {
-    if (!isLoading && currentPage > totalPages) {
+    if (!isLoading && !requestedAudioId && currentPage > totalPages) {
       setCurrentPage(totalPages);
       syncPageToUrl(totalPages);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isLoading, currentPage, totalPages]);
+  }, [isLoading, currentPage, totalPages, requestedAudioId]);
 
   const paginatedAudios = React.useMemo(() => {
     if (serverMeta) return uniqueAudios;
@@ -287,47 +293,95 @@ export const LibraryPage: React.FC = () => {
     return uniqueAudios.slice(start, start + pageSize);
   }, [serverMeta, uniqueAudios, safeCurrentPage, pageSize]);
 
-  // Khôi phục đúng vị trí cuộn / card audio vừa xem khi quay lại từ PlayerPage
+  const savedReturn = peekLibraryReturnState(requestedAudioId ?? undefined);
+  const isSavedReturnPage =
+    savedReturn?.search === searchQuery &&
+    savedReturn.categoryId === activeCategory &&
+    savedReturn.status === activeStatus &&
+    savedReturn.userId === urlUserId &&
+    savedReturn.page === safeCurrentPage;
+  const focusAudioId = requestedAudioId || (isSavedReturnPage ? savedReturn.audioId : null);
+  const hasFocusCard = paginatedAudios.some((audio) => String(audio.id) === focusAudioId);
+  const shouldLocate = Boolean(
+    requestedAudioId &&
+    handledFocusRef.current !== requestedAudioId &&
+    !isFetching &&
+    !isLoading &&
+    !hasFocusCard &&
+    searchQuery === urlSearch &&
+    activeCategory === urlCategory &&
+    activeStatus === urlStatus
+  );
+  const requiresCatalog = shouldLocate && Boolean(serverMeta && totalPages > 1);
+  const { data: catalog, isError: catalogError } = useAudios(
+    { ...libraryFilter, page: undefined, limit: undefined, all: true, fields: 'catalog' },
+    { enabled: requiresCatalog }
+  );
+
   useEffect(() => {
-    if (isLoading || paginatedAudios.length === 0) return;
-    const saved = peekLibraryReturnState();
-    if (!saved) return;
+    if (!shouldLocate || (requiresCatalog && !catalog && !catalogError)) return;
 
-    const sameFilters =
-      saved.search === searchQuery &&
-      saved.categoryId === activeCategory &&
-      saved.status === activeStatus &&
-      saved.userId === urlUserId;
+    const index = (requiresCatalog ? catalog : uniqueAudios)?.findIndex(
+      (audio) => String(audio.id) === requestedAudioId
+    ) ?? -1;
+    const targetPage = index >= 0 ? Math.floor(index / pageSize) + 1 : null;
+    if (targetPage && targetPage !== currentPage) {
+      syncPageToUrl(targetPage);
+      setCurrentPage(targetPage);
+      return;
+    }
 
-    if (!sameFilters || saved.page !== safeCurrentPage) return;
-
-    clearLibraryReturnState();
-    setHighlightedAudioId(saved.audioId);
-
-    const raf = requestAnimationFrame(() => {
-      try {
-        const cardEl = document.querySelector<HTMLElement>(
-          `[data-library-audio-id="${saved.audioId}"]`
-        );
-        if (cardEl && typeof cardEl.scrollIntoView === 'function') {
-          cardEl.scrollIntoView({ block: 'center', behavior: 'auto' });
-        } else if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
-          window.scrollTo(0, saved.scrollY || 0);
-        }
-      } catch {
-        // Ignore non-implemented scroll mocks in jsdom
+    if (index < 0 && (urlSearch || urlCategory || urlUserId || urlStatus !== 'all')) {
+      const nextParams = new URLSearchParams(searchParams);
+      for (const key of ['search', 'categoryId', 'userId', 'createdBy', 'status', 'page']) {
+        nextParams.delete(key);
       }
+      setCurrentPage(1);
+      setSearchParams(nextParams, { replace: true });
+      return;
+    }
+
+    handledFocusRef.current = requestedAudioId;
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+      syncPageToUrl(totalPages);
+    }
+    toast.info('Audio này không có trong danh sách thư viện hiện tại.');
+    // URL updates must use the filters from the same render as the lookup.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shouldLocate, requiresCatalog, catalog, catalogError, uniqueAudios, requestedAudioId, currentPage, totalPages]);
+
+  useEffect(() => {
+    if (
+      !focusAudioId ||
+      !hasFocusCard ||
+      isLoading ||
+      (requestedAudioId && isFetching) ||
+      handledFocusRef.current === focusAudioId
+    ) return;
+
+    const frame = requestAnimationFrame(() => {
+      const card = document.getElementById(`library-audio-${focusAudioId}`);
+      if (!card) return;
+      handledFocusRef.current = focusAudioId;
+      if (savedReturn?.audioId === focusAudioId) clearLibraryReturnState();
+      setHighlightedAudioId(focusAudioId);
+      card.querySelector<HTMLElement>('a.card-link')?.focus({ preventScroll: true });
+      card.scrollIntoView?.({ block: 'center', behavior: 'instant' });
     });
+    return () => cancelAnimationFrame(frame);
+  }, [focusAudioId, hasFocusCard, isLoading, isFetching, requestedAudioId, savedReturn?.audioId]);
 
-    const timer = setTimeout(() => {
-      setHighlightedAudioId(null);
-    }, 2200);
+  useEffect(() => {
+    if (!requestedAudioId) handledFocusRef.current = null;
+  }, [requestedAudioId]);
 
-    return () => {
-      cancelAnimationFrame(raf);
-      clearTimeout(timer);
-    };
-  }, [isLoading, paginatedAudios, searchQuery, activeCategory, activeStatus, urlUserId, safeCurrentPage]);
+  const clearFocus = (params: URLSearchParams) => {
+    params.delete('focus');
+    handledFocusRef.current = null;
+    setHighlightedAudioId(null);
+    clearLibraryReturnState();
+  };
 
   const recordLibraryReturn = (audioId: number | string) => {
     const scrollY = typeof window !== 'undefined' ? window.scrollY || 0 : 0;
@@ -348,6 +402,7 @@ export const LibraryPage: React.FC = () => {
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
       const nextParams = new URLSearchParams(searchParams);
+      clearFocus(nextParams);
       if (val) nextParams.set('search', val);
       else nextParams.delete('search');
       setSearchParams(nextParams);
@@ -357,6 +412,7 @@ export const LibraryPage: React.FC = () => {
   const handleCategorySelect = (catId: number | null) => {
     setActiveCategory(catId);
     const nextParams = new URLSearchParams(searchParams);
+    clearFocus(nextParams);
     if (catId) nextParams.set('categoryId', String(catId));
     else nextParams.delete('categoryId');
     setSearchParams(nextParams);
@@ -365,6 +421,7 @@ export const LibraryPage: React.FC = () => {
   const handleStatusSelect = (status: string) => {
     setActiveStatus(status);
     const nextParams = new URLSearchParams(searchParams);
+    clearFocus(nextParams);
     if (status === 'my') {
       if (user?.id) {
         nextParams.set('userId', String(user.id));
@@ -391,6 +448,7 @@ export const LibraryPage: React.FC = () => {
     setActiveCategory(null);
     setActiveStatus('all');
     setSearchQuery('');
+    clearFocus(new URLSearchParams());
     setSearchParams({});
   };
 
@@ -477,7 +535,7 @@ export const LibraryPage: React.FC = () => {
   };
 
   return (
-    <div className="w-full max-w-6xl mx-auto px-4 md:px-6 flex flex-col pb-36 md:pb-28 gap-4 pt-2 fade-in-comic">
+    <div className="w-full max-w-7xl mx-auto px-4 md:px-6 flex flex-col pb-36 md:pb-28 gap-4 pt-2 fade-in-comic">
       {/* Filter Toolbar */}
       <div className="flex flex-col gap-3">
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
@@ -618,6 +676,7 @@ export const LibraryPage: React.FC = () => {
               type="button"
               onClick={() => {
                 const nextParams = new URLSearchParams(searchParams);
+                clearFocus(nextParams);
                 nextParams.delete('userId');
                 nextParams.delete('createdBy');
                 setSearchParams(nextParams);
@@ -674,6 +733,7 @@ export const LibraryPage: React.FC = () => {
               user,
             });
             const cardStatusUpper = String(a.status || 'ACTIVE').toUpperCase();
+            const progress = Math.min(100, a.progressPercent || 0);
             return (
               <SwipeableAudioCard
                 key={a.id}
@@ -684,31 +744,31 @@ export const LibraryPage: React.FC = () => {
                 onAction={(action) => handleCardQuickAction(a, action)}
                 showPeekHint={isViewingMyStories && idx === 0}
               >
-              <article
-                data-library-audio-id={String(a.id)}
-                data-testid={`library-audio-card-${a.id}`}
-                className={`card-comic card-stretched p-3.5 flex flex-col justify-between gap-3 relative group transition-shadow ${
-                  cardStatusUpper === 'PRIVATE' ? 'opacity-90 border-dashed' : ''
-                } ${
-                  highlightedAudioId === String(a.id)
-                    ? 'ring-4 ring-[#FFE600] ring-offset-2'
-                    : ''
-                }`}
-              >
-                <div className="flex items-start gap-3">
-                  <div className="relative w-20 h-24 rounded-xl border-2 border-[var(--border-ink)] overflow-hidden shrink-0 bg-[#111113] shadow-comic-sm">
+                <article
+                  id={`library-audio-${a.id}`}
+                  data-library-audio-id={String(a.id)}
+                  data-testid={`library-audio-card-${a.id}`}
+                  className={`card-comic card-stretched h-full p-1.5 flex flex-col gap-1.5 relative group transition-shadow !outline-offset-[-3px] ${
+                    cardStatusUpper === 'PRIVATE' ? 'border-dashed' : ''
+                  } ${
+                    highlightedAudioId === String(a.id)
+                      ? 'outline outline-4 outline-[#E7AF00]'
+                      : ''
+                  }`}
+                >
+                  <div className="relative aspect-video rounded-[10px] border-2 border-[var(--border-ink)] overflow-hidden bg-[#111113]">
                     <img
-                      src={getOptimizedThumbnailUrl(a.thumbnailUrl, 'card')}
-                      alt={a.title}
-                      width={160}
-                      height={192}
+                      src={getOptimizedThumbnailUrl(a.thumbnailUrl, 'hero')}
+                      alt=""
+                      width={480}
+                      height={270}
                       loading="lazy"
                       decoding="async"
                       onError={(e) => handleImageFallback(e, a.thumbnailUrl)}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      className="w-full h-full object-cover motion-safe:group-hover:scale-105 motion-safe:transition-transform duration-300"
                     />
                     {isCurrentlyPlaying && (
-                      <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px] flex items-center justify-center">
+                      <div aria-hidden="true" className="absolute inset-0 bg-black/40 flex items-center justify-center">
                         <div className="comic-eq-container">
                           <div className="comic-eq-bar !bg-white" />
                           <div className="comic-eq-bar !bg-white" />
@@ -716,111 +776,100 @@ export const LibraryPage: React.FC = () => {
                         </div>
                       </div>
                     )}
-                    <span className="absolute bottom-1 left-1 badge-comic badge-comic-yellow text-[8px] py-0 px-1 font-black">
-                      {a.totalEpisodes || a.episodes?.length || 1} TẬP
-                    </span>
+                    <div className="absolute top-2 left-2 right-14 flex flex-wrap items-center gap-1">
+                      {(a.isVIPOnly || a.isVipOnly) && (
+                        <span className="badge-comic badge-comic-purple">VIP</span>
+                      )}
+                      {a.createdBy && a.createdBy === user?.id && !isViewingMyStories && (
+                        <span className="badge-comic badge-comic-yellow">Của tôi</span>
+                      )}
+                      {cardStatusUpper === 'PRIVATE' && (
+                        <span className="badge-comic badge-comic-white inline-flex items-center gap-1">
+                          <EyeOff aria-hidden="true" className="w-3 h-3" /> Riêng tư
+                        </span>
+                      )}
+                      {cardStatusUpper === 'HIDDEN' && (
+                        <span className="badge-comic badge-comic-red inline-flex items-center gap-1">
+                          <EyeOff aria-hidden="true" className="w-3 h-3" /> Đã ẩn
+                        </span>
+                      )}
+                    </div>
+                    <div className="absolute top-2 right-2">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFavoriteMutation.mutate(a.id);
+                        }}
+                        className="w-9 h-9 rounded-lg border border-[var(--border-ink)] bg-[var(--surface-elevated)] flex items-center justify-center shadow-comic-sm hover:bg-[var(--surface-muted)] active:translate-y-0.5 cursor-pointer"
+                        title="Yêu thích"
+                        aria-label={`Yêu thích ${a.title}`}
+                        aria-pressed={Boolean(a.isFavorite)}
+                      >
+                        <Heart
+                          aria-hidden="true"
+                          className={`w-4 h-4 ${
+                            a.isFavorite ? 'text-[#E63946] fill-[#E63946]' : 'text-[var(--ink-primary)]'
+                          }`}
+                          strokeWidth={2.5}
+                        />
+                      </button>
+                    </div>
+                    <div className="absolute bottom-2 inset-x-2 flex items-end justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="badge-comic badge-comic-yellow text-[10px] py-0.5 px-1.5">
+                          {a.totalEpisodes || a.episodes?.length || 1} tập
+                        </span>
+                        {progress > 0 && (
+                          <span className="rounded-md bg-black/85 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                            {progress === 100 ? 'Đã xong' : progress + '%'}
+                          </span>
+                        )}
+                      </div>
+                      {(a.totalDurationSeconds > 0 || a.formattedDuration) && (
+                        <span className="rounded-md bg-black/85 px-1.5 py-0.5 text-[11px] font-mono font-bold text-white tabular-nums">
+                          {a.totalDurationSeconds > 0 ? formatTime(a.totalDurationSeconds) : a.formattedDuration}
+                        </span>
+                      )}
+                    </div>
+                    {progress > 0 && (
+                      <div
+                        role="progressbar"
+                        aria-label="Tiến độ nghe"
+                        aria-valuenow={progress}
+                        className="absolute bottom-0 inset-x-0 h-1 bg-black/60"
+                      >
+                        <div className="h-full bg-[#FFE600]" style={{ width: `${progress}%` }} />
+                      </div>
+                    )}
                   </div>
 
-                  <div className="flex flex-col justify-between min-w-0 flex-1 h-24 py-0.5">
-                    <div className="flex flex-col min-w-0">
-                      <div className="flex items-center justify-between gap-1">
-                        <div className="flex items-center gap-1.5 truncate">
-                          <span className="badge-comic badge-comic-blue text-[9px] py-0 px-1.5 font-bold truncate">
-                            {a.categoryName || 'Chung'}
-                          </span>
-                          {(a.isVIPOnly || a.isVipOnly) && (
-                            <span className="badge-comic badge-comic-purple text-[8px] py-0 px-1 font-black">
-                              VIP
-                            </span>
-                          )}
-                          {a.createdBy && user && a.createdBy === user.id && (
-                            <span className="badge-comic badge-comic-yellow text-[8px] py-0 px-1 font-black">
-                              CỦA TÔI
-                            </span>
-                          )}
-                          {cardStatusUpper === 'PRIVATE' && (
-                            <span className="badge-comic badge-comic-white text-[8px] py-0 px-1 font-black inline-flex items-center gap-0.5">
-                              <EyeOff className="w-2.5 h-2.5" /> RIÊNG TƯ
-                            </span>
-                          )}
-                          {cardStatusUpper === 'HIDDEN' && (
-                            <span className="badge-comic badge-comic-red text-[8px] py-0 px-1 font-black inline-flex items-center gap-0.5">
-                              <EyeOff className="w-2.5 h-2.5" /> ĐÃ ẨN
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleFavoriteMutation.mutate(a.id);
-                          }}
-                          className="w-8 h-8 rounded-lg border border-[var(--border-ink)] bg-[var(--surface-elevated)] flex items-center justify-center shadow-comic-sm hover:bg-[var(--surface-muted)] active:translate-y-0.5 shrink-0 cursor-pointer"
-                          title="Yêu thích"
-                          aria-label={`Yêu thích ${a.title}`}
-                          aria-pressed={Boolean(a.isFavorite)}
-                        >
-                          <Heart
-                            className={`w-3.5 h-3.5 ${
-                              a.isFavorite
-                                ? 'text-[#E63946] fill-[#E63946]'
-                                : 'text-[var(--ink-primary)]'
-                            }`}
-                            strokeWidth={2.5}
-                          />
-                        </button>
-                      </div>
+                  <div className="min-w-0 px-1">
+                    <h3 className="min-h-9 font-extrabold text-sm leading-[1.125rem] text-[var(--ink-primary)]">
                       <Link
                         to={buildPlayerPath(a)}
                         onClick={() => recordLibraryReturn(a.id)}
-                        className="card-link mt-1 block truncate"
+                        title={a.title}
+                        className="card-link line-clamp-2 group-hover:text-[#3A86FF] transition-colors"
                       >
-                        <h3 className="font-extrabold text-xs md:text-sm text-[var(--ink-primary)] truncate group-hover:text-[#3A86FF] transition-colors">
-                          {a.title}
-                        </h3>
+                        {a.title}
                       </Link>
-                      <p className="text-[11px] font-semibold text-[var(--ink-muted)] truncate mt-0.5">
-                        Tác giả: {a.author || 'Đang cập nhật'}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between text-xs font-mono font-bold text-[var(--ink-secondary)] pt-1 border-t border-[var(--border-ink)]/20">
-                      <span className="text-[11px]">{a.formattedDuration || '24h 00m'}</span>
-                      <span
-                        className={`badge-comic ${
-                          (a.progressPercent || 0) >= 100
-                            ? 'badge-comic-teal'
-                            : (a.progressPercent || 0) > 0
-                              ? 'badge-comic-yellow'
-                              : 'badge-comic-white'
-                        } text-[9px] py-0 px-1.5`}
-                      >
-                        {(a.progressPercent || 0) >= 100
-                          ? 'ĐÃ XONG'
-                          : (a.progressPercent || 0) > 0
-                            ? `${a.progressPercent}%`
-                            : 'CHƯA NGHE'}
-                      </span>
-                    </div>
+                    </h3>
                   </div>
-                </div>
 
-                {/* Progress bar & Action Bar */}
-                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-[var(--border-ink)]/30">
-                  <div className="w-full bg-[var(--surface-muted)] h-2 rounded-full border border-[var(--border-ink)] overflow-hidden flex-1">
-                    <div
-                      className="bg-[#3A86FF] h-full transition-all duration-300"
-                      style={{ width: `${a.progressPercent || 0}%` }}
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <footer className={`flex items-center gap-2 px-1 pb-0.5 mt-auto ${
+                    swipeActions.length > 0 ? 'md:pr-7' : ''
+                  }`}>
+                    <p className="min-w-0 flex-1 truncate text-xs font-semibold text-[var(--ink-muted)]" title={[a.author, a.categoryName].filter(Boolean).join(' · ')}>
+                      {a.author || 'Đang cập nhật'}{a.categoryName && ` · ${a.categoryName}`}
+                    </p>
                     <Link
                       to={buildPlayerPath(a)}
                       onClick={(e) => {
                         e.stopPropagation();
                         recordLibraryReturn(a.id);
                       }}
-                      className="btn-comic text-[11px] py-1 px-2.5"
+                      className="btn-comic min-h-8 shrink-0 text-[11px] py-1 px-2.5"
                     >
                       <ListMusic className="w-3.5 h-3.5" strokeWidth={2.25} />
                       <span>Tập</span>
@@ -865,7 +914,7 @@ export const LibraryPage: React.FC = () => {
                           : isCurrentlyPlaying
                             ? 'btn-comic-yellow'
                             : 'btn-comic-primary'
-                      } text-[11px] py-1 px-3`}
+                      } min-h-8 shrink-0 text-[11px] py-1 px-3`}
                     >
                       {isThisBuffering ? (
                         <PlaybackSpinner
@@ -891,9 +940,8 @@ export const LibraryPage: React.FC = () => {
                               : 'Cày'}
                       </span>
                     </button>
-                  </div>
-                </div>
-              </article>
+                  </footer>
+                </article>
               </SwipeableAudioCard>
             );
           })}
@@ -908,9 +956,8 @@ export const LibraryPage: React.FC = () => {
           totalItems={totalItems}
           pageSize={pageSize}
           onPageChange={(p) => {
-            clearLibraryReturnState();
             setCurrentPage(p);
-            syncPageToUrl(p);
+            syncPageToUrl(p, false);
             try {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             } catch {}

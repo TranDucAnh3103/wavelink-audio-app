@@ -16,6 +16,7 @@ import {
   peekLibraryReturnState,
 } from '@/lib/libraryNavigationState';
 import { AudioItem } from '@/types';
+import { DEFAULT_PAGE_SIZE } from '@/config/pagination';
 
 const makeAudio = (id: number, title: string, author = 'Vân Đạo Audio'): AudioItem => ({
   id,
@@ -149,6 +150,65 @@ describe('Library Return-Position Restoration & Player Resilience & MiniPlayer P
       expect(scrollIntoViewMock).toHaveBeenCalled();
     });
     expect(peekLibraryReturnState()).toBeNull();
+  });
+
+  it.each([true, false])('opens the audio on its library page (saved origin: %s)', async (savedOrigin) => {
+    const audios = Array.from({ length: DEFAULT_PAGE_SIZE + 2 }, (_, i) =>
+      makeAudio(i + 1, 'Truyện thử nghiệm số ' + (i + 1))
+    );
+    const target = audios[audios.length - 1];
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    useAuthStore.setState({ isLive: true });
+    const getRequests = vi.spyOn(axiosClient, 'get').mockImplementation(async (url: string) => {
+      if (url === '/audios/' + target.id) {
+        return { data: { success: true, data: target } } as never;
+      }
+      if (url.startsWith('/audios?')) {
+        const params = new URLSearchParams(url.split('?')[1]);
+        const page = Number(params.get('page') || 1);
+        const isCatalog = params.get('all') === 'true';
+        const start = (page - 1) * DEFAULT_PAGE_SIZE;
+        return {
+          data: {
+            success: true,
+            data: isCatalog ? audios : audios.slice(start, start + DEFAULT_PAGE_SIZE),
+            meta: { total: audios.length, page, limit: DEFAULT_PAGE_SIZE, totalPages: 2 },
+          },
+        } as never;
+      }
+      return { data: { success: true, data: [] } } as never;
+    });
+
+    const playerPath = '/player/' + target.id;
+    const initialPath = savedOrigin ? '/library?search=th%E1%BB%AD&categoryId=1&page=2' : playerPath;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[initialPath]}>
+          <LocationTracker />
+          <Routes>
+            <Route path="/library" element={<LibraryPage />} />
+            <Route path="/player/:id" element={<PlayerPage />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    if (savedOrigin) {
+      fireEvent.click(await screen.findByRole('link', { name: target.title }));
+    }
+    fireEvent.click(await screen.findByRole('button', { name: 'Quay về thư viện' }));
+
+    const cardLink = await screen.findByRole('link', { name: target.title });
+    await waitFor(() => expect(cardLink).toHaveFocus());
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'center', behavior: 'instant' });
+    const params = new URLSearchParams(screen.getByTestId('loc-tracker').textContent?.split('?')[1]);
+    expect(params.get('page')).toBe('2');
+    expect(params.get('focus')).toBe(String(target.id));
+    expect(params.get('search')).toBe(savedOrigin ? 'thử' : null);
+    expect(params.get('categoryId')).toBe(savedOrigin ? '1' : null);
+    expect(getRequests.mock.calls.some(([url]) => String(url).includes('fields=catalog'))).toBe(!savedOrigin);
   });
 
   it('keeps PlayerPage showing currently playing audio instead of "Không tìm thấy bản ghi audio" on transient network errors after app switch', async () => {

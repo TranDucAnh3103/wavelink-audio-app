@@ -584,7 +584,7 @@ func (h *Handler) ListAudios(c *gin.Context) {
 				Joins("LEFT JOIN (SELECT audio_id, COUNT(DISTINCT user_id) as v_cnt FROM listening_progress WHERE progress_percent >= 15.0 GROUP BY audio_id) vp ON vp.audio_id = youtube_videos.id").
 				Order("COALESCE(vp.v_cnt, 0) DESC, youtube_videos.created_at DESC")
 		} else {
-			query = query.Order("youtube_videos.created_at DESC")
+			query = query.Order("youtube_videos.created_at DESC, youtube_videos.id DESC")
 		}
 
 		if hasPagination {
