@@ -80,7 +80,7 @@ import {
   syncAudioToYouTubeTimestamp,
 } from '@/lib/youtubeSync';
 import { resumeAudioContextOnGesture } from '@/lib/backgroundAudioKeeper';
-import { peekLibraryReturnState } from '@/lib/libraryNavigationState';
+import { buildLibraryFocusPath } from '@/lib/libraryNavigationState';
 import { buildAudioSlug, buildPlayerPath, extractAudioIdFromSlug } from '@/lib/slug';
 import { syncDocumentCanonicalUrl } from '@/lib/siteConfig';
 import { AudioItem, Episode } from '@/types';
@@ -1235,22 +1235,25 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
     >
       {/* 1. Top Sub-Bar Navigation */}
       <div className="flex items-center justify-between gap-2 pt-2">
-        <button
-          type="button"
-          onClick={() => {
-            if (typeof window !== 'undefined' && window.history.length > 1) {
-              navigate(-1);
-            } else {
-              const saved = peekLibraryReturnState();
-              navigate(saved && saved.page > 1 ? `/library?page=${saved.page}` : '/library');
-            }
-          }}
-          className="btn-comic text-xs h-9 px-3 whitespace-nowrap shrink-0"
-          aria-label="Quay lại"
-        >
-          <ChevronLeft className="w-4 h-4 shrink-0" strokeWidth={2.5} />
-          <span>Quay lại</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => window.history.length > 1 ? navigate(-1) : navigate('/library')}
+            className="btn-comic w-9 h-9 !px-0 shrink-0"
+            title="Quay lại"
+            aria-label="Quay lại"
+          >
+            <ArrowLeft className="w-4 h-4" strokeWidth={2.5} />
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(buildLibraryFocusPath(audio, user?.id))}
+            className="btn-comic text-xs h-9 px-2.5 whitespace-nowrap shrink-0"
+          >
+            <ChevronLeft aria-hidden="true" className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+            Quay về thư viện
+          </button>
+        </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <button

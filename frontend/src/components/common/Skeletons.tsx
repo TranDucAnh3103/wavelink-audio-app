@@ -204,54 +204,18 @@ export const LibraryListSkeleton: React.FC = () => (
     aria-label="Đang tải danh sách thư viện"
   >
     {[1, 2, 3, 4, 5, 6].map((i) => (
-      <div key={i} className="card-comic p-3.5 flex flex-col justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div className="w-20 h-24 rounded-xl border-2 border-[var(--border-ink)]/20 skeleton-shimmer animate-pulse shrink-0" />
-          <div className="flex-1 min-w-0 flex flex-col justify-between h-24">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <Shimmer className="h-4 w-16 rounded-md" />
-                  <Shimmer className="h-4 w-10 rounded-md" />
-                </div>
-                <div
-                  className="w-7 h-7 rounded-lg border-2 border-[var(--border-ink)]/20 bg-[var(--surface-muted)] flex items-center justify-center text-[var(--ink-muted)] opacity-55 shrink-0"
-                  aria-hidden="true"
-                >
-                  <Heart className="w-3.5 h-3.5" />
-                </div>
-              </div>
-              <Shimmer className="h-4 w-5/6" />
-              <div className="flex items-center gap-1 text-[11px] text-[var(--ink-muted)] font-semibold">
-                <span>Tác giả:</span>
-                <Shimmer className="h-3 w-24" />
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Shimmer className="h-3.5 w-16" />
-              <Shimmer className="h-4 w-14 rounded-md" />
-            </div>
+      <div key={i} className="card-comic p-1.5 flex flex-col gap-1.5" aria-hidden="true">
+        <Shimmer className="aspect-video w-full rounded-[10px]" />
+        <div className="px-1">
+          <div className="h-9 flex flex-col justify-center gap-1.5">
+            <Shimmer className="h-3.5 w-11/12" />
+            <Shimmer className="h-3.5 w-2/3" />
           </div>
         </div>
-
-        <div className="flex items-center gap-2 pt-2 border-t-2 border-[var(--border-ink)]/10">
-          <Shimmer className="h-2 flex-1 rounded-full" />
-          <button
-            type="button"
-            disabled
-            className="btn-comic text-[10px] py-1 px-2.5 opacity-65 cursor-default shrink-0"
-          >
-            <ListMusic className="w-3 h-3" />
-            <span>Tập</span>
-          </button>
-          <button
-            type="button"
-            disabled
-            className="btn-comic btn-comic-primary text-[10px] py-1 px-2.5 opacity-65 cursor-default shrink-0"
-          >
-            <Play className="w-3 h-3 fill-current" />
-            <span>Nghe</span>
-          </button>
+        <div className="flex items-center gap-2 px-1 pb-0.5">
+          <Shimmer className="h-3.5 flex-1" />
+          <Shimmer className="h-8 w-16 rounded-lg" />
+          <Shimmer className="h-8 w-16 rounded-lg" />
         </div>
       </div>
     ))}
