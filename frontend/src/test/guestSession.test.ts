@@ -85,7 +85,8 @@ describe('Guest Session Service & Storage Flow', () => {
     const enriched = guestSessionService.applyGuestProgressToAudio(backendAudio);
 
     expect(enriched.lastPositionSeconds).toBe(2400);
-    expect(enriched.progressPercent).toBe(40);
+    // Audio-level progressPercent is based on total video duration (2400 / 14400 = 16.67%)
+    expect(enriched.progressPercent).toBe(16.67);
     expect(enriched.currentEpisodeId).toBe(101);
     expect(enriched.episodes?.[0].positionSeconds).toBe(2400);
     expect(enriched.episodes?.[0].progressPercent).toBe(40);

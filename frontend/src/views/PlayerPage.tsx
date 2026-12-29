@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ChevronLeft,
+  Library,
   Headphones,
   Share2,
   Heart,
@@ -1103,7 +1103,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
             episodeId: activeEp.id,
             positionSeconds: Math.round(posToSave),
             progressPercent: pctToSave,
-            completed: pctToSave >= 95,
+            completed: pctToSave >= 98,
           },
           isLive
         )
@@ -1248,10 +1248,11 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
           <button
             type="button"
             onClick={() => navigate(buildLibraryFocusPath(audio, user?.id))}
-            className="btn-comic text-xs h-9 px-2.5 whitespace-nowrap shrink-0"
+            className="btn-comic w-9 h-9 !px-0 shrink-0"
+            title="Quay về thư viện"
+            aria-label="Quay về thư viện"
           >
-            <ChevronLeft aria-hidden="true" className="w-4 h-4 shrink-0" strokeWidth={2.5} />
-            Quay về thư viện
+            <Library className="w-4 h-4" strokeWidth={2.5} />
           </button>
         </div>
 
@@ -1922,7 +1923,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
                 const epDuration =
                   ep.duration || Math.max(1, ep.endSeconds - ep.startSeconds) || 14400;
                 const staticEpPercent = Math.min(100, Math.round(ep.progressPercent || 0));
-                const isCompleted = ep.completed || staticEpPercent >= 95;
+                const isCompleted = ep.completed || staticEpPercent >= 98;
                 const epFlags = getEpisodeAccessFlags(audio, ep, canAccessVipAudio);
                 const epLocked = epFlags.isLocked;
                 const epIsVip = epFlags.isVip;
@@ -2265,6 +2266,7 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
           <div className="flex items-center gap-2 pt-1 border-t border-[var(--border-ink)]/15">
             <input
               data-testid="custom-sleep-minutes-input"
+              aria-label="Số phút hẹn giờ ngủ tùy chỉnh"
               type="number"
               min={1}
               max={480}
@@ -2292,6 +2294,10 @@ export const PlayerPage: React.FC<PlayerPageProps> = ({ initialAudio }) => {
               Đặt
             </button>
           </div>
+
+          <p className="text-[11px] text-[var(--ink-secondary)] font-medium leading-snug">
+            Âm lượng sẽ giảm dần trong 5 giây cuối trước khi tắt để tránh giật mình.
+          </p>
 
           {hasActiveSleepTimer && (
             <button

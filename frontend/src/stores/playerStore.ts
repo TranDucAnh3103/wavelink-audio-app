@@ -68,9 +68,18 @@ let ytPlayerInstance: any = null;
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let sleepTimeout: ReturnType<typeof setTimeout> | null = null;
+let sleepPreFadeTimeout: ReturnType<typeof setTimeout> | null = null;
 let seekDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let progressDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let sleepFadeTimer: ReturnType<typeof setInterval> | null = null;
+let sleepYtRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+let sleepFadeMode: 'duration' | 'end_of_episode' | 'fallback' | null = null;
+let sleepFadeStartedForEndTs: number | null = null;
+let currentFadedVolume: number | null = null;
+let endOfEpisodeFadeWindowMs = 5000;
+
+const SLEEP_FADE_DURATION_MS = 5000;
+const SLEEP_FADE_TICK_MS = 100;
 
 let currentPlayerUserId: number | string | null = null;
 let isAdvancingEpisode = false;
@@ -427,6 +436,7 @@ interface PlayerState {
   toggleMute: () => void;
   setSleepTimer: (minutes: number | null) => void;
   setSleepTimerEndOfEpisode: () => void;
+  checkSleepTimer: () => boolean;
   hydrateLastPlaybackSession: () => void;
   syncHydratedAudio: (audio: AudioItem | null | undefined) => void;
   flushProgress: () => void;
@@ -614,11 +624,206 @@ function getInitialSleepTimer(): {
   return { mode: null, minutes: null, endTimestamp: null };
 }
 
-function expireSleepTimerNow() {
-  const store = usePlayerStore.getState();
+function getEffectiveUserVolume(
+  state: Pick<PlayerState, 'volume' | 'isMuted'> = usePlayerStore.getState()
+): number {
+  if (state.isMuted) return 0;
+  return Math.max(0, Math.min(1, Number.isFinite(state.volume) ? state.volume : 1));
+}
+
+function applyEnginePlaybackVolume(volume: number): void {
+  const clamped = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 1));
+  htmlAudioEngine.setVolume(clamped);
+  youtubeAudioEngine.setVolume(clamped);
+}
+
+function getCurrentTargetEngineVolume(): number {
+  return currentFadedVolume !== null ? currentFadedVolume : getEffectiveUserVolume();
+}
+
+function cancelScheduledYouTubeVolumeRestore(): void {
+  if (sleepYtRestoreTimer) {
+    clearTimeout(sleepYtRestoreTimer);
+    sleepYtRestoreTimer = null;
+  }
+}
+
+function restoreUserEngineVolumeAfterPause(): void {
+  const targetVol = getEffectiveUserVolume();
+  htmlAudioEngine.setVolume(targetVol);
+  cancelScheduledYouTubeVolumeRestore();
+  // Delay restoring YouTube IFrame volume briefly after pauseVideo() so async postMessage cannot pop audio
+  sleepYtRestoreTimer = setTimeout(() => {
+    sleepYtRestoreTimer = null;
+    if (!usePlayerStore.getState().isPlaying) {
+      youtubeAudioEngine.setVolume(getEffectiveUserVolume());
+    }
+  }, 300);
+}
+
+function computeSleepFadeGainRatio(
+  remainingMs: number,
+  windowMs = SLEEP_FADE_DURATION_MS
+): number {
+  const safeWindow = Math.max(1, windowMs);
+  const linear = Math.max(0, Math.min(1, remainingMs / safeWindow));
+  if (linear <= 0) return 0;
+  // Perceptual ease-out curve so human ears experience a smooth 5s drop from loud to quiet
+  return Math.pow(linear, 1.8);
+}
+
+function clearSleepFadeState(restoreVolume = true): void {
+  if (sleepFadeTimer) {
+    clearInterval(sleepFadeTimer);
+    sleepFadeTimer = null;
+  }
+  const wasFading = sleepFadeMode !== null || currentFadedVolume !== null;
+  if (sleepFadeMode === 'end_of_episode') {
+    endOfEpisodeFadeWindowMs = SLEEP_FADE_DURATION_MS;
+  }
+  sleepFadeMode = null;
+  sleepFadeStartedForEndTs = null;
+  currentFadedVolume = null;
+  if (restoreVolume && wasFading) {
+    const state = usePlayerStore.getState();
+    if (state.isPlaying && !state.isExplicitlyPaused) {
+      cancelScheduledYouTubeVolumeRestore();
+      applyEnginePlaybackVolume(getEffectiveUserVolume(state));
+    } else {
+      restoreUserEngineVolumeAfterPause();
+    }
+  }
+}
+
+function clearAllSleepTimers(restoreVolume = true): void {
   if (sleepTimeout) {
     clearTimeout(sleepTimeout);
     sleepTimeout = null;
+  }
+  if (sleepPreFadeTimeout) {
+    clearTimeout(sleepPreFadeTimeout);
+    sleepPreFadeTimeout = null;
+  }
+  cancelScheduledYouTubeVolumeRestore();
+  stopBackgroundSleepTimer();
+  clearSleepFadeState(restoreVolume);
+}
+
+function finishSleepTimerPause(
+  toastMessage = 'Đã tự động tắt audio theo hẹn giờ ngủ.'
+): void {
+  clearAllSleepTimers(false);
+  usePlayerStore.getState().pause();
+  restoreUserEngineVolumeAfterPause();
+  stopBackgroundAudio();
+  stopMediaSessionKeeper();
+  toast.info(toastMessage);
+}
+
+function startDurationSleepFade(endTimestamp: number, customWindowMs?: number): void {
+  const store = usePlayerStore.getState();
+  if (
+    store.sleepTimerMode !== 'duration' ||
+    store.sleepTimerEndTimestamp !== endTimestamp ||
+    !store.isPlaying ||
+    store.isExplicitlyPaused
+  ) {
+    return;
+  }
+  const remainingAtStart = endTimestamp - Date.now();
+  if (remainingAtStart <= 0) {
+    return;
+  }
+  if (sleepFadeMode === 'duration' && sleepFadeStartedForEndTs === endTimestamp) {
+    return;
+  }
+  if (sleepFadeTimer) {
+    clearInterval(sleepFadeTimer);
+    sleepFadeTimer = null;
+  }
+  cancelScheduledYouTubeVolumeRestore();
+
+  const fadeWindowMs = Math.max(
+    100,
+    Math.min(SLEEP_FADE_DURATION_MS, customWindowMs ?? SLEEP_FADE_DURATION_MS)
+  );
+  sleepFadeMode = 'duration';
+  sleepFadeStartedForEndTs = endTimestamp;
+
+  const applyDurationFadeStep = () => {
+    const latest = usePlayerStore.getState();
+    if (latest.sleepTimerMode !== 'duration' || latest.sleepTimerEndTimestamp !== endTimestamp) {
+      clearSleepFadeState(true);
+      return;
+    }
+    if (!latest.isPlaying || latest.isExplicitlyPaused) {
+      clearSleepFadeState(true);
+      return;
+    }
+    const remainingMs = Math.max(0, endTimestamp - Date.now());
+    const ratio = computeSleepFadeGainRatio(remainingMs, fadeWindowMs);
+    const targetVol = getEffectiveUserVolume(latest) * ratio;
+    currentFadedVolume = targetVol;
+    applyEnginePlaybackVolume(targetVol);
+    if (remainingMs <= 0) {
+      expireSleepTimerNow();
+    }
+  };
+
+  applyDurationFadeStep();
+  if (sleepFadeMode === 'duration') {
+    sleepFadeTimer = setInterval(applyDurationFadeStep, SLEEP_FADE_TICK_MS);
+  }
+}
+
+function startFallbackSleepFadeAndPause(fadeDurationMs = SLEEP_FADE_DURATION_MS): void {
+  if (sleepFadeTimer) {
+    clearInterval(sleepFadeTimer);
+    sleepFadeTimer = null;
+  }
+  cancelScheduledYouTubeVolumeRestore();
+  sleepFadeMode = 'fallback';
+  const fadeEndAt = Date.now() + Math.max(100, fadeDurationMs);
+
+  const applyFallbackStep = () => {
+    const latest = usePlayerStore.getState();
+    if (!latest.isPlaying || latest.isExplicitlyPaused || latest.sleepTimerMode !== null) {
+      if (sleepFadeMode === 'fallback') {
+        clearSleepFadeState(true);
+      }
+      return;
+    }
+    const remainingMs = Math.max(0, fadeEndAt - Date.now());
+    const ratio = computeSleepFadeGainRatio(remainingMs, fadeDurationMs);
+    const targetVol = getEffectiveUserVolume(latest) * ratio;
+    currentFadedVolume = targetVol;
+    applyEnginePlaybackVolume(targetVol);
+    if (remainingMs <= 0) {
+      finishSleepTimerPause();
+    }
+  };
+
+  applyFallbackStep();
+  if (sleepFadeMode === 'fallback') {
+    sleepFadeTimer = setInterval(applyFallbackStep, SLEEP_FADE_TICK_MS);
+  }
+}
+
+function expireSleepTimerNow() {
+  const store = usePlayerStore.getState();
+  const targetEndTs = store.sleepTimerEndTimestamp;
+  const alreadyFaded =
+    targetEndTs !== null &&
+    targetEndTs !== undefined &&
+    sleepFadeStartedForEndTs === targetEndTs;
+
+  if (sleepTimeout) {
+    clearTimeout(sleepTimeout);
+    sleepTimeout = null;
+  }
+  if (sleepPreFadeTimeout) {
+    clearTimeout(sleepPreFadeTimeout);
+    sleepPreFadeTimeout = null;
   }
   stopBackgroundSleepTimer();
   if (typeof localStorage !== 'undefined') {
@@ -631,42 +836,214 @@ function expireSleepTimerNow() {
     sleepTimerEndTimestamp: null,
   });
 
-  const finishPause = () => {
-    usePlayerStore.getState().pause();
-    if (htmlAudioEngine.isReady()) {
-      htmlAudioEngine.setVolume(usePlayerStore.getState().volume);
+  if (
+    !alreadyFaded &&
+    store.isPlaying &&
+    !store.isExplicitlyPaused &&
+    getEffectiveUserVolume(store) > 0.01
+  ) {
+    startFallbackSleepFadeAndPause(SLEEP_FADE_DURATION_MS);
+    return;
+  }
+
+  finishSleepTimerPause();
+}
+
+function scheduleDurationSleepTimer(endTimestamp: number): void {
+  clearAllSleepTimers(true);
+  const delayMs = Math.max(0, endTimestamp - Date.now());
+  sleepTimeout = setTimeout(expireSleepTimerNow, delayMs);
+  startBackgroundSleepTimer(
+    endTimestamp,
+    expireSleepTimerNow,
+    () => startDurationSleepFade(endTimestamp),
+    SLEEP_FADE_DURATION_MS
+  );
+  if (delayMs > SLEEP_FADE_DURATION_MS) {
+    sleepPreFadeTimeout = setTimeout(
+      () => startDurationSleepFade(endTimestamp),
+      delayMs - SLEEP_FADE_DURATION_MS
+    );
+  } else if (delayMs > 0) {
+    startDurationSleepFade(endTimestamp, delayMs);
+  }
+}
+
+function syncEndOfEpisodeSleepFade(absTimeOverride?: number, mediaDurOverride?: number): void {
+  const store = usePlayerStore.getState();
+  if (
+    store.sleepTimerMode !== 'end_of_episode' ||
+    !store.isPlaying ||
+    store.isExplicitlyPaused ||
+    !store.currentAudio ||
+    !store.currentEpisode ||
+    store.isSeeking
+  ) {
+    if (sleepFadeMode === 'end_of_episode') {
+      clearSleepFadeState(true);
     }
-    stopBackgroundAudio();
-    stopMediaSessionKeeper();
-    toast.info('Đã tự động tắt audio theo hẹn giờ ngủ.');
+    return;
+  }
+
+  const ep = store.currentEpisode;
+  const startSec = ep.startSeconds || 0;
+  let endSec = ep.endSeconds || startSec + store.duration;
+  let absTime: number | null =
+    typeof absTimeOverride === 'number' && Number.isFinite(absTimeOverride)
+      ? absTimeOverride
+      : null;
+
+  if (isStreamEngineActive(store)) {
+    if (
+      htmlAudioEngine.getLoadedVideoId() !== store.currentAudio.youtubeVideoId ||
+      htmlAudioEngine.isLoading()
+    ) {
+      return;
+    }
+    if (absTime === null) {
+      absTime = htmlAudioEngine.getTime();
+    }
+    const resolvedDur =
+      mediaDurOverride && mediaDurOverride > 0
+        ? mediaDurOverride
+        : htmlAudioEngine.getDuration();
+    if (resolvedDur > startSec + 5 && endSec > resolvedDur) {
+      endSec = Math.round(resolvedDur);
+    }
+  } else if (ytPlayerInstance && typeof ytPlayerInstance.getCurrentTime === 'function') {
+    try {
+      const loadedVid =
+        typeof ytPlayerInstance.getVideoData === 'function'
+          ? ytPlayerInstance.getVideoData()?.video_id
+          : null;
+      if (loadedVid && loadedVid !== store.currentAudio.youtubeVideoId) {
+        return;
+      }
+      if (absTime === null) {
+        absTime = Number(ytPlayerInstance.getCurrentTime());
+      }
+    } catch {
+      return;
+    }
+  } else if (absTime === null) {
+    absTime = startSec + Math.max(0, store.currentTime || 0);
+  }
+
+  if (absTime === null || !Number.isFinite(absTime) || !(endSec > startSec)) {
+    return;
+  }
+
+  const triggerAbsTime = Math.max(startSec, endSec - 0.5);
+  const rate = Math.max(0.25, store.playbackRate || 1);
+  const wallRemainingMs = ((triggerAbsTime - absTime) / rate) * 1000;
+
+  if (wallRemainingMs > SLEEP_FADE_DURATION_MS) {
+    if (sleepFadeMode === 'end_of_episode') {
+      clearSleepFadeState(true);
+    }
+    return;
+  }
+
+  if (sleepFadeMode === 'end_of_episode') {
+    return;
+  }
+
+  if (sleepFadeTimer) {
+    clearInterval(sleepFadeTimer);
+    sleepFadeTimer = null;
+  }
+  cancelScheduledYouTubeVolumeRestore();
+
+  const fadeWindowMs = Math.max(
+    100,
+    Math.min(SLEEP_FADE_DURATION_MS, endOfEpisodeFadeWindowMs)
+  );
+  sleepFadeMode = 'end_of_episode';
+
+  const applyEndOfEpisodeFadeStep = () => {
+    const latest = usePlayerStore.getState();
+    if (
+      latest.sleepTimerMode !== 'end_of_episode' ||
+      !latest.isPlaying ||
+      latest.isExplicitlyPaused ||
+      !latest.currentAudio ||
+      !latest.currentEpisode ||
+      latest.isSeeking
+    ) {
+      if (sleepFadeMode === 'end_of_episode') {
+        clearSleepFadeState(true);
+      }
+      return;
+    }
+
+    const curEp = latest.currentEpisode;
+    const curStart = curEp.startSeconds || 0;
+    let curEnd = curEp.endSeconds || curStart + latest.duration;
+    let curAbs = curStart + Math.max(0, latest.currentTime || 0);
+
+    if (isStreamEngineActive(latest)) {
+      if (
+        htmlAudioEngine.getLoadedVideoId() !== latest.currentAudio.youtubeVideoId ||
+        htmlAudioEngine.isLoading()
+      ) {
+        return;
+      }
+      curAbs = htmlAudioEngine.getTime();
+      const dur = htmlAudioEngine.getDuration();
+      if (dur > curStart + 5 && curEnd > dur) {
+        curEnd = Math.round(dur);
+      }
+    } else if (ytPlayerInstance && typeof ytPlayerInstance.getCurrentTime === 'function') {
+      try {
+        curAbs = Number(ytPlayerInstance.getCurrentTime()) || curAbs;
+      } catch {}
+    }
+
+    const curRate = Math.max(0.25, latest.playbackRate || 1);
+    const curTriggerAbs = Math.max(curStart, curEnd - 0.5);
+    const remMs = Math.max(0, ((curTriggerAbs - curAbs) / curRate) * 1000);
+
+    if (remMs > SLEEP_FADE_DURATION_MS) {
+      clearSleepFadeState(true);
+      return;
+    }
+
+    const ratio = computeSleepFadeGainRatio(remMs, fadeWindowMs);
+    const targetVol = getEffectiveUserVolume(latest) * ratio;
+    currentFadedVolume = targetVol;
+    applyEnginePlaybackVolume(targetVol);
   };
 
-  // Gentle volume fade out in stream mode before pausing
-  if (isStreamEngineActive(store) && store.isPlaying) {
-    if (sleepFadeTimer) clearInterval(sleepFadeTimer);
-    let vol = htmlAudioEngine.getVolume() || 1.0;
-    const step = vol / 10;
-    sleepFadeTimer = setInterval(() => {
-      vol = Math.max(0, vol - step);
-      htmlAudioEngine.setVolume(vol);
-      if (vol <= 0.02) {
-        if (sleepFadeTimer) {
-          clearInterval(sleepFadeTimer);
-          sleepFadeTimer = null;
-        }
-        finishPause();
-      }
-    }, 150);
-  } else {
-    finishPause();
+  applyEndOfEpisodeFadeStep();
+  if (sleepFadeMode === 'end_of_episode') {
+    sleepFadeTimer = setInterval(applyEndOfEpisodeFadeStep, SLEEP_FADE_TICK_MS);
+  }
+}
+
+function syncSleepTimerFadeAtNow(): void {
+  const store = usePlayerStore.getState();
+  if (
+    store.sleepTimerMode === 'duration' &&
+    store.sleepTimerEndTimestamp &&
+    store.isPlaying &&
+    !store.isExplicitlyPaused
+  ) {
+    const remainingMs = store.sleepTimerEndTimestamp - Date.now();
+    if (remainingMs <= 0) {
+      expireSleepTimerNow();
+    } else if (remainingMs <= SLEEP_FADE_DURATION_MS) {
+      startDurationSleepFade(store.sleepTimerEndTimestamp, remainingMs);
+    }
+    return;
+  }
+  if (store.sleepTimerMode === 'end_of_episode') {
+    syncEndOfEpisodeSleepFade();
   }
 }
 
 const initialSleepTimer = getInitialSleepTimer();
 if (initialSleepTimer.endTimestamp) {
-  const delayMs = Math.max(0, initialSleepTimer.endTimestamp - Date.now());
-  sleepTimeout = setTimeout(expireSleepTimerNow, delayMs);
-  startBackgroundSleepTimer(initialSleepTimer.endTimestamp, expireSleepTimerNow);
+  scheduleDurationSleepTimer(initialSleepTimer.endTimestamp);
 }
 
 export const usePlayerStore = create<PlayerState>((set, get) => ({
@@ -933,7 +1310,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     htmlAudioEngine.attachElement(el);
     if (el) {
       const state = get();
-      htmlAudioEngine.setVolume(state.volume);
+      htmlAudioEngine.setVolume(getCurrentTargetEngineVolume());
       const pending =
         pendingHydratedStreamPreload &&
         state.currentAudio &&
@@ -1118,7 +1495,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (currentRate !== 1.0) {
       rateCoordinator.enforceRateWithRetries(currentRate, 'yt_instance_ready');
     }
-    youtubeAudioEngine.setVolume(get().volume);
+    youtubeAudioEngine.setVolume(getCurrentTargetEngineVolume());
 
     const state = get();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1146,6 +1523,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   play: (audio: AudioItem, episode = null, seekSeconds = null) => {
     if (!audio) return;
+
+    cancelScheduledYouTubeVolumeRestore();
+    if (sleepFadeMode === 'end_of_episode' || sleepFadeMode === 'fallback') {
+      clearSleepFadeState(true);
+    } else {
+      applyEnginePlaybackVolume(getCurrentTargetEngineVolume());
+    }
 
     // 1. Lưu lại tiến trình của tập trước nếu đang đổi sang tập khác hoặc truyện khác
     const prevAudio = get().currentAudio;
@@ -1254,7 +1638,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
     lastResumeOrSeekAt = Date.now();
     const epWasCompleted =
-      Boolean(targetEpisode.completed) || (targetEpisode.progressPercent || 0) >= 95;
+      Boolean(targetEpisode.completed) || (targetEpisode.progressPercent || 0) >= 98;
     const isAtEpisodeEnd = posInEp >= Math.max(1, duration - 5);
     const shouldResetCompletedEpisode =
       seekSeconds === 0 || (epWasCompleted && isAtEpisodeEnd);
@@ -1486,6 +1870,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     });
     updateMediaSession(true, audio, targetEpisode, currentTime, duration, activeRate);
     ensureAudioEpisodesHydrated(audio);
+    syncSleepTimerFadeAtNow();
   },
 
   togglePlay: () => {
@@ -1514,10 +1899,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           get().play(currentAudio, state.currentEpisode, state.currentTime);
           return;
         }
+        cancelScheduledYouTubeVolumeRestore();
+        applyEnginePlaybackVolume(getCurrentTargetEngineVolume());
         const targetAbsPos =
           (state.currentEpisode?.startSeconds || 0) + Math.max(0, state.currentTime || 0);
         void htmlAudioEngine.play(targetAbsPos);
       } else {
+        clearSleepFadeState(true);
         htmlAudioEngine.pause();
       }
       set({
@@ -1532,6 +1920,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         startHeartbeat();
         startBackgroundAudio({ engine: 'stream' });
         startMediaSessionKeeper(onWorkerMediaTick);
+        syncSleepTimerFadeAtNow();
       } else {
         saveCurrentProgress();
         stopPolling();
@@ -1544,6 +1933,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     }
 
     if (!nextPlaying) {
+      clearSleepFadeState(true);
       clearHybridTimers();
       if (state.isSwappingToStream) {
         htmlAudioEngine.stop();
@@ -1615,6 +2005,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       startHeartbeat();
       startBackgroundAudio({ engine: get().activeEngine === 'stream' ? 'stream' : 'youtube' });
       startMediaSessionKeeper(onWorkerMediaTick);
+      cancelScheduledYouTubeVolumeRestore();
+      applyEnginePlaybackVolume(getCurrentTargetEngineVolume());
+      syncSleepTimerFadeAtNow();
     } else {
       saveCurrentProgress();
       stopPolling();
@@ -1628,6 +2021,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   pause: () => {
     const state = get();
     const livePos = getLivePlaybackPositionSeconds();
+    clearSleepFadeState(true);
     clearHybridTimers();
     saveCurrentProgress();
     if (isStreamEngineActive(state)) {
@@ -1722,6 +2116,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         startHeartbeat();
         startBackgroundAudio({ engine: 'stream' });
         startMediaSessionKeeper(onWorkerMediaTick);
+        cancelScheduledYouTubeVolumeRestore();
+        applyEnginePlaybackVolume(getCurrentTargetEngineVolume());
+        syncSleepTimerFadeAtNow();
         updateMediaSession(true, state.currentAudio, state.currentEpisode, state.currentTime, state.duration, state.playbackRate);
         return;
       }
@@ -1765,6 +2162,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     startHeartbeat();
     startBackgroundAudio({ engine: get().activeEngine === 'stream' ? 'stream' : 'youtube' });
     startMediaSessionKeeper(onWorkerMediaTick);
+    cancelScheduledYouTubeVolumeRestore();
+    applyEnginePlaybackVolume(getCurrentTargetEngineVolume());
+    syncSleepTimerFadeAtNow();
     updateMediaSession(true, get().currentAudio, get().currentEpisode, get().currentTime, get().duration, get().playbackRate);
   },
 
@@ -1982,8 +2382,14 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ currentTime: clamped, isSeeking: true });
 
     if (seekDebounceTimer) clearTimeout(seekDebounceTimer);
+    if (sleepFadeMode === 'end_of_episode') {
+      clearSleepFadeState(true);
+    }
     seekDebounceTimer = setTimeout(() => {
       set({ isSeeking: false });
+      if (get().sleepTimerMode === 'end_of_episode') {
+        syncEndOfEpisodeSleepFade();
+      }
     }, 1200);
 
     const absoluteTarget = (currentEpisode.startSeconds || 0) + clamped;
@@ -2074,6 +2480,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         state.duration,
         numRate
       );
+      if (state.sleepTimerMode === 'end_of_episode') {
+        syncEndOfEpisodeSleepFade();
+      }
       return;
     }
 
@@ -2082,6 +2491,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       confirmedPlaybackRate: rateCoordinator.getConfirmedRate(),
       rateSyncStatus: rateCoordinator.getSyncStatus(),
     });
+    if (state.sleepTimerMode === 'end_of_episode') {
+      syncEndOfEpisodeSleepFade();
+    }
   },
 
   syncUserPlaybackRate: (userId?: number | string | null) => {
@@ -2147,15 +2559,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   setSleepTimer: (minutes: number | null) => {
-    if (sleepTimeout) {
-      clearTimeout(sleepTimeout);
-      sleepTimeout = null;
-    }
-    if (sleepFadeTimer) {
-      clearInterval(sleepFadeTimer);
-      sleepFadeTimer = null;
-    }
-    stopBackgroundSleepTimer();
+    clearAllSleepTimers(true);
 
     if (!minutes || minutes <= 0) {
       set({ sleepTimerMode: null, sleepTimerMinutes: null, sleepTimerEndTimestamp: null });
@@ -2177,20 +2581,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       localStorage.setItem('wavelink_sleep_timer_end', String(endTimestamp));
     }
 
-    sleepTimeout = setTimeout(expireSleepTimerNow, minutes * 60 * 1000);
-    startBackgroundSleepTimer(endTimestamp, expireSleepTimerNow);
+    scheduleDurationSleepTimer(endTimestamp);
   },
 
   setSleepTimerEndOfEpisode: () => {
-    if (sleepTimeout) {
-      clearTimeout(sleepTimeout);
-      sleepTimeout = null;
-    }
-    if (sleepFadeTimer) {
-      clearInterval(sleepFadeTimer);
-      sleepFadeTimer = null;
-    }
-    stopBackgroundSleepTimer();
+    clearAllSleepTimers(true);
+    endOfEpisodeFadeWindowMs = SLEEP_FADE_DURATION_MS;
 
     if (typeof localStorage !== 'undefined') {
       localStorage.removeItem('wavelink_sleep_timer_end');
@@ -2202,6 +2598,39 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       sleepTimerMinutes: null,
       sleepTimerEndTimestamp: null,
     });
+    const st = get();
+    if (st.currentEpisode && st.duration > 0) {
+      const rate = Math.max(0.25, st.playbackRate || 1);
+      const startSec = st.currentEpisode.startSeconds || 0;
+      const endSec = st.currentEpisode.endSeconds || startSec + st.duration;
+      const absNow = isStreamEngineActive(st)
+        ? htmlAudioEngine.getTime()
+        : startSec + Math.max(0, st.currentTime || 0);
+      const remMs = ((Math.max(startSec, endSec - 0.5) - absNow) / rate) * 1000;
+      if (remMs > 0 && remMs < SLEEP_FADE_DURATION_MS) {
+        endOfEpisodeFadeWindowMs = Math.max(100, remMs);
+      }
+    }
+    syncEndOfEpisodeSleepFade();
+  },
+
+  checkSleepTimer: () => {
+    const store = get();
+    if (store.sleepTimerMode === 'duration' && store.sleepTimerEndTimestamp) {
+      const remainingMs = store.sleepTimerEndTimestamp - Date.now();
+      if (remainingMs <= 0) {
+        expireSleepTimerNow();
+        return true;
+      }
+      if (remainingMs <= SLEEP_FADE_DURATION_MS && store.isPlaying && !store.isExplicitlyPaused) {
+        startDurationSleepFade(store.sleepTimerEndTimestamp, remainingMs);
+      }
+      return false;
+    }
+    if (store.sleepTimerMode === 'end_of_episode') {
+      syncEndOfEpisodeSleepFade();
+    }
+    return false;
   },
 
   close: () => {
@@ -2238,16 +2667,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     stopPolling();
     stopHeartbeat();
     stopBackgroundAudio();
-    stopBackgroundSleepTimer();
     stopMediaSessionKeeper();
-    if (sleepTimeout) {
-      clearTimeout(sleepTimeout);
-      sleepTimeout = null;
-    }
-    if (sleepFadeTimer) {
-      clearInterval(sleepFadeTimer);
-      sleepFadeTimer = null;
-    }
+    clearAllSleepTimers(true);
     if (seekDebounceTimer) {
       clearTimeout(seekDebounceTimer);
       seekDebounceTimer = null;
@@ -2294,16 +2715,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     stopPolling();
     stopHeartbeat();
     stopBackgroundAudio();
-    stopBackgroundSleepTimer();
     stopMediaSessionKeeper();
-    if (sleepTimeout) {
-      clearTimeout(sleepTimeout);
-      sleepTimeout = null;
-    }
-    if (sleepFadeTimer) {
-      clearInterval(sleepFadeTimer);
-      sleepFadeTimer = null;
-    }
+    clearAllSleepTimers(true);
     if (seekDebounceTimer) {
       clearTimeout(seekDebounceTimer);
       seekDebounceTimer = null;
@@ -2349,15 +2762,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     saveProgressFor(currentAudio, currentEpisode, duration, duration);
 
     if (state.sleepTimerMode === 'end_of_episode') {
-      if (sleepTimeout) {
-        clearTimeout(sleepTimeout);
-        sleepTimeout = null;
-      }
-      if (sleepFadeTimer) {
-        clearInterval(sleepFadeTimer);
-        sleepFadeTimer = null;
-      }
-      stopBackgroundSleepTimer();
+      clearAllSleepTimers(true);
       if (typeof localStorage !== 'undefined') {
         localStorage.removeItem('wavelink_sleep_timer_end');
         localStorage.removeItem('wavelink_sleep_timer_mode');
@@ -2368,6 +2773,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         sleepTimerEndTimestamp: null,
       });
       get().pause();
+      restoreUserEngineVolumeAfterPause();
       // Giữ currentTime = duration trên tập vừa hết để lần bấm Phát/Nghe tiếp chuyển sang tập sau thay vì reset về 0
       set({
         currentTime: duration,
@@ -2611,6 +3017,7 @@ htmlAudioEngine.on('time', (absTime, mediaDur) => {
     }
   }
 
+  syncEndOfEpisodeSleepFade(absTime, mediaDur);
   checkStreamEpisodeBoundary(absTime, mediaDur);
 });
 
@@ -2792,12 +3199,7 @@ function onWorkerMediaTick() {
 
   pingBackgroundAudioKeepalive();
 
-  if (
-    store.sleepTimerMode !== 'end_of_episode' &&
-    store.sleepTimerEndTimestamp &&
-    Date.now() >= store.sleepTimerEndTimestamp
-  ) {
-    expireSleepTimerNow();
+  if (store.checkSleepTimer()) {
     return;
   }
 
@@ -2956,13 +3358,8 @@ function pollIntervalHandler() {
     return;
   }
 
-  // Kiểm tra sleep timer theo mốc thời gian tuyệt đối
-  if (
-    store.sleepTimerMode !== 'end_of_episode' &&
-    store.sleepTimerEndTimestamp &&
-    Date.now() >= store.sleepTimerEndTimestamp
-  ) {
-    expireSleepTimerNow();
+  // Kiểm tra sleep timer theo mốc thời gian tuyệt đối & fade cuối giờ ngủ
+  if (store.checkSleepTimer()) {
     return;
   }
 
@@ -3184,10 +3581,12 @@ function patchCachedAudioProgress(
   episode: Episode,
   currentTime: number,
   percent: number,
+  overallPercent: number,
   isCompleted: boolean,
   resetCompleted = false
 ) {
   try {
+    const isAudioCompleted = overallPercent >= 98;
     const applyPatch = (old: AudioItem | null | undefined): AudioItem | null | undefined => {
       if (!old || String(old.id) !== String(audio.id)) return old;
       const updatedEpisodes = Array.isArray(old.episodes)
@@ -3205,7 +3604,8 @@ function patchCachedAudioProgress(
       return {
         ...old,
         lastPositionSeconds: currentTime,
-        progressPercent: percent,
+        progressPercent: overallPercent,
+        completedAll: old.completedAll || isAudioCompleted,
         formattedPosition: formatTime(currentTime),
         currentEpisodeId: episode.id,
         currentEpisodeNumber: episode.episodeNumber,
@@ -3243,7 +3643,7 @@ function patchCachedAudioProgress(
             episodeTitle: episode.title,
             lastPositionSeconds: currentTime,
             formattedPosition: formatTime(currentTime),
-            progressPercent: percent,
+            progressPercent: overallPercent,
             createdAt: nowIso,
           };
         }
@@ -3262,7 +3662,7 @@ function patchCachedAudioProgress(
             episodeTitle: episode.title,
             lastPositionSeconds: currentTime,
             formattedPosition: formatTime(currentTime),
-            progressPercent: percent,
+            progressPercent: overallPercent,
             createdAt: nowIso,
           },
           ...updated,
@@ -3302,11 +3702,26 @@ function saveProgressFor(
 
   const dur = duration || episode.duration || (episode.endSeconds - episode.startSeconds) || 14400;
   const percent = Math.min(100, Math.round((currentTime / dur) * 100));
-  const isCompleted = percent >= 95;
+  const isCompleted = percent >= 98;
   const resetCompleted = Boolean(options?.allowResetToZero) && !isCompleted;
 
+  const totalAudioDur =
+    audio.totalDurationSeconds ||
+    (Array.isArray(audio.episodes) && audio.episodes.length > 0
+      ? Math.max(...audio.episodes.map((e) => e.endSeconds || 0))
+      : dur) ||
+    dur;
+  const absPos = Math.max(0, (episode.startSeconds || 0) + currentTime);
+  const overallPercent = Math.min(
+    100,
+    Math.round((absPos / Math.max(1, totalAudioDur)) * 10000) / 100
+  );
+
   audio.lastPositionSeconds = currentTime;
-  audio.progressPercent = percent;
+  audio.progressPercent = overallPercent;
+  if (overallPercent >= 98) {
+    audio.completedAll = true;
+  }
   audio.formattedPosition = formatTime(currentTime);
   audio.currentEpisodeId = episode.id;
   audio.currentEpisodeNumber = episode.episodeNumber;
@@ -3332,7 +3747,15 @@ function saveProgressFor(
   }
 
   saveLocalSnapshot(audio, episode, currentTime, dur, options);
-  patchCachedAudioProgress(audio, episode, currentTime, percent, isCompleted, resetCompleted);
+  patchCachedAudioProgress(
+    audio,
+    episode,
+    currentTime,
+    percent,
+    overallPercent,
+    isCompleted,
+    resetCompleted
+  );
 
   lastServerSaveAt = Date.now();
   lastServerSavedPos = currentTime;
@@ -3441,7 +3864,7 @@ function flushProgressWithKeepalive() {
     episodeId: currentEpisode.id,
     positionSeconds: livePos,
     progressPercent: percent,
-    completed: percent >= 95,
+    completed: percent >= 98,
   };
 
   try {

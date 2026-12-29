@@ -34,10 +34,16 @@ type BatchHistoryRequest struct {
 	Items []RecordHistoryRequest `json:"items" binding:"required"`
 }
 
+type BatchDeleteHistoryRequest struct {
+	AudioIDs []uint `json:"audioIds" binding:"required"`
+}
+
 func (h *Handler) RegisterRoutes(rg *gin.RouterGroup) {
 	rg.GET("/history", middleware.RequireAuth(), h.GetRecentHistory)
 	rg.POST("/history", middleware.RequireAuth(), h.RecordHistory)
 	rg.POST("/history/batch", middleware.RequireAuth(), h.BatchRecordHistory)
+	rg.POST("/history/batch-delete", middleware.RequireAuth(), h.BatchDeleteHistory)
+	rg.DELETE("/history", middleware.RequireAuth(), h.ClearAllHistory)
 }
 
 func (h *Handler) GetRecentHistory(c *gin.Context) {
@@ -90,7 +96,9 @@ func (h *Handler) GetRecentHistory(c *gin.Context) {
 	}
 
 	progByAudio := make(map[uint]domain.ListeningProgress)
+	progsByAudio := make(map[uint][]domain.ListeningProgress)
 	for _, p := range progs {
+		progsByAudio[p.AudioID] = append(progsByAudio[p.AudioID], p)
 		if _, exists := progByAudio[p.AudioID]; !exists {
 			progByAudio[p.AudioID] = p
 		}
@@ -211,8 +219,10 @@ func (h *Handler) GetRecentHistory(c *gin.Context) {
 
 	neededEpIDs := make([]uint, 0, len(pageAudioIDs))
 	for _, aID := range pageAudioIDs {
-		if p, ok := progByAudio[aID]; ok && p.EpisodeID > 0 {
-			neededEpIDs = append(neededEpIDs, p.EpisodeID)
+		for _, p := range progsByAudio[aID] {
+			if p.EpisodeID > 0 {
+				neededEpIDs = append(neededEpIDs, p.EpisodeID)
+			}
 		}
 	}
 	var episodes []domain.Episode
@@ -223,10 +233,20 @@ func (h *Handler) GetRecentHistory(c *gin.Context) {
 	}
 	epByID := make(map[uint]domain.Episode, len(episodes))
 	epFirstByAudio := make(map[uint]domain.Episode, len(pageAudioIDs))
+	epsByAudio := make(map[uint][]domain.Episode, len(pageAudioIDs))
 	for _, ep := range episodes {
 		epByID[ep.ID] = ep
+		epsByAudio[ep.AudioID] = append(epsByAudio[ep.AudioID], ep)
 		if ep.EpisodeNumber == 1 {
 			epFirstByAudio[ep.AudioID] = ep
+		}
+	}
+
+	var completedStates []domain.UserAudioState
+	completedAllMap := make(map[uint]bool)
+	if err := h.db.Where("user_id = ? AND audio_id IN ? AND completed_all = ?", userID, pageAudioIDs, true).Find(&completedStates).Error; err == nil {
+		for _, st := range completedStates {
+			completedAllMap[st.AudioID] = true
 		}
 	}
 
@@ -251,9 +271,15 @@ func (h *Handler) GetRecentHistory(c *gin.Context) {
 			startSec = firstEp.StartSeconds
 		}
 
-		// Tính thời gian đã nghe tích luỹ qua các tập:
-		// Ví dụ Tập 1 (4h) + Tập 2 (thời lượng nghe tập 2) -> cho đến Tập N+1
-		accumulatedDuration := startSec + prog.PositionSeconds
+		// Tính thời gian đã nghe tích luỹ qua các tập & % hoàn thành theo tổng thời lượng video gốc (>= 98% là xong)
+		overallPct, _, furthestSec := logic.CalculateOverallAudioProgress(audio, epsByAudio[aID], progsByAudio[aID])
+		if completedAllMap[aID] {
+			overallPct = 100
+		}
+		accumulatedDuration := furthestSec
+		if accumulatedDuration <= 0 {
+			accumulatedDuration = startSec + prog.PositionSeconds
+		}
 		if accumulatedDuration <= 0 && durMap[aID] > 0 {
 			accumulatedDuration = durMap[aID]
 		}
@@ -279,7 +305,7 @@ func (h *Handler) GetRecentHistory(c *gin.Context) {
 			CurrentEpisodeTitle:   epTitle,
 			LastPositionSeconds:   prog.PositionSeconds,
 			DurationSeconds:       prog.DurationSeconds,
-			ProgressPercent:       prog.ProgressPercent,
+			ProgressPercent:       overallPct,
 			FormattedPosition:     logic.FormatTime(prog.PositionSeconds),
 			TotalDurationListened: accumulatedDuration,
 			LastListenedAt:        lastTime,
@@ -366,4 +392,73 @@ func (h *Handler) BatchRecordHistory(c *gin.Context) {
 	}
 
 	response.OK(c, gin.H{"count": len(records)}, nil)
+}
+
+// BatchDeleteHistory deletes listening progress, history, and completed state for selected audio IDs scoped to the caller.
+func (h *Handler) BatchDeleteHistory(c *gin.Context) {
+	userID := middleware.GetCurrentUserID(c)
+	var req BatchDeleteHistoryRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Danh sách audio cần xóa không hợp lệ")
+		return
+	}
+
+	seen := make(map[uint]struct{}, len(req.AudioIDs))
+	uniqueIDs := make([]uint, 0, len(req.AudioIDs))
+	for _, id := range req.AudioIDs {
+		if id == 0 {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+
+	if len(uniqueIDs) == 0 {
+		response.BadRequest(c, "Vui lòng chọn ít nhất 1 audio để xóa")
+		return
+	}
+
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ? AND audio_id IN ?", userID, uniqueIDs).Delete(&domain.ListeningProgress{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ? AND audio_id IN ?", userID, uniqueIDs).Delete(&domain.ListeningHistory{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ? AND audio_id IN ?", userID, uniqueIDs).Delete(&domain.UserAudioState{}).Error; err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		response.Internal(c, "Không thể xóa lịch sử nghe: "+err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"deletedCount": len(uniqueIDs), "audioIds": uniqueIDs}, nil)
+}
+
+// ClearAllHistory removes all listening progress, history, and completed states for the caller.
+func (h *Handler) ClearAllHistory(c *gin.Context) {
+	userID := middleware.GetCurrentUserID(c)
+
+	if err := h.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", userID).Delete(&domain.ListeningProgress{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&domain.ListeningHistory{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&domain.UserAudioState{}).Error; err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
+		response.Internal(c, "Không thể xóa toàn bộ lịch sử nghe: "+err.Error())
+		return
+	}
+
+	response.OK(c, gin.H{"cleared": true}, nil)
 }

@@ -147,10 +147,17 @@ func TestCalculateProgress(t *testing.T) {
 		}
 	})
 
-	t.Run("Near completion (96%) -> Completed = true", func(t *testing.T) {
+	t.Run("96% is not completed under 98% threshold", func(t *testing.T) {
 		res := logic.CalculateProgress(13850, 14400) // ~96.18%
+		if res.Completed {
+			t.Fatalf("Expected completed=false for 96%% under 98%% threshold, got %+v", res)
+		}
+	})
+
+	t.Run("At or above 98% -> Completed = true", func(t *testing.T) {
+		res := logic.CalculateProgress(14112, 14400) // 98.00%
 		if !res.Completed {
-			t.Fatalf("Expected completed=true for 96%%, got %+v", res)
+			t.Fatalf("Expected completed=true for 98%%, got %+v", res)
 		}
 	})
 
@@ -160,6 +167,41 @@ func TestCalculateProgress(t *testing.T) {
 			t.Fatalf("Expected clamping to 14400 and 100%%, got %+v", res)
 		}
 	})
+}
+
+func TestCalculateOverallAudioProgress_70HourVideo(t *testing.T) {
+	audio := domain.Audio{
+		ID:                   70,
+		Title:                "Truyện Dài 70 Tiếng",
+		TotalDurationSeconds: 70 * 3600, // 252000s
+	}
+	ep1 := domain.Episode{ID: 1, AudioID: 70, EpisodeNumber: 1, StartSeconds: 0, EndSeconds: 14400, DurationSeconds: 14400}
+	ep18 := domain.Episode{ID: 18, AudioID: 70, EpisodeNumber: 18, StartSeconds: 68 * 3600, EndSeconds: 70 * 3600, DurationSeconds: 7200}
+	episodes := []domain.Episode{ep1, ep18}
+
+	// Finishing Episode 1 (4h / 70h = 5.71%) must NOT complete the 70-hour video
+	pct1, done1, sec1 := logic.CalculateOverallAudioProgress(audio, episodes, []domain.ListeningProgress{
+		{AudioID: 70, EpisodeID: 1, PositionSeconds: 14400, DurationSeconds: 14400, ProgressPercent: 100, Completed: true},
+	})
+	if done1 || pct1 != 5.71 || sec1 != 14400 {
+		t.Fatalf("Expected 5.71%% not completed after Ep 1, got pct=%.2f done=%v sec=%d", pct1, done1, sec1)
+	}
+
+	// Reaching 68h35m (246900 / 252000 = 97.98%) is still NOT completed
+	pctNear, doneNear, _ := logic.CalculateOverallAudioProgress(audio, episodes, []domain.ListeningProgress{
+		{AudioID: 70, EpisodeID: 18, PositionSeconds: 2100, DurationSeconds: 7200, ProgressPercent: 29.17},
+	})
+	if doneNear || pctNear >= 98.0 {
+		t.Fatalf("Expected <98%% not completed at 68h35m, got pct=%.2f done=%v", pctNear, doneNear)
+	}
+
+	// Reaching 68h36m (246960 / 252000 = 98.00%) IS completed
+	pctDone, doneDone, secDone := logic.CalculateOverallAudioProgress(audio, episodes, []domain.ListeningProgress{
+		{AudioID: 70, EpisodeID: 18, PositionSeconds: 2160, DurationSeconds: 7200, ProgressPercent: 30.0},
+	})
+	if !doneDone || pctDone != 98.0 || secDone != 246960 {
+		t.Fatalf("Expected 98.00%% completed at 68h36m, got pct=%.2f done=%v sec=%d", pctDone, doneDone, secDone)
+	}
 }
 
 func TestPolicyEngine(t *testing.T) {

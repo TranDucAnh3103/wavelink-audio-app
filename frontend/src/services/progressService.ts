@@ -3,7 +3,10 @@ import { ProgressPayload } from '@/types';
 import { localDb } from './localDb';
 import { formatTime } from '@/lib/utils';
 import { guestSessionService } from './guestSessionService';
-import { markLocalProgressServerSynced } from '@/lib/progressSnapshot';
+import {
+  markLocalProgressServerSynced,
+  removeLocalProgressSnapshots,
+} from '@/lib/progressSnapshot';
 
 const OFFLINE_QUEUE_KEY = 'offline_progress_queue';
 
@@ -39,7 +42,6 @@ export const progressService = {
       const audio = db.audios.find((a) => String(a.id) === String(payload.audioId));
       if (audio) {
         audio.lastPositionSeconds = payload.positionSeconds;
-        audio.progressPercent = Math.min(100, Math.round(payload.progressPercent));
         audio.formattedPosition = formatTime(payload.positionSeconds);
         audio.currentEpisodeId = payload.episodeId;
         const ep = audio.episodes?.find((e) => String(e.id) === String(payload.episodeId));
@@ -49,10 +51,17 @@ export const progressService = {
           ep.completed =
             payload.completed !== undefined
               ? Boolean(payload.completed)
-              : payload.progressPercent >= 95;
+              : payload.progressPercent >= 98;
           audio.currentEpisodeNumber = ep.episodeNumber;
           audio.currentEpisodeTitle = ep.title;
         }
+        const totalDur = audio.totalDurationSeconds || ep?.duration || 0;
+        const overallPct =
+          totalDur > 0
+            ? Math.min(100, Math.round((((ep?.startSeconds || 0) + payload.positionSeconds) / totalDur) * 10000) / 100)
+            : Math.min(100, Math.round(payload.progressPercent));
+        audio.progressPercent = overallPct;
+        if (overallPct >= 98) audio.completedAll = true;
         localDb.save();
       }
       return;
@@ -78,17 +87,23 @@ export const progressService = {
     const audio = db.audios.find((a) => String(a.id) === String(payload.audioId));
     if (audio) {
       audio.lastPositionSeconds = payload.positionSeconds;
-      audio.progressPercent = Math.min(100, Math.round(payload.progressPercent));
       audio.formattedPosition = formatTime(payload.positionSeconds);
       audio.currentEpisodeId = payload.episodeId;
       const ep = audio.episodes?.find((e) => String(e.id) === String(payload.episodeId));
       if (ep) {
         ep.positionSeconds = payload.positionSeconds;
         ep.progressPercent = Math.min(100, Math.round(payload.progressPercent));
-        if (payload.progressPercent >= 95) ep.completed = true;
+        if (payload.progressPercent >= 98) ep.completed = true;
         audio.currentEpisodeNumber = ep.episodeNumber;
         audio.currentEpisodeTitle = ep.title;
       }
+      const totalDur = audio.totalDurationSeconds || ep?.duration || 0;
+      const overallPct =
+        totalDur > 0
+          ? Math.min(100, Math.round((((ep?.startSeconds || 0) + payload.positionSeconds) / totalDur) * 10000) / 100)
+          : Math.min(100, Math.round(payload.progressPercent));
+      audio.progressPercent = overallPct;
+      if (overallPct >= 98) audio.completedAll = true;
       localDb.save();
     }
   },
@@ -173,6 +188,7 @@ export const progressService = {
       await axiosClient.delete(`/progress/${audioId}`);
     }
     guestSessionService.removeGuestAudioData(audioId);
+    removeLocalProgressSnapshots([audioId]);
 
     if (typeof localStorage !== 'undefined') {
       try {
@@ -180,6 +196,39 @@ export const progressService = {
         if (qStr) {
           const q: ProgressPayload[] = JSON.parse(qStr);
           const filtered = q.filter((item) => String(item.audioId) !== String(audioId));
+          localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(filtered));
+        }
+      } catch {}
+    }
+  },
+
+  async removeBatchAudioProgressAndHistory(
+    audioIds: Array<number | string>,
+    isLive = true
+  ): Promise<void> {
+    const uniqueIds = Array.from(
+      new Set(
+        audioIds
+          .map((id) => Number(id))
+          .filter((num) => Number.isFinite(num) && num > 0)
+      )
+    );
+    if (uniqueIds.length === 0) return;
+
+    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('auth_token') : null;
+    if (token && isLive) {
+      await axiosClient.post('/history/batch-delete', { audioIds: uniqueIds });
+    }
+    guestSessionService.removeGuestAudioDataBatch(uniqueIds);
+    removeLocalProgressSnapshots(uniqueIds);
+
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const idSet = new Set(uniqueIds.map((id) => String(id)));
+        const qStr = localStorage.getItem(OFFLINE_QUEUE_KEY);
+        if (qStr) {
+          const q: ProgressPayload[] = JSON.parse(qStr);
+          const filtered = q.filter((item) => !idSet.has(String(item.audioId)));
           localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(filtered));
         }
       } catch {}

@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { usePlayerStore } from '@/stores/playerStore';
 import { rateCoordinator } from '@/lib/playbackRateCoordinator';
 import { toast } from '@/components/ui/Toast';
-import { startBackgroundAudio, stopBackgroundAudio } from '@/lib/backgroundAudioKeeper';
+import { startBackgroundAudio } from '@/lib/backgroundAudioKeeper';
 
 export const YouTubeEngineHost: React.FC = () => {
   const setYtInstance = usePlayerStore((s) => s.setYtInstance);
@@ -265,23 +265,7 @@ export const YouTubeEngineHost: React.FC = () => {
       if (store.activeEngine !== 'youtube') return;
 
       // Kiểm tra ngay sleep timer khi app hiển thị lại hoặc chuyển trạng thái
-      if (
-        store.sleepTimerMode !== 'end_of_episode' &&
-        store.sleepTimerEndTimestamp &&
-        Date.now() >= store.sleepTimerEndTimestamp
-      ) {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.removeItem('wavelink_sleep_timer_end');
-          localStorage.removeItem('wavelink_sleep_timer_mode');
-        }
-        usePlayerStore.setState({
-          sleepTimerMode: null,
-          sleepTimerMinutes: null,
-          sleepTimerEndTimestamp: null,
-        });
-        store.pause();
-        stopBackgroundAudio();
-        toast.info('Đã tự động tắt audio theo hẹn giờ ngủ.');
+      if (store.checkSleepTimer()) {
         return;
       }
 
@@ -325,23 +309,7 @@ export const YouTubeEngineHost: React.FC = () => {
       const store = usePlayerStore.getState();
       if (store.activeEngine !== 'youtube') return;
 
-      if (
-        store.sleepTimerMode !== 'end_of_episode' &&
-        store.sleepTimerEndTimestamp &&
-        Date.now() >= store.sleepTimerEndTimestamp
-      ) {
-        if (typeof localStorage !== 'undefined') {
-          localStorage.removeItem('wavelink_sleep_timer_end');
-          localStorage.removeItem('wavelink_sleep_timer_mode');
-        }
-        usePlayerStore.setState({
-          sleepTimerMode: null,
-          sleepTimerMinutes: null,
-          sleepTimerEndTimestamp: null,
-        });
-        store.pause();
-        stopBackgroundAudio();
-        toast.info('Đã tự động tắt audio theo hẹn giờ ngủ.');
+      if (store.checkSleepTimer()) {
         return;
       }
 

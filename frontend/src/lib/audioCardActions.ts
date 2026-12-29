@@ -43,7 +43,7 @@ export function resolveCardSwipeActions(params: {
   const statusUpper = String(audio.status || 'ACTIVE').toUpperCase();
   const isPrivate = statusUpper === 'PRIVATE';
   const isAdminHidden = statusUpper === 'HIDDEN';
-  const isCompleted = Boolean(audio.completedAll || (audio.progressPercent ?? 0) >= 100);
+  const isCompleted = Boolean(audio.completedAll || (audio.progressPercent ?? 0) >= 98);
 
   const editAction: CardQuickAction = {
     key: 'edit',
