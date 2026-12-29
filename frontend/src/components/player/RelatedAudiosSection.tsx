@@ -33,7 +33,6 @@ const FILTER_OPTIONS: Array<{ mode: RelatedFilterMode; label: string }> = [
 
 export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ currentAudio }) => {
   const sectionRef = useRef<HTMLElement | null>(null);
-  const triggerRef = useRef<HTMLDivElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
 
   const [isNearViewport, setIsNearViewport] = useState<boolean>(
@@ -44,7 +43,7 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
 
   useEffect(() => {
     if (isNearViewport || typeof IntersectionObserver === 'undefined') return;
-    const target = triggerRef.current;
+    const target = sectionRef.current;
     if (!target) {
       setIsNearViewport(true);
       return;
@@ -56,7 +55,7 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
           observer.disconnect();
         }
       },
-      { rootMargin: '300px 0px' }
+      { rootMargin: '400px 0px' }
     );
     observer.observe(target);
     return () => observer.disconnect();
@@ -72,10 +71,11 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
     isNearViewport &&
     (!isLive || serverRelatedQuery.isError || serverRelatedQuery.data === null);
 
-  const { data: fallbackAudios = [] } = useAudios(
+  const fallbackCatalogQuery = useAudios(
     { all: true, fields: 'catalog' },
     { enabled: shouldUseFallbackCatalog }
   );
+  const fallbackAudios = fallbackCatalogQuery.data ?? [];
 
   const allMatches = useMemo(() => {
     if (Array.isArray(serverRelatedQuery.data)) {
@@ -83,6 +83,12 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
     }
     return getRelatedAudios(currentAudio, fallbackAudios);
   }, [serverRelatedQuery.data, currentAudio, fallbackAudios]);
+
+  const isLoadingRelated =
+    allMatches.length === 0 &&
+    (!isNearViewport ||
+      (isLive && serverRelatedQuery.isLoading) ||
+      (shouldUseFallbackCatalog && fallbackCatalogQuery.isLoading));
 
   const countsByMode = useMemo(() => {
     const counts: Record<RelatedFilterMode, number> = {
@@ -131,18 +137,17 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
     }
   }, [activeFilter]);
 
-  if (!isNearViewport) {
-    return <div ref={triggerRef} className="h-4 w-full" aria-hidden="true" />;
-  }
-
-  if (allMatches.length === 0) {
-    return null;
-  }
-
   const visibleMatches = filteredMatches.slice(0, visibleCount);
   const remainingCount = Math.max(0, filteredMatches.length - visibleCount);
 
+  const ensureLoaded = () => {
+    if (!isNearViewport) {
+      setIsNearViewport(true);
+    }
+  };
+
   const loadMoreBatch = () => {
+    ensureLoaded();
     setVisibleCount((prev) =>
       prev < filteredMatches.length
         ? Math.min(filteredMatches.length, prev + RELATED_BATCH_SIZE)
@@ -151,6 +156,7 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
   };
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    ensureLoaded();
     const el = e.currentTarget;
     if (el.scrollLeft + el.clientWidth >= el.scrollWidth - 160 && remainingCount > 0) {
       loadMoreBatch();
@@ -158,6 +164,7 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
   };
 
   const handleScrollByDirection = (direction: 'left' | 'right') => {
+    ensureLoaded();
     const el = scrollerRef.current;
     if (!el) {
       if (direction === 'right' && remainingCount > 0) loadMoreBatch();
@@ -198,9 +205,11 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
           <h2 className="font-comic font-extrabold text-sm sm:text-base uppercase text-[var(--ink-primary)] tracking-tight truncate">
             Audio Liên Quan
           </h2>
-          <span className="badge-comic badge-comic-yellow text-[10px] font-black shrink-0">
-            {filteredMatches.length} bộ
-          </span>
+          {!isLoadingRelated && filteredMatches.length > 0 && (
+            <span className="badge-comic badge-comic-yellow text-[10px] font-black shrink-0">
+              {filteredMatches.length} bộ
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -226,48 +235,71 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
       </div>
 
       {/* Filter pills */}
-      <div
-        role="tablist"
-        aria-label="Lọc audio liên quan"
-        className="flex items-center gap-1.5 overflow-x-auto flex-nowrap pb-1 no-scrollbar"
-        onTouchStart={(e) => e.stopPropagation()}
-        onTouchMove={(e) => e.stopPropagation()}
-        onTouchEnd={(e) => e.stopPropagation()}
-      >
-        {FILTER_OPTIONS.filter((opt) => opt.mode === 'all' || countsByMode[opt.mode] > 0).map(
-          (opt) => {
-            const isActive = activeFilter === opt.mode;
-            return (
-              <button
-                key={opt.mode}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => setActiveFilter(opt.mode)}
-                className={`px-2.5 py-1 rounded-lg border-2 text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                  isActive
-                    ? 'bg-[#FFE600] text-[#111113] border-[#111113] shadow-comic-sm'
-                    : 'bg-[var(--surface-elevated)] text-[var(--ink-secondary)] border-[var(--border-ink)] hover:bg-[var(--surface-muted)]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            );
-          }
-        )}
-      </div>
+      {!isLoadingRelated && allMatches.length > 0 && (
+        <div
+          role="tablist"
+          aria-label="Lọc audio liên quan"
+          className="flex items-center gap-1.5 overflow-x-auto flex-nowrap pb-1 no-scrollbar"
+          onTouchStart={(e) => e.stopPropagation()}
+          onTouchMove={(e) => e.stopPropagation()}
+          onTouchEnd={(e) => e.stopPropagation()}
+        >
+          {FILTER_OPTIONS.filter((opt) => opt.mode === 'all' || countsByMode[opt.mode] > 0).map(
+            (opt) => {
+              const isActive = activeFilter === opt.mode;
+              return (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActiveFilter(opt.mode)}
+                  className={`px-2.5 py-1 rounded-lg border-2 text-[11px] font-extrabold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    isActive
+                      ? 'bg-[#FFE600] text-[#111113] border-[#111113] shadow-comic-sm'
+                      : 'bg-[var(--surface-elevated)] text-[var(--ink-secondary)] border-[var(--border-ink)] hover:bg-[var(--surface-muted)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            }
+          )}
+        </div>
+      )}
 
-      {/* Horizontal Batch-10 Scroller */}
+      {/* Horizontal Batch-10 Scroller (always reserves height with skeleton while loading) */}
       <div
         ref={scrollerRef}
         data-testid="related-audios-scroller"
         onScroll={handleScroll}
-        onTouchStart={(e) => e.stopPropagation()}
+        onTouchStart={(e) => {
+          ensureLoaded();
+          e.stopPropagation();
+        }}
         onTouchMove={(e) => e.stopPropagation()}
         onTouchEnd={(e) => e.stopPropagation()}
         className="flex overflow-x-auto gap-3.5 py-1 px-0.5 pb-2 no-scrollbar flex-nowrap"
       >
-        {visibleMatches.map((match: RelatedAudioMatch) => {
+        {isLoadingRelated ? (
+          Array.from({ length: 5 }).map((_, idx) => (
+            <div
+              key={`related-skeleton-${idx}`}
+              data-testid="related-audio-skeleton"
+              aria-hidden="true"
+              className="w-44 sm:w-48 shrink-0 card-comic p-2.5 flex flex-col gap-2 bg-[var(--surface-card)]"
+            >
+              <div className="w-full aspect-[16/10] rounded-lg border-2 border-[var(--border-ink)]/20 bg-[var(--surface-muted)]" />
+              <div className="h-3.5 w-4/5 rounded bg-[var(--surface-muted)]" />
+              <div className="h-3 w-3/5 rounded bg-[var(--surface-muted)]" />
+            </div>
+          ))
+        ) : allMatches.length === 0 ? (
+          <div className="w-full py-6 text-center text-xs font-semibold text-[var(--ink-muted)]">
+            Chưa tìm thấy audio liên quan cho truyện này.
+          </div>
+        ) : (
+          visibleMatches.map((match: RelatedAudioMatch) => {
           const item = match.audio;
           const badgeClass =
             match.primaryLabel === 'Cùng bộ' || match.primaryLabel === 'Cùng tác giả'
@@ -349,9 +381,10 @@ export const RelatedAudiosSection: React.FC<RelatedAudiosSectionProps> = ({ curr
               </div>
             </Link>
           );
-        })}
+        })
+        )}
 
-        {remainingCount > 0 && (
+        {!isLoadingRelated && remainingCount > 0 && (
           <button
             type="button"
             onClick={loadMoreBatch}

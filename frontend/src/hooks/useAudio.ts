@@ -294,6 +294,8 @@ export function useMarkAudioCompleted() {
       queryClient.invalidateQueries({ queryKey: ['audios'] });
       queryClient.invalidateQueries({ queryKey: ['audios', 'home-summary'] });
       queryClient.invalidateQueries({ queryKey: ['audio', audioId] });
+      queryClient.invalidateQueries({ queryKey: ['audio', String(audioId)] });
+      queryClient.invalidateQueries({ queryKey: ['recent-history'] });
       queryClient.invalidateQueries({ queryKey: ['history'] });
     },
   });
@@ -311,7 +313,30 @@ export function useRemoveFromListeningHistory() {
       queryClient.invalidateQueries({ queryKey: ['audios'] });
       queryClient.invalidateQueries({ queryKey: ['audios', 'home-summary'] });
       queryClient.invalidateQueries({ queryKey: ['audio', audioId] });
+      queryClient.invalidateQueries({ queryKey: ['audio', String(audioId)] });
+      queryClient.invalidateQueries({ queryKey: ['recent-history'] });
       queryClient.invalidateQueries({ queryKey: ['history'] });
+    },
+  });
+}
+
+export function useRemoveBatchFromListeningHistory() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (audioIds: Array<number | string>) => {
+      const { isLive } = useAuthStore.getState();
+      return api.progress.removeBatchAudioProgressAndHistory(audioIds, isLive);
+    },
+    onSuccess: (_, audioIds) => {
+      queryClient.invalidateQueries({ queryKey: ['audios'] });
+      queryClient.invalidateQueries({ queryKey: ['audios', 'home-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['recent-history'] });
+      queryClient.invalidateQueries({ queryKey: ['history'] });
+      audioIds.forEach((audioId) => {
+        queryClient.invalidateQueries({ queryKey: ['audio', audioId] });
+        queryClient.invalidateQueries({ queryKey: ['audio', String(audioId)] });
+      });
     },
   });
 }

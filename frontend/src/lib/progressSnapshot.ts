@@ -132,7 +132,7 @@ export function saveLocalProgressSnapshot(
         positionSeconds: finalPos,
         duration: safeDuration,
         progressPercent: computedPercent,
-        completed: computedPercent >= 95,
+        completed: computedPercent >= 98,
         updatedAt: snapshot.updatedAt || Date.now(),
       };
     }
@@ -231,7 +231,7 @@ export function readLocalEpisodeProgressSnapshot(
       positionSeconds: snap.positionSeconds,
       duration: snap.duration,
       progressPercent: snap.progressPercent,
-      completed: (snap.progressPercent || 0) >= 95,
+      completed: (snap.progressPercent || 0) >= 98,
       updatedAt: snap.updatedAt,
     };
   }
@@ -249,6 +249,25 @@ export function clearAllLocalProgressSnapshots(): void {
       }
     }
     keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch {}
+}
+
+export function removeLocalProgressSnapshots(audioIds: Array<number | string>): void {
+  if (typeof localStorage === 'undefined' || !Array.isArray(audioIds) || audioIds.length === 0) {
+    return;
+  }
+  const idSet = new Set(audioIds.map((id) => String(id)));
+  try {
+    idSet.forEach((id) => {
+      localStorage.removeItem(`${LOCAL_PROGRESS_PREFIX}${id}`);
+    });
+    const rawLast = localStorage.getItem(LAST_PLAYBACK_SESSION_KEY);
+    if (rawLast) {
+      const parsed = JSON.parse(rawLast) as { audio?: { id?: number | string } };
+      if (parsed?.audio?.id !== undefined && idSet.has(String(parsed.audio.id))) {
+        localStorage.removeItem(LAST_PLAYBACK_SESSION_KEY);
+      }
+    }
   } catch {}
 }
 
@@ -302,7 +321,7 @@ export function reconcileAudioWithLocalSnapshot(audio: AudioItem): {
               ...ep,
               positionSeconds: clampedPos,
               progressPercent: percent,
-              completed: percent >= 95,
+              completed: percent >= 98,
             };
           }
           const savedEp = snapshot.episodesById?.[String(ep.id)];

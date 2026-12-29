@@ -8,8 +8,51 @@ import (
 )
 
 const (
-	CompletionThresholdPercent = 95.0
+	CompletionThresholdPercent = 98.0
 )
+
+// CalculateOverallAudioProgress tính % hoàn thành và trạng thái "Đã xong" theo tổng thời lượng video gốc (>= 98%).
+func CalculateOverallAudioProgress(audio domain.Audio, episodes []domain.Episode, progresses []domain.ListeningProgress) (float64, bool, int) {
+	totalDuration := audio.TotalDurationSeconds
+	if totalDuration <= 0 {
+		for _, ep := range episodes {
+			if ep.EndSeconds > totalDuration {
+				totalDuration = ep.EndSeconds
+			}
+		}
+	}
+	if totalDuration <= 0 {
+		totalDuration = 14400
+	}
+
+	epByID := make(map[uint]domain.Episode, len(episodes))
+	for _, ep := range episodes {
+		epByID[ep.ID] = ep
+	}
+
+	furthest := 0
+	for _, p := range progresses {
+		pos := p.PositionSeconds
+		if ep, ok := epByID[p.EpisodeID]; ok {
+			pos = ep.StartSeconds + p.PositionSeconds
+		}
+		if pos > furthest {
+			furthest = pos
+		}
+	}
+	if furthest < 0 {
+		furthest = 0
+	} else if furthest > totalDuration {
+		furthest = totalDuration
+	}
+
+	percent := math.Round((float64(furthest)/float64(totalDuration))*10000) / 100
+	if percent > 100.0 {
+		percent = 100.0
+	}
+
+	return percent, percent >= CompletionThresholdPercent, furthest
+}
 
 // CalculateProgress tính toán phần trăm hoàn thành và giới hạn biên chuẩn xác
 func CalculateProgress(positionSec int, durationSec int) domain.ProgressResult {

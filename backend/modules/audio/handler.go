@@ -459,18 +459,30 @@ func (h *Handler) ListAudios(c *gin.Context) {
 	}
 
 	// Lọc trạng thái tại tầng SQL (Triệt tiêu việc duyệt vòng lặp trên RAM và chống nhân bản bản ghi)
+	// Trạng thái "Đã xong" tính theo >= 98% tổng thời lượng video gốc (hoặc user đánh dấu completed_all = 1).
+	const overallCompletedSQL = `(
+		youtube_videos.id IN (SELECT audio_id FROM user_audio_states WHERE user_id = ? AND completed_all = 1)
+		OR EXISTS (
+			SELECT 1 FROM listening_progress lp
+			INNER JOIN episodes ep ON ep.id = lp.episode_id
+			WHERE lp.user_id = ? AND lp.audio_id = youtube_videos.id
+			AND (ep.start_seconds + lp.position_seconds) * 100.0 >= (
+				CASE
+					WHEN youtube_videos.duration_seconds > 0 THEN youtube_videos.duration_seconds
+					ELSE COALESCE((SELECT MAX(e2.end_seconds) FROM episodes e2 WHERE e2.audio_id = youtube_videos.id), lp.duration_seconds)
+				END
+			) * 98.0
+		)
+	)`
 	if status == "favorite" && userID > 0 {
 		query = query.Where("youtube_videos.id IN (SELECT DISTINCT audio_id FROM favorites WHERE user_id = ?)", userID)
 	} else if status == "listening" && userID > 0 {
 		query = query.Where(
-			"youtube_videos.id IN (SELECT DISTINCT audio_id FROM listening_progress WHERE user_id = ? AND progress_percent > 0 AND (progress_percent < 95 OR completed = 0)) AND youtube_videos.id NOT IN (SELECT audio_id FROM user_audio_states WHERE user_id = ? AND completed_all = 1)",
-			userID, userID,
+			"youtube_videos.id IN (SELECT DISTINCT audio_id FROM listening_progress WHERE user_id = ? AND (position_seconds > 0 OR progress_percent > 0)) AND NOT "+overallCompletedSQL,
+			userID, userID, userID,
 		)
 	} else if status == "completed" && userID > 0 {
-		query = query.Where(
-			"(youtube_videos.id IN (SELECT audio_id FROM user_audio_states WHERE user_id = ? AND completed_all = 1) OR youtube_videos.id IN (SELECT DISTINCT audio_id FROM listening_progress WHERE user_id = ? AND (progress_percent >= 95 OR completed = 1)))",
-			userID, userID,
-		)
+		query = query.Where(overallCompletedSQL, userID, userID)
 	}
 
 	// Lọc theo người tải lên cụ thể (Hỗ trợ URL /library?userId=123 hoặc status=user_123)
@@ -786,17 +798,20 @@ func (h *Handler) ListAudios(c *gin.Context) {
 		}
 		fullEpisodes := epsForAudio
 
-		// Tính Resume State chuẩn xác theo UpdatedAt mới nhất
+		// Tính Resume State chuẩn xác theo UpdatedAt mới nhất và % hoàn thành theo tổng thời lượng video gốc (>= 98%)
 		resume := logic.CalculateResumeState(a, epsForAudio, progsForAudio)
+		overallPct, overallCompleted, _ := logic.CalculateOverallAudioProgress(a, epsForAudio, progsForAudio)
 		a.LastPositionSeconds = resume.LastPositionSeconds
-		a.ProgressPercent = resume.ProgressPercent
+		a.ProgressPercent = overallPct
 		a.FormattedPosition = resume.FormattedPosition
 		a.CurrentEpisodeID = resume.CurrentEpisodeID
 		a.CurrentEpisodeNumber = resume.CurrentEpisodeNumber
 		a.CurrentEpisodeTitle = resume.CurrentEpisodeTitle
-		if completedAllMap[a.ID] {
+		if completedAllMap[a.ID] || overallCompleted {
 			a.CompletedAll = true
-			a.ProgressPercent = 100
+			if completedAllMap[a.ID] {
+				a.ProgressPercent = 100
+			}
 		}
 
 		// fields=lite: chỉ trả tập đang nghe (đủ cho UI thẻ/hero), không trả toàn bộ episodes
@@ -1000,16 +1015,19 @@ func (h *Handler) GetAudioByID(c *gin.Context) {
 		audio.IsFavorite = favCount > 0
 	}
 
-	// Tính Resume State chuẩn xác bằng Pure Function
+	// Tính Resume State chuẩn xác bằng Pure Function và % hoàn thành theo tổng thời lượng video gốc (>= 98%)
 	resume := logic.CalculateResumeState(audio, episodes, progresses)
+	overallPct, overallCompleted, _ := logic.CalculateOverallAudioProgress(audio, episodes, progresses)
 	audio.LastPositionSeconds = resume.LastPositionSeconds
-	audio.ProgressPercent = resume.ProgressPercent
+	audio.ProgressPercent = overallPct
 	audio.FormattedPosition = resume.FormattedPosition
 	audio.CurrentEpisodeID = resume.CurrentEpisodeID
 	audio.CurrentEpisodeNumber = resume.CurrentEpisodeNumber
-	if completedAll {
+	if completedAll || overallCompleted {
 		audio.CompletedAll = true
-		audio.ProgressPercent = 100
+		if completedAll {
+			audio.ProgressPercent = 100
+		}
 	}
 	// Lấy số lượt xem (View Count): 1 user nghe >= 15% của 1 tập = 1 view duy nhất, không cộng dồn của 1 user
 	var viewCount int64

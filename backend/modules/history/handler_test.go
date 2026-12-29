@@ -1,6 +1,7 @@
 package history_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -185,5 +186,116 @@ func TestGetRecentHistory_ReturnsAllDistinctAudiosDespiteManyHeartbeats(t *testi
 	}
 	if totalPages := int(pagedEnv.Meta["totalPages"].(float64)); totalPages != 3 {
 		t.Fatalf("expected meta.totalPages=3, got %d", totalPages)
+	}
+}
+
+func TestBatchDeleteAndClearAllHistory_AndOverallProgress(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	db, err := infraDB.InitDatabase("sqlite", ":memory:", false)
+	if err != nil {
+		t.Fatalf("failed to init sqlite db: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	if sqlDB != nil {
+		sqlDB.SetMaxOpenConns(1)
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+
+	if err := infraDB.AutoMigrate(db); err != nil {
+		t.Fatalf("failed to migrate db: %v", err)
+	}
+
+	userA := domain.User{Username: "histA", Email: "ha@test.local", PasswordHash: "h", Role: domain.RoleUser}
+	userB := domain.User{Username: "histB", Email: "hb@test.local", PasswordHash: "h", Role: domain.RoleUser}
+	db.Create(&userA)
+	db.Create(&userB)
+
+	audios := make([]domain.Audio, 3)
+	for i := 0; i < 3; i++ {
+		totalDur := 7200
+		if i == 0 {
+			totalDur = 70 * 3600 // 70-hour video
+		}
+		a := domain.Audio{
+			YoutubeVideoID:       fmt.Sprintf("delHist%03d", i+1),
+			YoutubeURL:           fmt.Sprintf("https://www.youtube.com/watch?v=delHist%03d", i+1),
+			Title:                fmt.Sprintf("Story %d", i+1),
+			TotalDurationSeconds: totalDur,
+			Status:               domain.StatusActive,
+		}
+		db.Create(&a)
+		ep := domain.Episode{AudioID: a.ID, EpisodeNumber: 1, Title: "Tập 1", StartSeconds: 0, EndSeconds: 14400, DurationSeconds: 14400}
+		if i > 0 {
+			ep.EndSeconds = 7200
+			ep.DurationSeconds = 7200
+		}
+		db.Create(&ep)
+		audios[i] = a
+
+		db.Create(&domain.ListeningProgress{UserID: userA.ID, AudioID: a.ID, EpisodeID: ep.ID, PositionSeconds: 14400, DurationSeconds: ep.DurationSeconds, ProgressPercent: 100, Completed: true})
+		db.Create(&domain.ListeningHistory{UserID: userA.ID, AudioID: a.ID, EpisodeID: ep.ID, DurationListened: 300})
+		db.Create(&domain.ListeningProgress{UserID: userB.ID, AudioID: a.ID, EpisodeID: ep.ID, PositionSeconds: 500, DurationSeconds: ep.DurationSeconds, ProgressPercent: 10})
+	}
+	db.Create(&domain.UserAudioState{UserID: userA.ID, AudioID: audios[1].ID, CompletedAll: true})
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set("userID", userA.ID)
+		c.Set("userRole", userA.Role)
+		c.Next()
+	})
+	history.NewHandler(db).RegisterRoutes(r.Group("/api/v1"))
+
+	// 1. Verify 70-hour story with Ep 1 finished reports overall progress 5.71% (NOT 100%)
+	wGet := httptest.NewRecorder()
+	r.ServeHTTP(wGet, httptest.NewRequest(http.MethodGet, "/api/v1/history", nil))
+	var getEnv struct {
+		Data []domain.ConsolidatedHistoryItem `json:"data"`
+	}
+	_ = json.Unmarshal(wGet.Body.Bytes(), &getEnv)
+	found70h := false
+	for _, it := range getEnv.Data {
+		if it.AudioID == audios[0].ID {
+			found70h = true
+			if it.ProgressPercent != 5.71 {
+				t.Fatalf("expected 5.71%% overall progress for 70h video after Ep 1, got %.2f%%", it.ProgressPercent)
+			}
+		}
+	}
+	if !found70h {
+		t.Fatalf("expected 70h audio in history")
+	}
+
+	// 2. Batch delete audios 1 & 2 for userA -> audio 3 remains for userA, userB untouched
+	body, _ := json.Marshal(map[string]interface{}{"audioIds": []uint{audios[0].ID, audios[1].ID, audios[0].ID}})
+	reqBatch := httptest.NewRequest(http.MethodPost, "/api/v1/history/batch-delete", bytes.NewReader(body))
+	reqBatch.Header.Set("Content-Type", "application/json")
+	wBatch := httptest.NewRecorder()
+	r.ServeHTTP(wBatch, reqBatch)
+	if wBatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 on batch-delete, got %d: %s", wBatch.Code, wBatch.Body.String())
+	}
+
+	var remProgA, remHistA, remStateA, remProgB int64
+	db.Model(&domain.ListeningProgress{}).Where("user_id = ?", userA.ID).Count(&remProgA)
+	db.Model(&domain.ListeningHistory{}).Where("user_id = ?", userA.ID).Count(&remHistA)
+	db.Model(&domain.UserAudioState{}).Where("user_id = ?", userA.ID).Count(&remStateA)
+	db.Model(&domain.ListeningProgress{}).Where("user_id = ?", userB.ID).Count(&remProgB)
+	if remProgA != 1 || remHistA != 1 || remStateA != 0 || remProgB != 3 {
+		t.Fatalf("unexpected counts after batch-delete: progA=%d histA=%d stateA=%d progB=%d", remProgA, remHistA, remStateA, remProgB)
+	}
+
+	// 3. Clear all remaining history for userA -> userB still untouched
+	wClear := httptest.NewRecorder()
+	r.ServeHTTP(wClear, httptest.NewRequest(http.MethodDelete, "/api/v1/history", nil))
+	if wClear.Code != http.StatusOK {
+		t.Fatalf("expected 200 on clear all history, got %d", wClear.Code)
+	}
+	db.Model(&domain.ListeningProgress{}).Where("user_id = ?", userA.ID).Count(&remProgA)
+	db.Model(&domain.ListeningHistory{}).Where("user_id = ?", userA.ID).Count(&remHistA)
+	db.Model(&domain.ListeningProgress{}).Where("user_id = ?", userB.ID).Count(&remProgB)
+	if remProgA != 0 || remHistA != 0 || remProgB != 3 {
+		t.Fatalf("unexpected counts after clear all: progA=%d histA=%d progB=%d", remProgA, remHistA, remProgB)
 	}
 }

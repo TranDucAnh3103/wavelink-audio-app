@@ -32,6 +32,8 @@ import {
   Flame,
   ImagePlus,
   EyeOff,
+  Trash2,
+  CheckSquare,
 } from 'lucide-react';
 import { useAuthStore } from '@/stores/authStore';
 import { buildPlayerPath } from '@/lib/slug';
@@ -42,6 +44,7 @@ import {
   useImportQuota,
   useMarkAudioCompleted,
   useRemoveFromListeningHistory,
+  useRemoveBatchFromListeningHistory,
   useToggleAudioVisibility,
 } from '@/hooks/useAudio';
 import { useMembershipOrders, useCancelMembershipOrder, useMyMembership } from '@/hooks/useMembership';
@@ -121,11 +124,15 @@ export const ProfilePage: React.FC = () => {
   const toggleVisibilityMutation = useToggleAudioVisibility();
   const markCompletedMutation = useMarkAudioCompleted();
   const removeHistoryMutation = useRemoveFromListeningHistory();
+  const removeBatchHistoryMutation = useRemoveBatchFromListeningHistory();
   const [selectedOrderDetail, setSelectedOrderDetail] = useState<MembershipOrder | null>(null);
   const [isPlanDetailOpen, setIsPlanDetailOpen] = useState(false);
   const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
   const [editingAudio, setEditingAudio] = useState<AudioItem | null>(null);
   const [deletingAudio, setDeletingAudio] = useState<AudioItem | null>(null);
+  const [isSelectingHistory, setIsSelectingHistory] = useState(false);
+  const [selectedHistoryIds, setSelectedHistoryIds] = useState<Set<number>>(() => new Set());
+  const [isConfirmDeleteHistoryOpen, setIsConfirmDeleteHistoryOpen] = useState(false);
   const [isCheckingOrder, setIsCheckingOrder] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const autoExpiredHandledRef = useRef<string | null>(null);
@@ -177,13 +184,42 @@ export const ProfilePage: React.FC = () => {
 
   const filteredHistory = useMemo(() => {
     if (historyStatusFilter === 'listening') {
-      return history.filter((item) => (item.progressPercent || 0) < 99);
+      return history.filter((item) => (item.progressPercent || 0) < 98);
     }
     if (historyStatusFilter === 'completed') {
-      return history.filter((item) => (item.progressPercent || 0) >= 99);
+      return history.filter((item) => (item.progressPercent || 0) >= 98);
     }
     return history;
   }, [history, historyStatusFilter]);
+
+  const toggleHistorySelection = (audioId: number) => {
+    setSelectedHistoryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(audioId)) {
+        next.delete(audioId);
+      } else {
+        next.add(audioId);
+      }
+      return next;
+    });
+  };
+
+  const allFilteredHistorySelected =
+    filteredHistory.length > 0 &&
+    filteredHistory.every((item) => selectedHistoryIds.has(Number(item.audioId)));
+
+  const handleToggleSelectAllHistory = () => {
+    if (allFilteredHistorySelected) {
+      setSelectedHistoryIds(new Set());
+    } else {
+      setSelectedHistoryIds(new Set(filteredHistory.map((item) => Number(item.audioId))));
+    }
+  };
+
+  const exitHistorySelectMode = () => {
+    setIsSelectingHistory(false);
+    setSelectedHistoryIds(new Set());
+  };
 
   const totalHistoryPages = Math.max(1, Math.ceil(filteredHistory.length / pageSize));
   const safeHistoryPage = Math.min(Math.max(1, historyPage), totalHistoryPages);
@@ -1225,10 +1261,30 @@ export const ProfilePage: React.FC = () => {
                 Nhật Ký Cày Truyện Của Bạn
               </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <span className="badge-comic badge-comic-yellow text-[9px] font-black">
                 {history.length} BỘ TRUYỆN
               </span>
+              {history.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="history-select-mode-btn"
+                  onClick={() => {
+                    if (isSelectingHistory) {
+                      exitHistorySelectMode();
+                    } else {
+                      setOpenSwipeId(null);
+                      setIsSelectingHistory(true);
+                    }
+                  }}
+                  className={`btn-comic text-[11px] py-1 px-2.5 flex items-center gap-1 cursor-pointer ${
+                    isSelectingHistory ? 'btn-comic-yellow font-black' : 'bg-[var(--surface-elevated)]'
+                  }`}
+                >
+                  <CheckSquare className="w-3.5 h-3.5 shrink-0" strokeWidth={2.5} />
+                  <span>{isSelectingHistory ? 'Hủy chọn' : 'Chọn xóa'}</span>
+                </button>
+              )}
               {filteredHistory.length > pageSize && (
                 <button
                   type="button"
@@ -1242,6 +1298,45 @@ export const ProfilePage: React.FC = () => {
             </div>
           </div>
 
+          {history.length > 0 && isSelectingHistory && (
+            <div
+              data-testid="history-bulk-action-bar"
+              className="card-comic-sm p-2.5 bg-[var(--surface-accent-soft)] flex items-center justify-between gap-2 flex-wrap"
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  data-testid="history-select-all-btn"
+                  onClick={handleToggleSelectAllHistory}
+                  className="btn-comic text-[11px] py-1 px-2.5 bg-[var(--surface-card)] cursor-pointer"
+                >
+                  {allFilteredHistorySelected
+                    ? `Bỏ chọn tất cả (${filteredHistory.length})`
+                    : `Chọn tất cả (${filteredHistory.length})`}
+                </button>
+                <span className="text-xs font-bold text-[var(--ink-primary)] tabular-nums">
+                  Đã chọn {selectedHistoryIds.size}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="history-delete-selected-btn"
+                  disabled={selectedHistoryIds.size === 0 || removeBatchHistoryMutation.isPending}
+                  onClick={() => setIsConfirmDeleteHistoryOpen(true)}
+                  className="btn-comic btn-comic-red text-[11px] py-1 px-2.5 flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" strokeWidth={2.5} />
+                  <span>
+                    {removeBatchHistoryMutation.isPending
+                      ? 'Đang xóa...'
+                      : `Xóa đã chọn (${selectedHistoryIds.size})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {history.length > 0 && (
             <div
               data-testid="profile-history-filter-tabs"
@@ -1252,11 +1347,11 @@ export const ProfilePage: React.FC = () => {
                   { id: 'all', label: `Tất cả (${history.length})` },
                   {
                     id: 'listening',
-                    label: `Đang nghe (${history.filter((i) => (i.progressPercent || 0) < 99).length})`,
+                    label: `Đang nghe (${history.filter((i) => (i.progressPercent || 0) < 98).length})`,
                   },
                   {
                     id: 'completed',
-                    label: `Đã xong (${history.filter((i) => (i.progressPercent || 0) >= 99).length})`,
+                    label: `Đã xong (${history.filter((i) => (i.progressPercent || 0) >= 98).length})`,
                   },
                 ] as const
               ).map((f) => (
@@ -1267,6 +1362,7 @@ export const ProfilePage: React.FC = () => {
                     setHistoryStatusFilter(f.id);
                     setHistoryPage(1);
                     setShowAllHistory(false);
+                    setSelectedHistoryIds(new Set());
                   }}
                   className={`btn-comic text-[11px] py-1 px-2.5 whitespace-nowrap shrink-0 ${
                     historyStatusFilter === f.id
@@ -1317,19 +1413,21 @@ export const ProfilePage: React.FC = () => {
                     totalDurationSeconds: item.totalDurationListened || item.durationListened || 0,
                     totalEpisodes: 1,
                     progressPercent: progress,
+                    completedAll: progress >= 98,
                   };
                   const swipeActions = resolveCardSwipeActions({
-                    context: 'history',
+                    context: progress >= 98 ? 'completed' : 'history',
                     audio: historyPseudoAudio,
                     user,
                   });
                   const swipeKey = `hist-${item.audioId}`;
+                  const isSelected = selectedHistoryIds.has(Number(item.audioId));
 
                   return (
                     <SwipeableAudioCard
                       key={`${item.audioId}-${item.episodeId}`}
                       audioId={swipeKey}
-                      actions={swipeActions}
+                      actions={isSelectingHistory ? [] : swipeActions}
                       isOpen={openSwipeId === swipeKey}
                       onOpenChange={(open) => setOpenSwipeId(open ? swipeKey : null)}
                       onAction={async (action: CardQuickAction) => {
@@ -1341,7 +1439,11 @@ export const ProfilePage: React.FC = () => {
                               audioId: item.audioId,
                               completed: action.key === 'mark_completed',
                             });
-                            toast.success('Đã đánh dấu hoàn thành toàn bộ truyện');
+                            toast.success(
+                              action.key === 'mark_completed'
+                                ? 'Đã đánh dấu hoàn thành toàn bộ truyện'
+                                : 'Đã bỏ đánh dấu hoàn thành'
+                            );
                           } catch {
                             toast.error('Không thể cập nhật trạng thái hoàn thành');
                           }
@@ -1356,49 +1458,103 @@ export const ProfilePage: React.FC = () => {
                       }}
                     >
                     <article
-                      className="card-comic-sm card-stretched p-3 bg-[var(--surface-elevated)] flex flex-col gap-2 hover:bg-[var(--surface-muted)] transition-colors group"
+                      className={`card-comic-sm card-stretched p-3 bg-[var(--surface-elevated)] flex flex-col gap-2 hover:bg-[var(--surface-muted)] transition-colors group ${
+                        isSelected ? 'ring-2 ring-[#E63946] bg-[#FFF1F2] dark:bg-[#3A1D22]' : ''
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <img
-                            src={item.thumbnailUrl || '/wavelink-icon.png'}
-                            alt={title}
-                            loading="lazy"
-                            decoding="async"
-                            className="w-12 h-14 rounded-lg border-2 border-[var(--border-ink)] object-cover shrink-0 bg-[#FFE600]"
-                            onError={(e) => {
-                              (e.currentTarget as HTMLImageElement).src = '/wavelink-icon.png';
-                            }}
-                          />
-                          <div className="flex flex-col min-w-0">
-                            <Link
-                              to={buildPlayerPath({ id: item.audioId, title })}
-                              className="card-link font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight group-hover:text-[#3A86FF] transition-colors"
-                            >
-                              {title}
-                            </Link>
-                            <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                              <span className="text-[11px] font-semibold text-[var(--ink-secondary)] truncate">
-                                {epTitle} · Mốc: <strong>{pos}</strong>
+                        {isSelectingHistory ? (
+                          <label
+                            htmlFor={`history-select-checkbox-${item.audioId}`}
+                            className="flex items-center gap-3 min-w-0 flex-1 cursor-pointer"
+                          >
+                            <input
+                              id={`history-select-checkbox-${item.audioId}`}
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => toggleHistorySelection(Number(item.audioId))}
+                              aria-label={`Chọn ${title} để xóa`}
+                              data-testid={`history-select-checkbox-${item.audioId}`}
+                              className="w-5 h-5 accent-[#E63946] shrink-0 cursor-pointer"
+                            />
+                            <img
+                              src={item.thumbnailUrl || '/wavelink-icon.png'}
+                              alt={title}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-12 h-14 rounded-lg border-2 border-[var(--border-ink)] object-cover shrink-0 bg-[#FFE600]"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).src = '/wavelink-icon.png';
+                              }}
+                            />
+                            <div className="flex flex-col min-w-0">
+                              <span className="font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight">
+                                {title}
                               </span>
+                              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                <span className="text-[11px] font-semibold text-[var(--ink-secondary)] truncate">
+                                  {epTitle} · Mốc: <strong>{pos}</strong>
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 mt-0.5">
+                                <span className="badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-mono font-black">
+                                  {progress}%
+                                </span>
+                                <span className="text-[10px] font-mono text-[var(--ink-muted)]">
+                                  Đã nghe:{' '}
+                                  {Math.max(
+                                    1,
+                                    Math.round(
+                                      (item.totalDurationListened || item.durationListened || 60) / 60
+                                    )
+                                  )}{' '}
+                                  phút
+                                </span>
+                              </div>
                             </div>
-                            <div className="flex items-center gap-1.5 mt-0.5">
-                              <span className="badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-mono font-black">
-                                {progress}%
-                              </span>
-                              <span className="text-[10px] font-mono text-[var(--ink-muted)]">
-                                Đã nghe:{' '}
-                                {Math.max(
-                                  1,
-                                  Math.round(
-                                    (item.totalDurationListened || item.durationListened || 60) / 60
-                                  )
-                                )}{' '}
-                                phút
-                              </span>
+                          </label>
+                        ) : (
+                          <div className="flex items-center gap-3 min-w-0">
+                            <img
+                              src={item.thumbnailUrl || '/wavelink-icon.png'}
+                              alt={title}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-12 h-14 rounded-lg border-2 border-[var(--border-ink)] object-cover shrink-0 bg-[#FFE600]"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).src = '/wavelink-icon.png';
+                              }}
+                            />
+                            <div className="flex flex-col min-w-0">
+                              <Link
+                                to={buildPlayerPath({ id: item.audioId, title })}
+                                className="card-link font-extrabold text-xs text-[var(--ink-primary)] truncate leading-tight group-hover:text-[#3A86FF] transition-colors"
+                              >
+                                {title}
+                              </Link>
+                              <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                                <span className="text-[11px] font-semibold text-[var(--ink-secondary)] truncate">
+                                  {epTitle} · Mốc: <strong>{pos}</strong>
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 mt-0.5">
+                                <span className="badge-comic badge-comic-yellow text-[8px] py-0 px-1.5 font-mono font-black">
+                                  {progress}%
+                                </span>
+                                <span className="text-[10px] font-mono text-[var(--ink-muted)]">
+                                  Đã nghe:{' '}
+                                  {Math.max(
+                                    1,
+                                    Math.round(
+                                      (item.totalDurationListened || item.durationListened || 60) / 60
+                                    )
+                                  )}{' '}
+                                  phút
+                                </span>
+                              </div>
                             </div>
                           </div>
-                        </div>
+                        )}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1953,6 +2109,39 @@ export const ProfilePage: React.FC = () => {
         <p className="text-xs sm:text-sm font-semibold text-[var(--ink-secondary)] leading-relaxed">
           Bạn có chắc chắn muốn xóa vĩnh viễn{' '}
           <strong className="text-[var(--ink-primary)]">{deletingAudio?.title}</strong> khỏi hệ thống?
+        </p>
+      </Modal>
+      <Modal
+        isOpen={isConfirmDeleteHistoryOpen}
+        onClose={() => setIsConfirmDeleteHistoryOpen(false)}
+        title="Xác nhận xóa lịch sử nghe"
+        confirmText={
+          removeBatchHistoryMutation.isPending
+            ? 'Đang xóa...'
+            : `Xóa ${selectedHistoryIds.size} mục`
+        }
+        cancelText="Hủy"
+        isDanger
+        onConfirm={async () => {
+          const ids = Array.from(selectedHistoryIds);
+          if (ids.length === 0) return false;
+          try {
+            await removeBatchHistoryMutation.mutateAsync(ids);
+            toast.success(`Đã xóa ${ids.length} audio khỏi lịch sử nghe`);
+            exitHistorySelectMode();
+            return true;
+          } catch (err: any) {
+            toast.error(err?.response?.data?.error || 'Không thể xóa lịch sử nghe');
+            return false;
+          }
+        }}
+        size="sm"
+      >
+        <p className="text-xs sm:text-sm font-semibold text-[var(--ink-secondary)] leading-relaxed">
+          Bạn có chắc chắn muốn xóa{' '}
+          <strong className="text-[var(--ink-primary)]">{selectedHistoryIds.size} audio</strong> đã
+          chọn khỏi lịch sử và tiến độ nghe của bạn? Hành động này không xóa audio gốc trong thư
+          viện.
         </p>
       </Modal>
     </div>

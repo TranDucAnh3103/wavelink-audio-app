@@ -66,7 +66,7 @@ export const guestSessionService = {
         episodeId: Number(payload.episodeId),
         positionSeconds: Math.round(payload.positionSeconds),
         progressPercent: Math.min(100, Math.round(payload.progressPercent)),
-        completed: Boolean(payload.completed || payload.progressPercent >= 95),
+        completed: Boolean(payload.completed || payload.progressPercent >= 98),
         updatedAt: Date.now(),
       };
       writeGuestStorage(GUEST_PROGRESS_KEY, JSON.stringify(map));
@@ -123,15 +123,32 @@ export const guestSessionService = {
       if (p) {
         ep.progressPercent = p.progressPercent;
         ep.positionSeconds = p.positionSeconds;
-        ep.completed = p.completed || p.progressPercent >= 95;
+        ep.completed = p.completed || p.progressPercent >= 98;
       }
     }
     updatedAudio.episodes = updatedEpisodes;
 
+    // Tính % hoàn thành theo tổng thời lượng video gốc (>= 98% là đã xong)
+    let totalDuration = audio.totalDurationSeconds || 0;
+    if (totalDuration <= 0 && updatedEpisodes.length > 0) {
+      totalDuration = updatedEpisodes.reduce((max, ep) => Math.max(max, ep.endSeconds || 0), 0);
+    }
+    let furthestSec = 0;
+    for (const p of progs) {
+      const ep = updatedEpisodes.find((e) => e.id === p.episodeId);
+      const absPos = (ep?.startSeconds || 0) + (p.positionSeconds || 0);
+      if (absPos > furthestSec) furthestSec = absPos;
+    }
+    const overallPct =
+      totalDuration > 0
+        ? Math.min(100, Math.round((furthestSec / totalDuration) * 10000) / 100)
+        : latestProg.progressPercent;
+
     // Cập nhật thông số resume của toàn bộ truyện
     const latestEp = updatedEpisodes.find((e) => e.id === latestProg.episodeId);
     updatedAudio.lastPositionSeconds = latestProg.positionSeconds;
-    updatedAudio.progressPercent = latestProg.progressPercent;
+    updatedAudio.progressPercent = overallPct;
+    updatedAudio.completedAll = Boolean(audio.completedAll || overallPct >= 98);
     updatedAudio.formattedPosition = formatTime(latestProg.positionSeconds);
     if (latestEp) {
       updatedAudio.currentEpisodeId = latestEp.id;
@@ -252,13 +269,26 @@ export const guestSessionService = {
    * Xóa toàn bộ tiến trình và lịch sử nghe của một bộ truyện cụ thể (khách & localDb).
    */
   removeGuestAudioData(audioId: number | string): void {
-    const numId = Number(audioId);
+    this.removeGuestAudioDataBatch([audioId]);
+  },
+
+  /**
+   * Xóa toàn bộ tiến trình và lịch sử nghe của nhiều bộ truyện cùng lúc (khách & localDb).
+   */
+  removeGuestAudioDataBatch(audioIds: Array<number | string>): void {
+    const idSet = new Set(
+      audioIds
+        .map((id) => Number(id))
+        .filter((num) => Number.isFinite(num) && num > 0)
+    );
+    if (idSet.size === 0) return;
+
     try {
       const rawProg = readGuestStorage(GUEST_PROGRESS_KEY);
       if (rawProg) {
         const map: Record<string, StoredGuestProgress> = JSON.parse(rawProg);
         for (const k of Object.keys(map)) {
-          if (Number(map[k]?.audioId) === numId) {
+          if (idSet.has(Number(map[k]?.audioId))) {
             delete map[k];
           }
         }
@@ -267,14 +297,16 @@ export const guestSessionService = {
     } catch {}
 
     try {
-      const history = this.getGuestHistory().filter((h) => Number(h.audioId) !== numId);
+      const history = this.getGuestHistory().filter((h) => !idSet.has(Number(h.audioId)));
       writeGuestStorage(GUEST_HISTORY_KEY, JSON.stringify(history));
     } catch {}
 
     try {
       const db = localDb.get();
-      const audio = db.audios.find((a) => Number(a.id) === numId);
-      if (audio) {
+      let changed = false;
+      for (const audio of db.audios) {
+        if (!idSet.has(Number(audio.id))) continue;
+        changed = true;
         audio.lastPositionSeconds = 0;
         audio.progressPercent = 0;
         audio.formattedPosition = '00:00';
@@ -287,6 +319,8 @@ export const guestSessionService = {
             completed: false,
           }));
         }
+      }
+      if (changed) {
         localDb.save();
       }
     } catch {}

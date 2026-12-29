@@ -42,6 +42,7 @@ vi.mock('@/hooks/useAudio', () => ({
   useToggleAudioVisibility: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useMarkAudioCompleted: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
   useRemoveFromListeningHistory: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
+  useRemoveBatchFromListeningHistory: () => ({ mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false }),
 }));
 
 vi.mock('@/hooks/useStats', () => ({

@@ -8,22 +8,36 @@
 let workerInstance: Worker | null = null;
 let fallbackInterval: ReturnType<typeof setInterval> | null = null;
 
-export function startBackgroundSleepTimer(endTimestamp: number, onExpire: () => void): void {
+export function startBackgroundSleepTimer(
+  endTimestamp: number,
+  onExpire: () => void,
+  onPreFade?: () => void,
+  preFadeLeadMs = 5000
+): void {
   stopBackgroundSleepTimer();
 
   if (typeof window === 'undefined') return;
+
+  const leadMs = Math.max(0, Math.floor(preFadeLeadMs));
 
   // Thử khởi tạo Web Worker từ inline Blob
   if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
     try {
       const code = `
         let targetTs = ${endTimestamp};
+        let preFadeTs = targetTs - ${leadMs};
+        let preFadeSent = false;
         let timer = setInterval(function() {
-          if (Date.now() >= targetTs) {
+          const now = Date.now();
+          if (!preFadeSent && now >= preFadeTs && now < targetTs) {
+            preFadeSent = true;
+            postMessage('PRE_FADE');
+          }
+          if (now >= targetTs) {
             clearInterval(timer);
             postMessage('EXPIRED');
           }
-        }, 1000);
+        }, 250);
       `;
       const blob = new Blob([code], { type: 'application/javascript' });
       const workerUrl = URL.createObjectURL(blob);
@@ -34,6 +48,10 @@ export function startBackgroundSleepTimer(endTimestamp: number, onExpire: () => 
       }
 
       workerInstance.onmessage = (event) => {
+        if (event.data === 'PRE_FADE') {
+          onPreFade?.();
+          return;
+        }
         if (event.data === 'EXPIRED') {
           stopBackgroundSleepTimer();
           onExpire();
@@ -43,7 +61,7 @@ export function startBackgroundSleepTimer(endTimestamp: number, onExpire: () => 
       workerInstance.onerror = () => {
         // Fallback sang setInterval nếu Worker bị chặn
         stopBackgroundSleepTimer();
-        startFallbackInterval(endTimestamp, onExpire);
+        startFallbackInterval(endTimestamp, onExpire, onPreFade, leadMs);
       };
 
       return;
@@ -52,16 +70,28 @@ export function startBackgroundSleepTimer(endTimestamp: number, onExpire: () => 
     }
   }
 
-  startFallbackInterval(endTimestamp, onExpire);
+  startFallbackInterval(endTimestamp, onExpire, onPreFade, leadMs);
 }
 
-function startFallbackInterval(endTimestamp: number, onExpire: () => void): void {
+function startFallbackInterval(
+  endTimestamp: number,
+  onExpire: () => void,
+  onPreFade?: () => void,
+  preFadeLeadMs = 5000
+): void {
+  const preFadeTs = endTimestamp - Math.max(0, Math.floor(preFadeLeadMs));
+  let preFadeSent = false;
   fallbackInterval = setInterval(() => {
-    if (Date.now() >= endTimestamp) {
+    const now = Date.now();
+    if (onPreFade && !preFadeSent && now >= preFadeTs && now < endTimestamp) {
+      preFadeSent = true;
+      onPreFade();
+    }
+    if (now >= endTimestamp) {
       stopBackgroundSleepTimer();
       onExpire();
     }
-  }, 1000);
+  }, 250);
 }
 
 export function stopBackgroundSleepTimer(): void {
